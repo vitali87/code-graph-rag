@@ -3,7 +3,7 @@
 //! (`codebase_rag/parsers/py/type_bounds.py`, and the parameter methods of
 //! `type_inference.py` and `variable_analyzer.py`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::annotations::{
@@ -290,6 +290,17 @@ impl<'f> Infer<'f> {
             }
         }
         types
+    }
+
+    /// `name_typed_parameters`: the parameters only their name gives a type.
+    pub fn guessed_parameters(&self, caller: Syn<'f>, module_qn: &str) -> HashSet<String> {
+        let found = self.parameters_by_name(caller, module_qn);
+        if found.is_empty() {
+            return HashSet::new();
+        }
+        let fixtures = self.fixtures_of(caller, module_qn);
+        let names = found.into_keys();
+        names.filter(|name| !fixtures.takes(name)).collect()
     }
 
     /// `_collect_available_classes`: the classes a module defines or imports,

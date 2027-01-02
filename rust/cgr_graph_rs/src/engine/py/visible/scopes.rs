@@ -72,7 +72,7 @@ impl Bound {
 
 impl Imports<'_> {
     /// `_py_scope_visible_import`.
-    pub(super) fn meaning(&self, asked: &Question) -> Meaning {
+    pub fn meaning(&self, asked: &Question) -> Meaning {
         if !self.view.has_module(&asked.module_qn) {
             return Meaning::Foreign;
         }

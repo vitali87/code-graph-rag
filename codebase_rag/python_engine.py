@@ -36,7 +36,9 @@ Step 7 moves the calls. Its first part types the variables of a caller
 (`python_local_types`), as `TypeInferenceEngine.build_local_variable_type_map`
 does, from the fold and the files it was made of. Its second says what a name
 means where a call stands (`python_imports`), as `CallResolver` reads the
-imports around it. No run asks for either yet.
+imports around it. Its third says what the name of each call leads to
+(`python_callees`), as `CallResolver.resolve_function_call` does. No run asks
+for any of them yet.
 """
 
 from __future__ import annotations
@@ -486,6 +488,66 @@ def python_imports(
         raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
     meanings, targets = made.python_imports(linked, list(asked), list(imported))
     return [PythonNameMeaning(*meaning) for meaning in meanings], targets
+
+
+class PythonCall(NamedTuple):
+    """A call as the call pass asks about it
+    (`CallResolver.resolve_function_call`): its name as it is written, its byte
+    in the source, whether it makes an instance, what it is made on, and
+    whether only what its receiver is bound to counts."""
+
+    name: str
+    call_point: int | None
+    constructing: bool = False
+    receiver: cs.CallReceiver = cs.CallReceiver.OTHER
+    require_bound_receiver: bool = False
+
+
+class PythonCalls(NamedTuple):
+    """The calls of one caller in the order the call pass asks about them: the
+    caller, the class it is in, the start byte, end byte and kind of its node,
+    and the types of its variables. Without a node the caller is not read
+    again: what was read of the one of its name before holds."""
+
+    caller_qn: str | None
+    class_context: str | None
+    node: tuple[int, int, str] | None
+    local_types: dict[str, str]
+    calls: list[PythonCall]
+
+
+class PythonCallee(NamedTuple):
+    """What a call's name leads to: the definition's label and qualified name,
+    how sure that is (`EdgeResolution.EXACT`, a `HeuristicKind`, or
+    `EdgeResolution.HEURISTIC` for the nearest definition of the name), and
+    then which that was and of how many."""
+
+    callee: tuple[str, str] | None
+    resolution: str
+    nearest: tuple[str, int] | None
+
+
+def python_callees(
+    linked: PythonLinkedHandle,
+    foreign_bases: Mapping[str, list[str]],
+    asked: Mapping[str, Sequence[PythonCalls]],
+) -> dict[str, list[list[PythonCallee] | None]]:
+    """What the calls of each caller of each module in `asked` lead to, as
+    `CallResolver.resolve_function_call` answers them one after the other: None
+    for a caller its file does not hold. `foreign_bases`: what each class of
+    another language extends. Raises `RuntimeError` when the extension holds
+    none."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_PYTHON_CALLEES):
+        raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
+    found = made.python_callees(linked, dict(foreign_bases), list(asked.items()))
+    return {
+        module_qn: [
+            None if calls is None else [PythonCallee(*callee) for callee in calls]
+            for calls in callers
+        ]
+        for module_qn, callers in zip(asked, found, strict=True)
+    }
 
 
 def definition_rows(files: Iterable[PythonDefinitionFile]) -> list[JsTsDefinitionRows]:

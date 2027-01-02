@@ -51,6 +51,7 @@
 pub mod aliases;
 pub mod bases;
 pub mod bindings;
+pub mod calls;
 pub mod dunder_all;
 pub mod exports;
 pub mod extract;

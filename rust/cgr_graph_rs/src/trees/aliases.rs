@@ -108,6 +108,22 @@ pub fn alias_nodes<'t>(caller: Node<'t>, source: &[u8], rules: &AliasRules) -> V
     aliases
 }
 
+/// What a name bound to `value` can be, as the alias of no name; None for a
+/// call, and for a value that types nothing (`assignment_alias`).
+pub fn value_nodes<'t>(
+    value: Node<'t>,
+    source: &[u8],
+    rules: &AliasRules,
+) -> Option<AliasNodes<'t>> {
+    let (candidates, dunder, reflected) = Walk { source, rules }.assignment_alias(value)?;
+    Some(AliasNodes {
+        local: String::new(),
+        candidates,
+        dunder,
+        reflected,
+    })
+}
+
 fn push_children<'t>(node: Node<'t>, cursor: &mut TreeCursor<'t>, stack: &mut Vec<Node<'t>>) {
     cursor.reset(node);
     if cursor.goto_first_child() {

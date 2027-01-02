@@ -69,7 +69,7 @@ impl Imports<'_> {
     }
 
     /// `_follow_python_reexports`.
-    pub(super) fn follow(&self, qualified_name: &str) -> Option<String> {
+    pub fn follow(&self, qualified_name: &str) -> Option<String> {
         self.walk(None).follow(qualified_name)
     }
 

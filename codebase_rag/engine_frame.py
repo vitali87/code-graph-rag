@@ -662,6 +662,17 @@ type RawPythonNameAsked = tuple[str, str, str | None, int | None, bool]
 type RawPythonNameMeaning = tuple[
     str, str | None, list[str] | None, str | None, str | None, bool
 ]
+# `Engine.python_callees`: a call, `PythonCall`'s fields; a caller's calls,
+# `PythonCalls`'s; and what a call leads to, `PythonCallee`'s.
+type RawPythonCallAsked = tuple[str, int | None, bool, str, bool]
+type RawPythonCallerAsked = tuple[
+    str | None,
+    str | None,
+    tuple[int, int, str] | None,
+    dict[str, str],
+    Sequence[RawPythonCallAsked],
+]
+type RawPythonCallee = tuple[tuple[str, str] | None, str, tuple[str, int] | None]
 # `Engine.js_ts_local_types`: a caller of a JS/TS file by its node's start
 # byte, end byte and kind; and its variables' types, with where they hold
 # another, `(start byte, end byte, variable, type)`.
@@ -1176,6 +1187,16 @@ class Engine(Protocol):
         asked: Sequence[RawPythonNameAsked],
         imported: Sequence[str],
     ) -> tuple[list[RawPythonNameMeaning], list[str | None]]: ...
+
+    # What the calls of Python callers lead to, each module's callers in the
+    # order asked, None for one its file does not hold; `foreign_bases`: what
+    # each class of another language extends.
+    def python_callees(
+        self,
+        linked: PythonLinkedHandle,
+        foreign_bases: Mapping[str, list[str]],
+        asked: Sequence[tuple[str, Sequence[RawPythonCallerAsked]]],
+    ) -> list[list[list[RawPythonCallee] | None]]: ...
 
     # The types of the variables of JS/TS callers (phase 4, step 7), each
     # module's in the order asked, None for a caller its file does not hold;

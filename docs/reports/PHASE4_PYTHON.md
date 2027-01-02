@@ -1800,6 +1800,25 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      bytes. By hand, the answers are the same on django (253,000 questions),
      Superset (75,000), attrs and itsdangerous, and on damaged copies of the
      last three; django's take 2.1 seconds on four cores and 32 in Python.
+   - What the name of a call leads to (#PRTAR): `CallResolver`'s rules for a
+     Python call (`resolve_function_call`), in their order, with what
+     `CallProcessor` records of the caller before (`engine::py::calls`, asked
+     through `Engine.python_callees`). This is the second family and the
+     third together, and of the fourth what one call's name needs: a
+     decorator, a property and a variable that holds something callable. Each
+     answer says how sure it is, as the edge will. Nothing calls it yet but
+     the tests.
+     *Tests:* `test_python_engine_callees.py` asks the engine what the call
+     pass asked while Python indexed, in the same order, on written sources
+     whose answers are spelled out, the snippets of the suite, generated files
+     that call a small library in every way the rules tell apart
+     (`python_calls_corpus.py`), and damaged ones. The `python_types` fuzz
+     target asks it about any bytes. By hand, the answers are the same on
+     django (332,205 calls), Superset (83,808), attrs, itsdangerous, and a
+     damaged copy of attrs. Comparing found two faults in Python, fixed there:
+     a definition that took a second qualified name was not found by its name
+     when that had been searched for before, and a C++ `typedef` gave its name
+     to the Python classes beside it.
 
    *Tests of the whole step:* itsdangerous's,
    attrs's and cJSON's graphs and answers on the preview equal the

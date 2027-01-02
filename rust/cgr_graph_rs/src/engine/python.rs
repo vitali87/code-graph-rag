@@ -1674,6 +1674,46 @@ impl PyEngine {
         Ok(found)
     }
 
+    /// What the names of the calls in Python modules lead to
+    /// (`engine::py::calls`): each `(module, [(the caller, the class it is
+    /// in, its node as (start byte, end byte, kind), its variables' types,
+    /// [(name, byte, whether it makes an instance, what it is made on,
+    /// whether only what its receiver is bound to counts)])])` of `asked`
+    /// answered, in order: None for a caller its module's file does not hold,
+    /// else for each call the definition's `(label, qualified name)` or None,
+    /// how sure that is, and for the nearest of several definitions of the
+    /// name which it was and of how many. `foreign_bases`: the classes that
+    /// each class of another language extends. The interpreter lock is
+    /// released meanwhile.
+    fn python_callees(
+        &self,
+        py: Python<'_>,
+        linked: &PyPythonLinked,
+        foreign_bases: python_engine::calls::ForeignBases,
+        asked: Vec<(String, Vec<PythonCallerTuple>)>,
+    ) -> PyResult<Vec<Vec<Option<Vec<PythonCalleeTuple>>>>> {
+        let interpreter = Running::new(linked.decode.clone_ref(py));
+        let linked = &linked.linked;
+        let asked: Vec<(String, Vec<python_engine::calls::Calls>)> = asked
+            .into_iter()
+            .map(|(module_qn, callers)| {
+                (module_qn, callers.into_iter().map(python_calls).collect())
+            })
+            .collect();
+        let found = py.detach(|| {
+            let library = Library::read(&linked.library);
+            let view = python_engine::types::view::View::new(linked, &library, &interpreter);
+            let found = self.engine.python_callees(&view, &foreign_bases, &asked);
+            let of_caller = |calls: Option<Vec<python_engine::calls::Answer>>| {
+                calls.map(|calls| calls.into_iter().map(python_callee).collect())
+            };
+            let of_module = |callers: Vec<_>| callers.into_iter().map(of_caller).collect();
+            found.into_iter().map(of_module).collect()
+        });
+        interpreter.raised()?;
+        Ok(found)
+    }
+
     /// The types of the variables of JS/TS callers, as Python's call pass
     /// reads them (`engine::js_ts::calls`): each `(module, [(start byte, end
     /// byte, node kind)])` of `callers` answered, in order, with each
@@ -3652,6 +3692,58 @@ fn python_meaning(answer: python_engine::visible::Answer) -> PythonMeaningTuple 
         answer.class,
         answer.depends_on_place,
     )
+}
+
+/// A call as it is asked about (`calls::Call`): its name, the byte it stands
+/// at, whether it makes an instance, what it is made on (`cs.CallReceiver`),
+/// and whether only what its receiver is bound to counts.
+type PythonCallTuple = (String, Option<usize>, bool, String, bool);
+
+/// The calls of a caller (`calls::Calls`): its name, the class it is in, its
+/// node's place and kind, the types of its variables, and the calls.
+type PythonCallerTuple = (
+    Option<String>,
+    Option<String>,
+    Option<(usize, usize, String)>,
+    python_engine::types::Types,
+    Vec<PythonCallTuple>,
+);
+
+/// What a call leads to (`calls::Answer`): the definition's label and name,
+/// how sure that is, and the nearest definition of the name and of how many.
+type PythonCalleeTuple = (
+    Option<(String, String)>,
+    &'static str,
+    Option<(String, usize)>,
+);
+
+fn python_calls(
+    (caller, class, node, types, calls): PythonCallerTuple,
+) -> python_engine::calls::Calls {
+    use python_engine::calls::{Call, Calls, Receiver};
+    let call = |(name, point, constructs, receiver, bound_only): PythonCallTuple| Call {
+        name,
+        point,
+        constructs,
+        receiver: Receiver::named(&receiver),
+        bound_only,
+    };
+    Calls {
+        caller,
+        class,
+        node,
+        types,
+        calls: calls.into_iter().map(call).collect(),
+    }
+}
+
+fn python_callee((found, verdict): python_engine::calls::Answer) -> PythonCalleeTuple {
+    let label = verdict.label();
+    let nearest = match verdict {
+        python_engine::calls::Verdict::NameMatch { nearest, count } => Some((nearest, count)),
+        _ => None,
+    };
+    (found, label, nearest)
 }
 
 /// Where a repository keeps its Python packages (see `py::resolve::Layout`):

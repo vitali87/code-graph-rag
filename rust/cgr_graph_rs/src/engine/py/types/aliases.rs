@@ -12,7 +12,7 @@ use super::syntax_node::Syn;
 use super::unions::union_members;
 use super::Types;
 use crate::engine::py::syntax as py;
-use crate::trees::aliases::{alias_nodes, AliasRules};
+use crate::trees::aliases::{alias_nodes, value_nodes, AliasNodes, AliasRules};
 
 /// The deepest chain of operands that is read (`_MAX_ALIAS_DEPTH`).
 const MAX_DEPTH: usize = 32;
@@ -70,18 +70,21 @@ pub struct Alias<'f> {
     reflected: Vec<Syn<'f>>,
 }
 
+/// `alias`, whose nodes are in the file of `near`.
+fn alias_in<'f>(near: Syn<'f>, alias: AliasNodes<'f>) -> Alias<'f> {
+    let at = |nodes: Vec<_>| nodes.into_iter().map(|node| near.file.at(node)).collect();
+    Alias {
+        local: alias.local,
+        candidates: at(alias.candidates),
+        dunder: alias.dunder,
+        reflected: at(alias.reflected),
+    }
+}
+
 /// `local_aliases`: each local's first alias, in the order Python meets them.
 pub fn local_aliases(caller: Syn<'_>) -> Vec<Alias<'_>> {
-    let at = |nodes: Vec<_>| nodes.into_iter().map(|node| caller.file.at(node)).collect();
-    alias_nodes(caller.node, caller.file.source, &RULES)
-        .into_iter()
-        .map(|alias| Alias {
-            local: alias.local,
-            candidates: at(alias.candidates),
-            dunder: alias.dunder,
-            reflected: at(alias.reflected),
-        })
-        .collect()
+    let aliases = alias_nodes(caller.node, caller.file.source, &RULES).into_iter();
+    aliases.map(|alias| alias_in(caller, alias)).collect()
 }
 
 /// Several types as the union an annotation would spell.
@@ -110,6 +113,19 @@ impl<'f> Infer<'f> {
             }
         }
         Ok(added)
+    }
+
+    /// The type `value` gives by its operands, as an alias of it would take it
+    /// (`_get_assignment_alias`, `_get_alias_type`).
+    pub fn operand_type(
+        &self,
+        value: Syn<'f>,
+        types: &Types,
+        module_qn: &str,
+    ) -> Answered<Option<String>> {
+        let alias = value_nodes(value.node, value.file.source, &RULES);
+        let alias = alias.map(|alias| alias_in(value, alias));
+        alias.map_or(Ok(None), |alias| self.alias_type(&alias, types, module_qn))
     }
 
     /// `_get_alias_type`: the type an alias gives its variable, after its

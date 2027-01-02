@@ -20,6 +20,7 @@ pub mod expressions;
 pub mod files;
 pub mod fixtures;
 pub mod infer;
+pub mod inline;
 pub mod literals;
 pub mod lookups;
 pub mod matches;

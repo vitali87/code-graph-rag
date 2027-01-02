@@ -33,14 +33,14 @@ const DOT: char = '.';
 const STAR: char = '*';
 
 /// A map every worker adds answers to, which are the same whoever does.
-type Kept<K, V> = Mutex<HashMap<K, V>>;
+pub type Kept<K, V> = Mutex<HashMap<K, V>>;
 
-fn kept<K: std::hash::Hash + Eq, V: Clone>(map: &Kept<K, V>, key: &K) -> Option<V> {
+pub fn kept<K: std::hash::Hash + Eq, V: Clone>(map: &Kept<K, V>, key: &K) -> Option<V> {
     let map = map.lock().unwrap_or_else(PoisonError::into_inner);
     map.get(key).cloned()
 }
 
-fn keep<K: std::hash::Hash + Eq, V>(map: &Kept<K, V>, key: K, value: V) {
+pub fn keep<K: std::hash::Hash + Eq, V>(map: &Kept<K, V>, key: K, value: V) {
     let mut map = map.lock().unwrap_or_else(PoisonError::into_inner);
     map.insert(key, value);
 }
@@ -92,7 +92,7 @@ impl<'a> Imports<'a> {
         }
     }
 
-    fn project(&self) -> Project<'_> {
+    pub fn project(&self) -> Project<'_> {
         Project {
             name: &self.view.linked.project_name,
             layout: &self.view.linked.layout,
@@ -102,7 +102,7 @@ impl<'a> Imports<'a> {
 
     /// `_python_module_ast`: the statements of the module `module_qn`; None
     /// for one of another language or that cannot be read.
-    fn statements(&self, module_qn: &str) -> Option<&Statements> {
+    pub fn statements(&self, module_qn: &str) -> Option<&Statements> {
         let read = self.statements.get(module_qn)?.get_or_init(|| {
             let source = self.view.store.read(self.view.claim(module_qn)?)?;
             Some(Statements::of(source.tree.root_node(), &source.bytes))

@@ -70,7 +70,7 @@ fn is_bound_in_function(scope: Syn<'_>, name: &str) -> bool {
 
 /// `_target_binds_name`: whether an identifier of a target, but for an
 /// attribute's and a subscript's, is `name`.
-fn target_binds(target: Syn<'_>, name: &str) -> bool {
+pub fn target_binds(target: Syn<'_>, name: &str) -> bool {
     let mut pending = vec![target];
     while let Some(node) = pending.pop() {
         if node.one_of(&[py::ATTRIBUTE, py::SUBSCRIPT]) {

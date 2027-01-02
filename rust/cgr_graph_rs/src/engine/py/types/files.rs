@@ -132,4 +132,13 @@ impl<'f> Files<'f> {
         self.opened.borrow_mut().insert(claim.path.clone(), file);
         file
     }
+
+    /// `text` as a file of its own, which has no path; None when its parse
+    /// does not finish.
+    pub fn parsed(&self, text: &str) -> Option<&'f File<'f>> {
+        let bytes = text.as_bytes().to_vec();
+        let tree = python_parser()?.parse(&bytes, None)?;
+        let source = self.sources.keep(Arc::new(Source { bytes, tree }));
+        Some(self.files.keep(File::new(source, "")))
+    }
 }

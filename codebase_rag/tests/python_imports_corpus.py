@@ -17,6 +17,7 @@ circle; and modules that re-export a name from two places.
 from __future__ import annotations
 
 import random
+from typing import NamedTuple
 
 _ONE = """\
 def run(): ...
@@ -229,9 +230,27 @@ _DEEPEST_BLOCK = 4
 _INDENT = "    "
 
 
+class Pieces(NamedTuple):
+    """What generated code is put together from."""
+
+    names: tuple[str, ...]
+    modules: tuple[str, ...]
+    imports: tuple[str, ...]
+    stars: tuple[str, ...]
+    expressions: tuple[str, ...]
+    statements: tuple[str, ...]
+    blocks: tuple[str, ...]
+
+
+_IMPORTING = Pieces(
+    _NAMES, _MODULES, _IMPORTS, _STARS, _EXPRESSIONS, _STATEMENTS, _BLOCKS
+)
+
+
 class _Writer:
-    def __init__(self, rng: random.Random) -> None:
+    def __init__(self, rng: random.Random, pieces: Pieces) -> None:
         self._rng = rng
+        self._pieces = pieces
 
     def _filled(self, piece: str, depth: int) -> str:
         """`piece` with each letter that is a word of its own filled in."""
@@ -243,24 +262,25 @@ class _Writer:
             ):
                 written.append(letter)
             elif letter == "M":
-                written.append(self._rng.choice(_MODULES))
+                written.append(self._rng.choice(self._pieces.modules))
             elif letter == "E":
                 written.append(self.expression(depth + 1))
             else:
-                written.append(self._rng.choice(_NAMES))
+                written.append(self._rng.choice(self._pieces.names))
         return "".join(written)
 
     def expression(self, depth: int = 0) -> str:
-        pieces = _EXPRESSIONS if depth < _DEEPEST_EXPRESSION else ("V()", "V", "1")
+        whole = self._pieces.expressions
+        pieces = whole if depth < _DEEPEST_EXPRESSION else ("V()", "V", "1")
         return self._filled(self._rng.choice(pieces), depth)
 
     def _simple(self, level: int) -> str:
         draw = self._rng.random()
         if draw < 0.35:
-            return self._filled(self._rng.choice(_IMPORTS), 0)
+            return self._filled(self._rng.choice(self._pieces.imports), 0)
         if level == 0 and draw < 0.4:
-            return self._filled(self._rng.choice(_STARS), 0)
-        return self._filled(self._rng.choice(_STATEMENTS), 0)
+            return self._filled(self._rng.choice(self._pieces.stars), 0)
+        return self._filled(self._rng.choice(self._pieces.statements), 0)
 
     def block(self, level: int, lines: int) -> str:
         """`lines` statements, each at the indentation of `level`."""
@@ -276,7 +296,7 @@ class _Writer:
     def _compound(self, level: int) -> str:
         pad = _INDENT * level
         written: list[str] = []
-        for line in self._rng.choice(_BLOCKS).splitlines():
+        for line in self._rng.choice(self._pieces.blocks).splitlines():
             # A block, and after it on the same line what comes next.
             inner = line[:1]
             if inner in ("B", "I"):
@@ -288,10 +308,15 @@ class _Writer:
         return "".join(written)
 
 
-def generated_importing_sources(rng: random.Random, count: int) -> dict[str, str]:
-    """`count` files of code that means different things by the same names."""
-    writer = _Writer(rng)
+def generated_sources(rng: random.Random, count: int, pieces: Pieces) -> dict[str, str]:
+    """`count` files of code put together from `pieces`."""
+    writer = _Writer(rng, pieces)
     return {
         f"m{index:03d}.py": writer.block(0, rng.randint(5, 14))
         for index in range(count)
     }
+
+
+def generated_importing_sources(rng: random.Random, count: int) -> dict[str, str]:
+    """`count` files of code that means different things by the same names."""
+    return generated_sources(rng, count, _IMPORTING)

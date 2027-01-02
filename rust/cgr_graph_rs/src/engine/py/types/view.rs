@@ -207,6 +207,22 @@ impl<'a> View<'a> {
         self.classes.named(name, module_qn, false)
     }
 
+    /// `_resolve_class_name` of the call resolver: an import of `name` that
+    /// leads to no definition of the project does not count.
+    pub fn registered_class_named(&self, name: &str, module_qn: &str) -> Option<String> {
+        self.classes.named(name, module_qn, true)
+    }
+
+    /// `_module_language`: the language of the module a name is, or is in.
+    pub fn language(&self, qualified_name: &str) -> Option<&'a str> {
+        let mut around = std::iter::successors(Some(qualified_name), |name| {
+            name.rsplit_once(DOT).map(|(outer, _)| outer)
+        });
+        let modules = &self.linked.index.modules;
+        let module = around.find_map(|name| modules.get(name));
+        module.map(|module| module.language.as_str())
+    }
+
     /// The classes found by their own name alone (`simple_name_lookup`),
     /// sorted.
     pub fn classes_by_name(&self, name: &str) -> Vec<&str> {

@@ -154,6 +154,8 @@ struct Bindings {
     /// What its names hold once it has run, or its import map in its own
     /// order where that is not known.
     runtime: Result<Runtime, Scan<String>>,
+    /// The modules it star-imports, in its map's own order.
+    stars: Vec<String>,
     /// Whether its star imports count: a notebook's or a script's do not
     /// (`_is_python_module`).
     is_module: bool,
@@ -196,6 +198,11 @@ impl Bindings {
                 .collect(),
             rebinds: rebinds.iter().cloned().collect(),
             runtime: runtime.ok_or_else(|| Scan::new(mapping.clone())),
+            stars: mapping
+                .iter()
+                .filter(|(name, _)| name.starts_with(STAR))
+                .map(|(_, source)| source.clone())
+                .collect(),
             is_module,
         }
     }
@@ -307,6 +314,20 @@ impl Tables {
         let bindings = self.modules.get(module_qn);
         let runtime = bindings.and_then(|bindings| bindings.runtime.as_ref().ok());
         runtime.is_some_and(|runtime| runtime.may_bind(name))
+    }
+
+    /// Whether what the names of `module_qn` hold once it has run is known
+    /// (`python_runtime_exports`).
+    pub fn has_run(&self, module_qn: &str) -> bool {
+        let bindings = self.modules.get(module_qn);
+        bindings.is_some_and(|bindings| bindings.runtime.is_ok())
+    }
+
+    /// The modules `module_qn` star-imports, in the order its import map
+    /// holds them: each where it was star-imported first.
+    pub fn stars_as_mapped(&self, module_qn: &str) -> &[String] {
+        let bindings = self.modules.get(module_qn);
+        bindings.map_or(&[], |bindings| &bindings.stars)
     }
 
     /// `follow_reexports`: where `qualified_name` leads by `rules` among the
