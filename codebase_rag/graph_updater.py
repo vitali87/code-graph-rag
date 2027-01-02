@@ -14386,7 +14386,7 @@ class GraphUpdater:
             key: (language, data)
             for path, key, data in entries
             if (language := self._tree_sitter_language(path)) is not None
-            and self._is_read_ahead(language)
+            and language in cs.RUST_ONLY_LANGUAGES
             and self._scans_flow(language)
             and ((cached := known.get(key)) is None or cached[0] != data)
         }
@@ -15269,7 +15269,7 @@ class GraphUpdater:
             asked = self._imports_language(path)
             if (
                 asked is None
-                or self._is_read_ahead(asked)
+                or asked in cs.RUST_ONLY_LANGUAGES
                 or (entry := self.ast_cache.peek(path)) is None
             ):
                 continue
@@ -16224,7 +16224,7 @@ class GraphUpdater:
             if go_on_the_engine is not None and language == cs.SupportedLanguage.GO:
                 go_on_the_engine.append(file_path)
                 continue
-            if self._is_read_ahead(language):
+            if language in cs.RUST_ONLY_LANGUAGES:
                 captures_cache.pop(file_path, None)
                 self.ast_cache.release_nodes(file_path)
                 processed_call_files += 1
@@ -16305,7 +16305,7 @@ class GraphUpdater:
     ) -> None:
         for file_path, language in files:
             # The engine makes what these gather for the files it walks.
-            if self._is_read_ahead(language):
+            if language in cs.RUST_ONLY_LANGUAGES:
                 continue
             root_node = self._ast_for(file_path)
             if root_node is None:
