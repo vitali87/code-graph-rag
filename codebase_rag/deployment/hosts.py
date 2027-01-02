@@ -1,7 +1,6 @@
 """Refine URL links with deployment hostnames, including earlier projects."""
 
 from collections import defaultdict
-from urllib.parse import urlparse
 
 from loguru import logger
 
@@ -75,8 +74,7 @@ def refine(graph: QueryingIngestorProtocol, inventory: Inventory) -> None:
             targets[owner][qn] = entry
     replacements: dict[str, list[tuple[str, PropertyDict]]] = {}
     for network, (url, directions, _) in networks.items():
-        hostname = (urlparse(url).hostname or "").rstrip(".")
-        candidates = projects.get(hostname)
+        candidates = projects.get(ep.url_host(url))
         if candidates and len(candidates) == 1:
             project = next(iter(candidates))
             replacements[network] = _match(url, directions, targets[project])

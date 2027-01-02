@@ -6,11 +6,11 @@ from collections.abc import Iterable
 from enum import StrEnum
 from itertools import product
 from typing import NotRequired, TypedDict
-from urllib.parse import urlparse
 
 from ..budget import Budget
 from ..messaging.constants import ASYNC_HOP
 from ..messaging.queries import Entry, Topics
+from ..parsers.endpoints import url_host
 from ..utils.path_utils import _owning_project
 from .facts import DYNAMIC, Source
 from .reports import Reports, ServiceRow
@@ -106,7 +106,7 @@ class _Calls:
             project = _owning_project(caller, self.index.roots)
             if not project:
                 continue
-            host = (urlparse(str(row["url"])).hostname or "").rstrip(".")
+            host = url_host(str(row["url"]))
             targets = self.projects.get(str(row["target"]), [])
             named = [qn for qn in targets if host and host in self.visible[qn].hosts]
             for source in self._sources(project, str(row["path"] or "")):
