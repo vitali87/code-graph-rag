@@ -3238,8 +3238,10 @@ def test_python_module_ast_recursion_error_falls_back_safely(
         ["*", "x"],
         reingest=reexport_updater.reingest,
     )
-    assert not reexport_report.applied, reexport_report
-    assert any(u.path == "pkg/app.py" for u in reexport_report.unmapped), (
-        reexport_report
+    # The grammar's own tree answers where `ast.parse` cannot, so the call is
+    # mapped through the module it could not read.
+    assert reexport_report.applied, reexport_report
+    assert not reexport_report.unmapped, reexport_report
+    assert _read(reexport_root, "pkg/app.py") == reexport_app.replace(
+        "run_job(1)", "run_job(x=1)"
     )
-    assert _read(reexport_root, "pkg/app.py") == reexport_app
