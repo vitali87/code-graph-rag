@@ -1597,32 +1597,32 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      `test_python_engine_fold.py` finds no difference from the run's own
      registry on repositories crowded with such names.
 
-     The sixth is where an imported name leads. Once every file is named, each
-     import is pointed at a module Python can load, as stage 6 does first
-     (`engine::own_language`, one rule for JS/TS and Python), and a name is
-     followed through the modules that re-export it, star imports and
+     The sixth (#4451) is where an imported name leads. Once every file is
+     named, each import is pointed at a module Python can load, as stage 6 does
+     first (`engine::own_language`, one rule for JS/TS and Python), and a name
+     is followed through the modules that re-export it, star imports and
      `__all__` included (`py::reexports`), by either of the two rules Python's
      passes ask by: what the imports bind, or what the names hold once the
      module has run. `PythonIndexParts.linked` answers it, and the bases, the
      types and the calls will read it in the engine.
      `test_python_engine_reexports.py` finds no difference from
-     `follow_reexports` on 120 generated packages that star-import one
-     another, and none was found on the 240,000 names of django, pandas,
-     Superset, the standard library and this repository. Python's walk goes
-     through a name again for each way that reaches it where star imports run
-     in a circle, which doubles with every module of the circle, and stops at
-     the recursion limit: the engine gives up after 200,000 names or 330 star
-     imports in one another, and the name stays as it is written.
+     `follow_reexports` on 120 generated packages that star-import one another,
+     and none was found on the 240,000 names of django, pandas, Superset, the
+     standard library and this repository. Python's walk goes through a name
+     again for each way that reaches it where star imports run in a circle,
+     which doubles with every module of the circle, and stops at the recursion
+     limit: the engine gives up after 200,000 names or 330 star imports in one
+     another, and the name stays as it is written.
 
-     The seventh (#NNNN) is the notebook reader: the engine lays a notebook's
+     The seventh (#4453) is the notebook reader: the engine lays a notebook's
      code cells out as `notebook.py` does (`py::notebook`) and reads them as
-     any other file, so its names are the engine's own and no longer handed
-     in with another language's. `test_python_engine_notebook.py` holds the
-     reader to Python's on generated and damaged notebooks, and the tests of
-     the definitions, the names and where they lead have notebooks among
-     their files. None of 385,000 generated notebooks nor of 181 real ones
-     was read differently. The `python_notebook` fuzz target holds each line
-     of code to the line it is written on.
+     any other file, so its names are the engine's own and no longer handed in
+     with another language's. `test_python_engine_notebook.py` holds the reader
+     to Python's on generated and damaged notebooks, and the tests of the
+     definitions, the names and where they lead have notebooks among their
+     files. None of 385,000 generated notebooks nor of 181 real ones was read
+     differently. The `python_notebook` fuzz target holds each line of code to
+     the line it is written on.
 
      The eighth (#NNNN) is the classes' bases (`py::bases`), named twice as
      Python names them: by what is registered so far, as pass 2 does
