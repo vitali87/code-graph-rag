@@ -13,7 +13,7 @@ attribute is compared once stage 6 has decided it.
 from __future__ import annotations
 
 import random
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -40,8 +40,10 @@ _GENERATED = 150
 _SHOWN = 20
 
 type _Files = Mapping[str, str]
-# A table as it is compared: a list where its order is read, else a dict.
-type _Tables = dict[str, object]
+# A table as it is compared, each entry spelled out: a list where its order is
+# read, else by key.
+type _Table = list[str] | dict[str, str]
+type _Tables = dict[str, _Table]
 
 CORNERS: dict[str, _Files] = {
     "names": {
@@ -152,65 +154,71 @@ def _tables(updater: GraphUpdater) -> _Tables:
     registry = updater.function_registry
     definitions = updater.factory.definition_processor
     imports = updater.factory.import_processor
-    filled = {
-        "modules": definitions.module_qn_to_file_path,
-        "locations": definitions.function_locations,
-        "class modules": definitions.class_owner_module,
-        "overloads": definitions.folded_overloads,
-        "bases": definitions.class_inheritance,
+    tables: _Tables = {
+        "modules": _entries(definitions.module_qn_to_file_path),
+        "locations": _entries(definitions.function_locations),
+        "class modules": _entries(definitions.class_owner_module),
+        "overloads": _entries(definitions.folded_overloads),
+        "bases": _entries(definitions.class_inheritance),
         "simple names": {
-            name: set(held) for name, held in updater.simple_name_lookup.items() if held
+            name: _spelled(set(held))
+            for name, held in updater.simple_name_lookup.items()
+            if held
         },
-        "duplicates": registry._duplicates,
-        "variant columns": registry._variant_columns,
-        "variant origins": registry._variant_origins,
-        "languages": registry._languages,
-        "abstract": registry._abstracts,
-        "accessors": registry._python_accessors,
-        "called parameters": registry._callable_params,
-        "aliases": registry._member_aliases,
-        "aliases by target": registry._aliases_by_target,
-        "alias holders": registry._alias_holders,
-        "other members": registry._non_method_members,
-        "holders of other members": registry._non_method_holders,
-        "import sites": {name: s for name, s in imports._import_sites.items() if s},
-        "site writers": imports._import_site_writers,
-        "conditional": imports.conditional_imports,
-        "binding order": imports.python_binding_order,
-        "rebinds": imports.python_import_rebinds,
-        "__all__": imports.python_module_all,
-        "runtime": imports.python_runtime_export_states,
-        "runtime names": imports.python_runtime_exports,
-        "deferred modules": imports._python_deferred_modules,
-    }
-    tables: _Tables = {name: _copied(held) for name, held in filled.items()}
-    tables["definitions"] = list(registry.items())
-    tables["deferred bases"] = list(definitions.deferred_inherits)
-    tables["handlers"] = list(definitions.pending_endpoints)
-    tables["imports"] = {
-        module_qn: list(mapping.items())
-        for module_qn, mapping in imports.import_mapping.items()
+        "duplicates": _entries(registry._duplicates),
+        "variant columns": _entries(registry._variant_columns),
+        "variant origins": _entries(registry._variant_origins),
+        "languages": _entries(registry._languages),
+        "abstract": _names(registry._abstracts),
+        "accessors": _entries(registry._python_accessors),
+        "called parameters": _entries(registry._callable_params),
+        "aliases": _entries(registry._member_aliases),
+        "aliases by target": _entries(registry._aliases_by_target),
+        "alias holders": _entries(registry._alias_holders),
+        "other members": _entries(registry._non_method_members),
+        "holders of other members": _entries(registry._non_method_holders),
+        "import sites": _entries(
+            {name: sites for name, sites in imports._import_sites.items() if sites}
+        ),
+        "site writers": _entries(imports._import_site_writers),
+        "conditional": _entries(imports.conditional_imports),
+        "binding order": _entries(imports.python_binding_order),
+        "rebinds": _entries(imports.python_import_rebinds),
+        "__all__": _entries(imports.python_module_all),
+        "runtime": _entries(imports.python_runtime_export_states),
+        "runtime names": _entries(imports.python_runtime_exports),
+        "deferred modules": _names(imports._python_deferred_modules),
+        "imports": _entries(imports.import_mapping),
+        "definitions": [_spelled(found) for found in registry.items()],
+        "deferred bases": [_spelled(base) for base in definitions.deferred_inherits],
+        "handlers": [_spelled(found) for found in definitions.pending_endpoints],
     }
     return tables
 
 
-def _copied(table: object) -> object:
-    """A table as it stands: stage 6 changes the lists and sets in some."""
-    if isinstance(table, set):
-        return set(table)
-    if not isinstance(table, dict):
-        return table
-    return {
-        key: type(held)(held) if type(held) in (list, set, dict) else held
-        for key, held in table.items()
-    }
+def _entries[Key, Value](table: Mapping[Key, Value]) -> dict[str, str]:
+    return {_spelled(key): _spelled(value) for key, value in table.items()}
+
+
+def _names(names: Iterable[str]) -> list[str]:
+    return sorted(names)
+
+
+def _spelled[Value](value: Value) -> str:
+    """`value` as text, a set's members sorted and a dict's as they stand."""
+    if isinstance(value, set | frozenset):
+        return f"{{{', '.join(sorted(map(_spelled, value)))}}}"
+    if isinstance(value, dict):
+        pairs = (f"{_spelled(key)}: {_spelled(held)}" for key, held in value.items())
+        return f"{{{', '.join(pairs)}}}"
+    return repr(value)
 
 
 def _attributes(updater: GraphUpdater) -> _Tables:
     registry = updater.function_registry
     return {
-        "attributes": set(registry._properties),
-        "their names": set(registry._property_names),
+        "attributes": _names(registry._properties),
+        "their names": _names(registry._property_names),
     }
 
 
@@ -292,26 +300,26 @@ def _keep_what_pass_2_fills(
     patch.setattr(DefinitionProcessor, "resolve_python_properties", decide)
 
 
-def _entries_apart(name: str, python: object, engine: object) -> list[str]:
+def _entries_apart(name: str, python: _Table, engine: _Table) -> list[str]:
     """Where two tables differ, entry by entry."""
     if python == engine:
         return []
     if isinstance(python, dict) and isinstance(engine, dict):
         return [
-            f"{name}[{key}]: - {python.get(key)!r}\n  + {engine.get(key)!r}"
-            for key in sorted(python.keys() | engine.keys(), key=str)
-            if key not in python or key not in engine or python[key] != engine[key]
+            f"{name}[{key}]: - {python.get(key)}\n  + {engine.get(key)}"
+            for key in sorted(python.keys() | engine.keys())
+            if python.get(key) != engine.get(key)
         ]
     if isinstance(python, list) and isinstance(engine, list):
         apart = [
-            f"{name}[{at}]: - {expected!r}\n  + {found!r}"
+            f"{name}[{at}]: - {expected}\n  + {found}"
             for at, (expected, found) in enumerate(zip(python, engine, strict=False))
             if expected != found
         ]
         if len(python) != len(engine):
             apart.append(f"{name}: - {len(python)} entries, + {len(engine)}")
         return apart
-    return [f"{name}: - {python!r}\n  + {engine!r}"]
+    return [f"{name}: - a {type(python).__name__}, + a {type(engine).__name__}"]
 
 
 def _apart(run: _Run) -> list[str]:
@@ -388,6 +396,6 @@ def test_a_later_fold_takes_the_place_of_an_earlier_one(tmp_path: Path) -> None:
         # A name that both hold keeps its place in the registry.
         found, wanted = _tables(updater), _tables(expected)
         for tables in (found, wanted):
-            tables["definitions"] = dict(tables["definitions"])
+            tables["definitions"] = sorted(tables["definitions"])
         _assert_same(_Run(wanted, found, second))
         assert _attributes(updater) == _attributes(expected)
