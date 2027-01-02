@@ -606,4 +606,26 @@ mod tests {
             .collect();
         assert_eq!(named, [vec!["one"], vec!["told"], vec![]]);
     }
+
+    #[test]
+    fn a_files_interface_changes_with_its_signatures_and_not_with_its_bodies() {
+        let shown = |source: &str, interface: &InterfaceRules| {
+            let sources = [("a.py".to_owned(), source.as_bytes().to_vec())];
+            let engine = Engine::new(1).unwrap();
+            engine
+                .python_interfaces(&sources, (interface, &scope_rules()), &Stub)
+                .remove(0)
+        };
+        let rules = interface_rules();
+        let before = shown("def one(a): print(a)\n", &rules);
+
+        assert!(before.is_some());
+        assert_eq!(shown("def one(a): print(a, 2)\n", &rules), before);
+        assert_ne!(shown("def one(a, b): print(a)\n", &rules), before);
+        let none = InterfaceRules {
+            languages: HashMap::new(),
+            ..interface_rules()
+        };
+        assert_eq!(shown("def one(a): print(a)\n", &none), None);
+    }
 }
