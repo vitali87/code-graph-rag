@@ -14,11 +14,17 @@ inserted; hand edits remain welcome between releases and render too.
 - **Messaging** — Find publishers and consumers across services, check for unmatched topics and trace a payload to the receiving handler with `cgr topics` and MCP.
 - **Deployment** — Trace configuration keys to code, check for missing definitions and compare service calls with Compose and Kubernetes network paths.
 - **Database Schema Tier** — Trace SQL and ORM reads and writes to columns, check migrations across services, and compare models with the current schema using `cgr schema`.
+- **Sync Fixes**: Resolved several issues related to synchronization, including nested loops and local classes.
+- **Indexing Progress**: Added reporting of indexing progress to MCP clients and exposed indexing status.
+- **JavaScript/TypeScript Indexing**: Implemented indexing of JavaScript and TypeScript using Rust.
+- **Python Layout Detection**: Improved detection of changes to a project's Python layout during synchronization.
+- **Evaluation Score Pinning**: Added pinning of attributes and comparison of Python evaluation scores in CI.
+- **Standard Library Reading**: Changed the method of reading the standard library from the interpreter to a table.
+<!-- latest-release-end -->
 - **Language Binding**: Improved binding of calls across Rust, Go, TypeScript, C++, PHP, and Java, ensuring accurate and contextually relevant linking.
 - **Path Handling**: Enhanced handling of file paths, particularly on Windows, and improved compiler detection.
 - **Indexing Enhancements**: Improved indexing capabilities for JavaScript, TypeScript, and Go files, including single file indexing and string dispatcher reading.
 - **Monitoring and Diagnostics**: Added logging to identify crashed Linux test processes and report indexing progress to MCP clients.
-<!-- latest-release-end -->
 - **Improved Indexing**: Enhanced handling of ignore files and project names for more accurate indexing.
 - **Enhanced Call Resolution**: Improved how calls are resolved across types, overloads, callbacks, receivers, and parents in Scala, C++, Rust, Dart, Java and Python.
 - **JavaScript/TypeScript Fixes**: Several fixes addressing parameter binding, invocation ownership, and prototype inheritance in JavaScript and TypeScript code.
