@@ -12,7 +12,7 @@ each kind of edit to Python's; here is what a call does around them.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Concatenate
@@ -24,6 +24,7 @@ from codebase_rag import index_engine
 from codebase_rag.graph_updater import GraphUpdater, ReingestAborted
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tests.test_go_engine_incremental import (
     Synced,
     _assert_engines_agree,
@@ -61,8 +62,9 @@ def _previewed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def parsed(monkeypatch: pytest.MonkeyPatch) -> set[str]:
-    """The Python files that Python's pass 2 and its call pass took."""
+def parsed(monkeypatch: pytest.MonkeyPatch) -> Iterator[set[str]]:
+    """The Python files that Python's pass 2 and its call pass took: this
+    test's own runs, without those `--engine-mode both` would add."""
     taken: set[str] = set()
 
     def noted[S, R, **P](
@@ -89,7 +91,8 @@ def parsed(monkeypatch: pytest.MonkeyPatch) -> set[str]:
             lambda _root, language, *_, **__: language,
         ),
     )
-    return taken
+    with not_compared():
+        yield taken
 
 
 class TestAReIngest:
