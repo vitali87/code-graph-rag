@@ -6,11 +6,12 @@ use std::collections::HashMap;
 
 use tree_sitter::Node;
 
-use super::bindings::{is_word, visible, written, CallerScope};
+use super::bindings::{written, CallerScope};
 use super::nodes::DOT;
 use super::receivers::Scene;
 use super::resolver::{holder_of, Resolver};
 use super::types::{member_of, Types, LIST_OPEN};
+use crate::engine::generics::{container_parts, is_word, visible};
 use crate::engine::go::extract::named_children;
 use crate::engine::ignore::python_str::{is_space, strip};
 use crate::engine::js_ts::extract::kind_in;
@@ -28,7 +29,6 @@ const SEQUENCES: [&str; 4] = ["List", "Array", "ReadonlyArray", "Vec"];
 const SELVES: [&str; 2] = ["this", "self"];
 const LIST_CLOSE: char = ']';
 const ARRAY: &str = "[]";
-const ARROW: &str = "->";
 
 /// The written types of each class's fields, by the names of the classes
 /// around it; empty for one written with several.
@@ -89,20 +89,6 @@ fn element_of(spelling: &str) -> Option<&str> {
     let (sequence, held) = spelling.strip_suffix('>')?.split_once('<')?;
     let is_sequence = SEQUENCES.contains(&sequence.trim_end_matches(is_space));
     Some(strip(held)).filter(|held| is_sequence && is_named(held))
-}
-
-/// `RECEIVER`: a plain name, or one member of a plain name.
-fn container_parts(container: &str) -> Option<(Option<&str>, &str)> {
-    let is_named = |name: &str| !name.is_empty() && name.chars().all(is_word);
-    if is_named(container) {
-        return Some((None, container));
-    }
-    let (holder, name) = container
-        .split_once(DOT)
-        .or_else(|| container.split_once(ARROW))?;
-    let holder = holder.trim_end_matches(is_space);
-    let name = name.trim_start_matches(is_space);
-    (is_named(holder) && is_named(name)).then_some((Some(holder), name))
 }
 
 /// `access`: what holds the element a call is on, and the member it calls.

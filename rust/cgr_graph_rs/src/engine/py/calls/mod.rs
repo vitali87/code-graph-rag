@@ -1,31 +1,49 @@
-//! What the name of each Python call leads to
+//! What each Python call leads to, and which definitions it can reach
 //! (docs/reports/PHASE4_PYTHON.md, section 3; step 7):
 //! `CallResolver.resolve_function_call` in
 //! `codebase_rag/parsers/call_resolver.py` for a Python caller, rule for rule,
-//! with what `call_processor.py` records of the caller before.
+//! with what `call_processor.py` records of the caller before, and that file's
+//! `_ingest_named_call`.
 //!
-//! The rules go from what is sure to what is a guess (`resolver`): what the
-//! caller itself binds (`callers`, `receivers`), a member of what a call gives
-//! (`chains`), a member of a typed variable and what an import binds
-//! (`imported`), what a variable of a module holds (`module_names`), and last
-//! any definition of that name (`names`). Each asks the classes for their
-//! members (`classes`), and what a receiver is (`values`).
+//! What a name leads to goes from what is sure to what is a guess
+//! (`resolver`): what the caller itself binds (`callers`, `receivers`), a
+//! member of what a call gives (`chains`), a member of a typed variable and
+//! what an import binds (`imported`), what a variable of a module holds
+//! (`module_names`), and last any definition of that name (`names`). Each asks
+//! the classes for their members (`classes`), and what a receiver is
+//! (`values`).
+//!
+//! Which definitions a call can reach (`reached`) is read of the trees first:
+//! the type its receiver has where the call stands (`typed`), and what the
+//! values that reach it hold (`flow`), an instance of a generic class
+//! (`generics`) and a second name for a function (`aliases`) among them. What
+//! a name leads to comes after, for an element of a container with a look at
+//! what the container holds (`elements`).
 
 use std::collections::HashMap;
 
+mod aliases;
+mod body;
 mod callers;
 mod chains;
 mod classes;
+mod elements;
+mod flow;
+mod generics;
 mod imported;
 mod module_names;
 mod names;
+mod reached;
+mod rebinding;
 mod receivers;
 mod resolver;
 #[cfg(test)]
 mod tests;
 mod text;
+mod typed;
 mod values;
 
+use super::syntax as py;
 use super::types::infer::{Infer, Opened};
 use super::types::syntax_node::Syn;
 use super::types::view::View;
@@ -33,9 +51,12 @@ use super::types::Types;
 use super::visible::Imports;
 use crate::engine::js_ts::calls::nodes::preorder;
 use crate::engine::Engine;
+pub use aliases::Factory;
+use body::Body;
 use classes::Classes;
 pub use classes::ForeignBases;
 use names::Names;
+pub use reached::{Callee, Missed, Reached, Told};
 use resolver::{Held, Resolver, Site};
 
 /// Who a call is made on, as the call pass sees it (`cs.CallReceiver`).
@@ -72,10 +93,19 @@ pub struct Call {
     pub bound_only: bool,
 }
 
+/// A call by where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub start: usize,
+    pub end: usize,
+    /// What a type checker says of it.
+    pub told: Option<Told>,
+}
+
 /// The calls of a def, a class or a module, in the order the call pass makes
 /// them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Calls {
+pub struct Calls<C = Call> {
     pub caller: Option<String>,
     pub class: Option<String>,
     /// The caller's node by where it starts and ends and its kind; None where
@@ -84,7 +114,7 @@ pub struct Calls {
     pub node: Option<(usize, usize, String)>,
     /// The types of the caller's variables.
     pub types: Types,
-    pub calls: Vec<Call>,
+    pub calls: Vec<C>,
 }
 
 /// How sure an answer is (`CallVerdict`).
@@ -100,6 +130,10 @@ pub enum Verdict {
         nearest: String,
         count: usize,
     },
+    /// It is one of several that the call may reach.
+    Overload,
+    /// A guess by another rule.
+    Guess,
 }
 
 impl Verdict {
@@ -109,14 +143,30 @@ impl Verdict {
             Verdict::Exact => "exact",
             Verdict::ReceiverName => "receiver_name",
             Verdict::StarImport => "wildcard_import",
-            Verdict::NameMatch { .. } => "heuristic",
+            Verdict::NameMatch { .. } | Verdict::Guess => "heuristic",
+            Verdict::Overload => "overload",
         }
+    }
+}
+
+impl Verdict {
+    /// Whether it says the definition was guessed (`resolution_label`).
+    pub fn is_guess(&self) -> bool {
+        !matches!(self, Verdict::Exact | Verdict::Overload)
     }
 }
 
 /// What a call's name leads to: a definition by its label and its qualified
 /// name, and how sure that is.
 pub type Answer = (Option<(String, String)>, Verdict);
+
+/// What a call is read as, and the definitions it can reach; None for one
+/// that its file does not hold, or that calls no name.
+pub type Reach = Option<(String, Reached)>;
+
+/// The answers to the calls of each caller of a module, None for a caller that
+/// the module's file does not hold.
+type Answers<A> = Vec<Option<Vec<A>>>;
 
 /// A project as its calls see it.
 pub struct Callees<'a> {
@@ -135,7 +185,65 @@ impl Engine {
         view: &View<'_>,
         foreign_bases: &ForeignBases,
         asked: &[(String, Vec<Calls>)],
-    ) -> Vec<Vec<Option<Vec<Answer>>>> {
+    ) -> Vec<Answers<Answer>> {
+        self.each_caller(view, foreign_bases, asked, |callees, module_qn, callers| {
+            answers(callees, module_qn, callers, |resolver, _, asked| {
+                let class = asked.class.as_deref().filter(|class| !class.is_empty());
+                let calls = asked.calls.iter();
+                let answers = calls.map(|call| {
+                    let site = Site {
+                        name: &call.name,
+                        module_qn,
+                        types: &asked.types,
+                        class,
+                        caller: named(asked),
+                        point: call.point,
+                        constructs: call.constructs,
+                        receiver: call.receiver,
+                    };
+                    let hit = resolver.resolve(&site, call.bound_only);
+                    let hit = hit.map(|hit| (hit.label.to_owned(), hit.qualified_name));
+                    (hit, resolver.verdict())
+                });
+                Some(answers.collect())
+            })
+        })
+    }
+
+    /// Which definitions each call can reach, asked and answered as above; a
+    /// caller without a node is not answered.
+    pub fn python_reached(
+        &self,
+        view: &View<'_>,
+        foreign_bases: &ForeignBases,
+        asked: &[(String, Vec<Calls<Placed>>)],
+    ) -> Vec<Answers<Reach>> {
+        self.each_caller(view, foreign_bases, asked, |callees, module_qn, callers| {
+            answers(callees, module_qn, callers, |resolver, nodes, asked| {
+                let class = asked.class.as_deref().filter(|class| !class.is_empty());
+                let node = nodes.at(asked.node.as_ref()?)?;
+                let types = &asked.types;
+                let body = Body::new(resolver, node, module_qn, named(asked), class, types);
+                let reached = |call: &Placed| {
+                    let place = (call.start, call.end, py::CALL);
+                    let node = *nodes.0.get(&place)?;
+                    let name = body.name_of(node)?;
+                    let reached = body.reached(node, &name, call.told.as_ref());
+                    Some((name, reached))
+                };
+                Some(asked.calls.iter().map(reached).collect())
+            })
+        })
+    }
+
+    /// `answer` for the callers of each module.
+    fn each_caller<C: Sync, A: Send>(
+        &self,
+        view: &View<'_>,
+        foreign_bases: &ForeignBases,
+        asked: &[(String, Vec<Calls<C>>)],
+        answer: impl Fn(&Callees<'_>, &str, &[Calls<C>]) -> Answers<A> + Sync,
+    ) -> Vec<Answers<A>> {
         let imports = Imports::new(view);
         let classes = Classes::new(view, foreign_bases);
         let names = Names::new(&classes);
@@ -145,47 +253,50 @@ impl Engine {
             held: Held::default(),
         };
         self.map_ordered(asked, |(module_qn, callers)| {
-            answers(&callees, module_qn, callers)
+            answer(&callees, module_qn, callers)
         })
     }
 }
 
-/// The answers to the calls of one file.
-fn answers(callees: &Callees<'_>, module_qn: &str, asked: &[Calls]) -> Vec<Option<Vec<Answer>>> {
+/// A caller's qualified name, if it has one.
+fn named<C>(asked: &Calls<C>) -> Option<&str> {
+    asked.caller.as_deref().filter(|name| !name.is_empty())
+}
+
+/// The nodes of a file by where they start and end and their kinds.
+struct Nodes<'f>(HashMap<(usize, usize, &'f str), Syn<'f>>);
+
+impl<'f> Nodes<'f> {
+    fn at(&self, (start, end, kind): &(usize, usize, String)) -> Option<Syn<'f>> {
+        self.0.get(&(*start, *end, kind.as_str())).copied()
+    }
+}
+
+/// The answers to the calls of one file: `answer` is given each caller once
+/// what its node binds was read.
+fn answers<C, A>(
+    callees: &Callees<'_>,
+    module_qn: &str,
+    asked: &[Calls<C>],
+    answer: impl for<'f> Fn(&Resolver<'f>, &Nodes<'f>, &Calls<C>) -> Option<Vec<A>>,
+) -> Answers<A> {
     let opened = Opened::default();
     let infer = Infer::new(callees.names.classes.view, &opened);
     let Some(file) = infer.file(module_qn) else {
-        return vec![None; asked.len()];
+        return asked.iter().map(|_| None).collect();
     };
-    let nodes: HashMap<(usize, usize, &str), Syn<'_>> = preorder(file.root().node)
-        .map(|node| {
-            let key = (node.start_byte(), node.end_byte(), node.kind());
-            (key, file.at(node))
-        })
-        .collect();
+    let nodes = preorder(file.root().node).map(|node| {
+        let key = (node.start_byte(), node.end_byte(), node.kind());
+        (key, file.at(node))
+    });
+    let nodes = Nodes(nodes.collect());
     let mut resolver = Resolver::new(callees, &infer, module_qn);
-    let answer = |asked: &Calls| {
-        let caller = asked.caller.as_deref().filter(|name| !name.is_empty());
-        if let Some((start, end, kind)) = &asked.node {
-            let node = *nodes.get(&(*start, *end, kind.as_str()))?;
-            resolver.enter(caller.unwrap_or(module_qn), node);
+    let answer = |asked: &Calls<C>| {
+        if let Some(spot) = &asked.node {
+            let node = nodes.at(spot)?;
+            resolver.enter(named(asked).unwrap_or(module_qn), node);
         }
-        let answer = |call: &Call| {
-            let site = Site {
-                name: &call.name,
-                module_qn,
-                types: &asked.types,
-                class: asked.class.as_deref().filter(|class| !class.is_empty()),
-                caller,
-                point: call.point,
-                constructs: call.constructs,
-                receiver: call.receiver,
-            };
-            let hit = resolver.resolve(&site, call.bound_only);
-            let hit = hit.map(|hit| (hit.label.to_owned(), hit.qualified_name));
-            (hit, resolver.verdict())
-        };
-        Some(asked.calls.iter().map(answer).collect())
+        answer(&resolver, &nodes, asked)
     };
     asked.iter().map(answer).collect()
 }

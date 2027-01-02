@@ -145,6 +145,7 @@ names! {
     /// Its fields.
     FIELDS {
         FIELD_ALIAS = "alias",
+        FIELD_ALTERNATIVE = "alternative",
         FIELD_ARGUMENT = "argument",
         FIELD_ARGUMENTS = "arguments",
         FIELD_ATTRIBUTE = "attribute",

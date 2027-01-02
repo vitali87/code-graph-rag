@@ -51,7 +51,7 @@ struct Brought {
 
 impl Imports<'_> {
     /// `_py_possible_import_targets`, sorted.
-    pub(super) fn possible(&self, asked: &Question) -> Option<Vec<String>> {
+    pub fn possible(&self, asked: &Question) -> Option<Vec<String>> {
         if asked.name.contains(DOT) {
             return None;
         }

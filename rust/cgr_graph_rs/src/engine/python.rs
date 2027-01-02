@@ -1693,22 +1693,43 @@ impl PyEngine {
         asked: Vec<(String, Vec<PythonCallerTuple>)>,
     ) -> PyResult<Vec<Vec<Option<Vec<PythonCalleeTuple>>>>> {
         let interpreter = Running::new(linked.decode.clone_ref(py));
-        let linked = &linked.linked;
-        let asked: Vec<(String, Vec<python_engine::calls::Calls>)> = asked
-            .into_iter()
-            .map(|(module_qn, callers)| {
-                (module_qn, callers.into_iter().map(python_calls).collect())
-            })
-            .collect();
+        let asked = python_callers(asked, python_call);
         let found = py.detach(|| {
+            let linked = &linked.linked;
             let library = Library::read(&linked.library);
             let view = python_engine::types::view::View::new(linked, &library, &interpreter);
             let found = self.engine.python_callees(&view, &foreign_bases, &asked);
-            let of_caller = |calls: Option<Vec<python_engine::calls::Answer>>| {
-                calls.map(|calls| calls.into_iter().map(python_callee).collect())
-            };
-            let of_module = |callers: Vec<_>| callers.into_iter().map(of_caller).collect();
-            found.into_iter().map(of_module).collect()
+            python_answers(found, python_callee)
+        });
+        interpreter.raised()?;
+        Ok(found)
+    }
+
+    /// Which definitions the calls in Python modules can reach
+    /// (`engine::py::calls::reached`): asked as in `python_callees`, but each
+    /// call by its `(start byte, end byte, what a type checker says of it)`,
+    /// the last a definition's qualified name, an empty one for a call that
+    /// leaves the project, and None where it says nothing. Answered for each
+    /// call with the name it is read as, its definitions as above, the class
+    /// of its receiver by each view of the variables that has no definition of
+    /// the member, with whether there may be more, and the function whose
+    /// result is called, with whether that is sure; None for a call the file
+    /// does not hold, or that calls no name.
+    fn python_reached(
+        &self,
+        py: Python<'_>,
+        linked: &PyPythonLinked,
+        foreign_bases: python_engine::calls::ForeignBases,
+        asked: Vec<(String, Vec<PythonCallerTuple<PythonPlacedTuple>>)>,
+    ) -> PyResult<Vec<Vec<Option<Vec<Option<PythonReachTuple>>>>>> {
+        let interpreter = Running::new(linked.decode.clone_ref(py));
+        let asked = python_callers(asked, python_placed);
+        let found = py.detach(|| {
+            let linked = &linked.linked;
+            let library = Library::read(&linked.library);
+            let view = python_engine::types::view::View::new(linked, &library, &interpreter);
+            let found = self.engine.python_reached(&view, &foreign_bases, &asked);
+            python_answers(found, |reach| reach.map(python_reach))
         });
         interpreter.raised()?;
         Ok(found)
@@ -3701,13 +3722,17 @@ type PythonCallTuple = (String, Option<usize>, bool, String, bool);
 
 /// The calls of a caller (`calls::Calls`): its name, the class it is in, its
 /// node's place and kind, the types of its variables, and the calls.
-type PythonCallerTuple = (
+type PythonCallerTuple<C = PythonCallTuple> = (
     Option<String>,
     Option<String>,
     Option<(usize, usize, String)>,
     python_engine::types::Types,
-    Vec<PythonCallTuple>,
+    Vec<C>,
 );
+
+/// A call by where it starts and ends, and what a type checker says of it
+/// (`calls::Placed`).
+type PythonPlacedTuple = (usize, usize, Option<String>);
 
 /// What a call leads to (`calls::Answer`): the definition's label and name,
 /// how sure that is, and the nearest definition of the name and of how many.
@@ -3717,24 +3742,82 @@ type PythonCalleeTuple = (
     Option<(String, usize)>,
 );
 
-fn python_calls(
-    (caller, class, node, types, calls): PythonCallerTuple,
-) -> python_engine::calls::Calls {
-    use python_engine::calls::{Call, Calls, Receiver};
-    let call = |(name, point, constructs, receiver, bound_only): PythonCallTuple| Call {
+/// What a call can reach (`calls::Reach`): its name, its definitions, the
+/// classes that lack the member with whether there may be more, and the
+/// function whose result is called with whether that is sure.
+type PythonReachTuple = (
+    String,
+    Vec<PythonCalleeTuple>,
+    Option<(Vec<Option<String>>, bool)>,
+    Option<(String, bool)>,
+);
+
+/// The callers of each module, their calls read by `call`.
+fn python_callers<T, C>(
+    asked: Vec<(String, Vec<PythonCallerTuple<T>>)>,
+    call: impl Fn(T) -> C,
+) -> Vec<(String, Vec<python_engine::calls::Calls<C>>)> {
+    let caller = |(caller, class, node, types, calls): PythonCallerTuple<T>| {
+        let calls = calls.into_iter().map(&call).collect();
+        python_engine::calls::Calls {
+            caller,
+            class,
+            node,
+            types,
+            calls,
+        }
+    };
+    let asked = asked.into_iter();
+    asked
+        .map(|(module_qn, callers)| (module_qn, callers.into_iter().map(caller).collect()))
+        .collect()
+}
+
+/// The answers of each module's callers, each by `answer`.
+fn python_answers<A, T>(
+    found: Vec<Vec<Option<Vec<A>>>>,
+    answer: impl Fn(A) -> T,
+) -> Vec<Vec<Option<Vec<T>>>> {
+    let of_caller =
+        |calls: Option<Vec<A>>| calls.map(|calls| calls.into_iter().map(&answer).collect());
+    let of_module = |callers: Vec<_>| callers.into_iter().map(of_caller).collect();
+    found.into_iter().map(of_module).collect()
+}
+
+fn python_call(
+    (name, point, constructs, receiver, bound_only): PythonCallTuple,
+) -> python_engine::calls::Call {
+    python_engine::calls::Call {
         name,
         point,
         constructs,
-        receiver: Receiver::named(&receiver),
+        receiver: python_engine::calls::Receiver::named(&receiver),
         bound_only,
-    };
-    Calls {
-        caller,
-        class,
-        node,
-        types,
-        calls: calls.into_iter().map(call).collect(),
     }
+}
+
+fn python_placed((start, end, told): PythonPlacedTuple) -> python_engine::calls::Placed {
+    use python_engine::calls::{Placed, Told};
+    let told = told.map(|name| match name.as_str() {
+        "" => Told::Outside,
+        _ => Told::Definition(name),
+    });
+    Placed { start, end, told }
+}
+
+fn python_reach((name, reached): (String, python_engine::calls::Reached)) -> PythonReachTuple {
+    let callees = reached.callees.into_iter().map(|callee| {
+        let found = Some((callee.label, callee.qualified_name));
+        python_callee((found, callee.verdict))
+    });
+    let missed = reached.missed;
+    let factory = reached.factory;
+    (
+        name,
+        callees.collect(),
+        missed.map(|missed| (missed.receivers, missed.is_incomplete)),
+        factory.map(|factory| (factory.qualified_name, factory.is_exact)),
+    )
 }
 
 fn python_callee((found, verdict): python_engine::calls::Answer) -> PythonCalleeTuple {

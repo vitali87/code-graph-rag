@@ -3,13 +3,14 @@
 //! asks in `codebase_rag/parsers/call_resolver.py`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::classes::{Classes, Hit};
 use super::text::{joined, own_name, DOT};
 use crate::engine::js_ts::extras::natural_qn;
 use crate::engine::merge::registry::{container_of, last_part};
 use crate::engine::merge::Label;
+use crate::engine::py::types::syntax_node::Syn;
 use crate::engine::py::visible::{keep, kept, Kept};
 use crate::engine::py::PYTHON_LANGUAGE;
 
@@ -30,6 +31,9 @@ pub struct Names<'a> {
     namespaces: HashSet<&'a str>,
     /// What a Python call can mean by each name (`_nameable_candidates`).
     nameable: Kept<String, Arc<Vec<String>>>,
+    /// The definitions by the line from 1 and the byte column they start at,
+    /// each as its place among the registered.
+    located: OnceLock<HashMap<(usize, usize), Vec<usize>>>,
 }
 
 /// Whether `name` is `module` or is in it, which may be written without the
@@ -92,7 +96,29 @@ impl<'a> Names<'a> {
             foreign,
             namespaces,
             nameable: Kept::default(),
+            located: OnceLock::new(),
         }
+    }
+
+    /// `_recorded_caller`: the definition of the module that `node` is.
+    pub fn defined_at(&self, module_qn: &str, node: Syn<'_>) -> Option<&'a str> {
+        let view = self.classes.view;
+        let registered = view.linked.index.registry.registered();
+        let located = self.located.get_or_init(|| {
+            let mut located: HashMap<_, Vec<usize>> = HashMap::new();
+            for (number, made) in registered.iter().enumerate() {
+                let place = (made.line, made.column);
+                located.entry(place).or_default().push(number);
+            }
+            located
+        });
+        let (name, start) = (node.name()?, node.node.start_position());
+        let found = located.get(&(start.row + 1, start.column))?;
+        let mut found = found.iter().map(|number| &registered[*number]);
+        let found = found.find(|made| {
+            made.name == name && view.module_of(&made.qualified_name) == Some(module_qn)
+        });
+        found.map(|made| made.qualified_name.as_str())
     }
 
     /// `_import_target_is_a_namespace`: whether `name` is a class, or no

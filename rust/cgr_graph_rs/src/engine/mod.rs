@@ -36,6 +36,7 @@ pub mod base_search;
 pub mod callable_flow;
 pub mod cut_names;
 pub mod discover;
+pub mod generics;
 pub mod go;
 mod held_trees;
 pub mod ignore;

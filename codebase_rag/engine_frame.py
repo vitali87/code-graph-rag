@@ -673,6 +673,22 @@ type RawPythonCallerAsked = tuple[
     Sequence[RawPythonCallAsked],
 ]
 type RawPythonCallee = tuple[tuple[str, str] | None, str, tuple[str, int] | None]
+# `Engine.python_reached`: a caller's calls by where they stand,
+# `PythonPlacedCalls`'s fields, and what a call can reach, `PythonReach`'s.
+type RawPythonPlacedCall = tuple[int, int, str | None]
+type RawPythonPlacedCaller = tuple[
+    str | None,
+    str | None,
+    tuple[int, int, str],
+    dict[str, str],
+    Sequence[RawPythonPlacedCall],
+]
+type RawPythonReach = tuple[
+    str,
+    list[RawPythonCallee],
+    tuple[list[str | None], bool] | None,
+    tuple[str, bool] | None,
+]
 # `Engine.js_ts_local_types`: a caller of a JS/TS file by its node's start
 # byte, end byte and kind; and its variables' types, with where they hold
 # another, `(start byte, end byte, variable, type)`.
@@ -1197,6 +1213,13 @@ class Engine(Protocol):
         foreign_bases: Mapping[str, list[str]],
         asked: Sequence[tuple[str, Sequence[RawPythonCallerAsked]]],
     ) -> list[list[list[RawPythonCallee] | None]]: ...
+
+    def python_reached(
+        self,
+        linked: PythonLinkedHandle,
+        foreign_bases: Mapping[str, list[str]],
+        asked: Sequence[tuple[str, Sequence[RawPythonPlacedCaller]]],
+    ) -> list[list[list[RawPythonReach | None] | None]]: ...
 
     # The types of the variables of JS/TS callers (phase 4, step 7), each
     # module's in the order asked, None for a caller its file does not hold;

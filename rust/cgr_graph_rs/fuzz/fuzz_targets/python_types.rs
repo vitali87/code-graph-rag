@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Fuzz target: the types of a Python function's variables
-//! (`engine::py::types`), what its names mean (`engine::py::visible`) and what
-//! its calls lead to (`engine::py::calls`) on any bytes, in two modules that
-//! import each other and in a test file, beside a small library and a
-//! `conftest.py`.
+//! (`engine::py::types`), what its names mean (`engine::py::visible`), and
+//! what its calls lead to and can reach (`engine::py::calls`) on any bytes, in
+//! two modules that import each other and in a test file, beside a small
+//! library and a `conftest.py`.
 //!
 //! What a function's variables hold is read from the annotations around it
 //! and from what the functions it calls return, in whichever file those are,
@@ -13,10 +13,10 @@
 //! is the same on one thread and on four, whoever asks first. So has every
 //! name of a file, asked about where it stands and from any function: one that
 //! may be several definitions names each once, all of them the project's. And
-//! so has every call, by any name, member or call the function writes, where
-//! each module's calls are answered in their own order. The input is up to
-//! 2,048 bytes of source for each file, raw or a run of the fragments that
-//! name, hand on and narrow the library's classes.
+//! so has every call, by any name, member or call the function writes and by
+//! where it stands, where each module's calls are answered in their own order.
+//! The input is up to 2,048 bytes of source for each file, raw or a run of the
+//! fragments that name, hand on and narrow the library's classes.
 #![no_main]
 
 use std::fs;
@@ -27,7 +27,9 @@ use cgr_graph_rs::engine::ignore::IgnoreRules;
 use cgr_graph_rs::engine::js_ts::facts::Groups;
 use cgr_graph_rs::engine::js_ts::resolve::files::Files;
 use cgr_graph_rs::engine::merge::{NamingInputs, NamingRules};
-use cgr_graph_rs::engine::py::calls::{self, Call, Calls, ForeignBases, Receiver};
+use cgr_graph_rs::engine::py::calls::{
+    self, Call, Callee, Calls, ForeignBases, Placed, Receiver, Told,
+};
 use cgr_graph_rs::engine::py::linked::{Linked, Run};
 use cgr_graph_rs::engine::py::literal::Names;
 use cgr_graph_rs::engine::py::resolve::{Layout, Project};
@@ -46,6 +48,8 @@ const CALLS: usize = 16;
 const MAX_SOURCE_BYTES: usize = 2048;
 const MAX_FRAGMENTS: usize = 128;
 const PYTHON: &str = "python";
+/// What a type checker may say a call runs.
+const TOLD: &str = "proj.lib.Box.new";
 /// What a member of a builtin of JavaScript's is named under.
 const BUILTIN: &str = "builtin.";
 const FUZZED: [&str; 3] = ["a.py", "b.py", "test_a.py"];
@@ -454,6 +458,48 @@ fn calls(
     callers.iter().zip(types).filter_map(of_caller).collect()
 }
 
+/// Up to `CALLS` calls of each of `callers` of the file at `path` by where they
+/// stand, or by a place where none does.
+fn placed_calls(
+    scratch: &Scratch,
+    path: &str,
+    callers: &[Calls],
+    input: &mut Input<'_>,
+) -> Vec<Calls<Placed>> {
+    let source = fs::read(scratch.0.join(path)).expect("the file written");
+    let mut parser = python_parser().expect("the grammar");
+    let tree = parser.parse(&source, None).expect("no limit is set");
+    let of_caller = |caller: &Calls| {
+        let (start, end, _) = caller.node.as_ref()?;
+        let node = tree.root_node().descendant_for_byte_range(*start, *end)?;
+        let mut found = Vec::new();
+        let mut pending = vec![node];
+        while let Some(node) = pending.pop().filter(|_| found.len() < CALLS) {
+            if node.kind() == "call" {
+                found.push(Placed {
+                    start: node.start_byte(),
+                    end: node.end_byte() + usize::from(input.below(16) == 15),
+                    told: match input.below(8) {
+                        6 => Some(Told::Outside),
+                        7 => Some(Told::Definition(TOLD.to_owned())),
+                        _ => None,
+                    },
+                });
+            }
+            let mut cursor = node.walk();
+            pending.extend(node.children(&mut cursor));
+        }
+        Some(Calls {
+            caller: caller.caller.clone(),
+            class: caller.class.clone(),
+            node: caller.node.clone(),
+            types: caller.types.clone(),
+            calls: found,
+        })
+    };
+    callers.iter().filter_map(of_caller).collect()
+}
+
 fuzz_target!(|data: &[u8]| {
     let mut input = Input::new(data);
     let scratch = Scratch::new();
@@ -563,5 +609,47 @@ fuzz_target!(|data: &[u8]| {
                 .is_some_and(|calls| calls.iter().all(is_known))
         }),
         "a caller without an answer, or a call that leads to none of the project's"
+    );
+
+    asked.reverse();
+    let asked: Vec<(String, Vec<Calls<Placed>>)> = paths
+        .iter()
+        .zip(&asked)
+        .map(|(path, (module_qn, callers))| {
+            let made = placed_calls(&scratch, path, callers, &mut input);
+            (module_qn.clone(), made)
+        })
+        .collect();
+    type Reaches = Vec<Vec<Option<Vec<calls::Reach>>>>;
+    let answer = |engine: &Engine, asked: &[(String, Vec<Calls<Placed>>)]| -> Reaches {
+        let view = View::new(&linked, &library, &Stub);
+        engine.python_reached(&view, &ForeignBases::new(), asked)
+    };
+    let one = answer(&serial, &asked);
+    require!(
+        one == answer(&pooled, &asked),
+        "one thread and four disagree on what a call can reach"
+    );
+    let asked: Vec<_> = asked.into_iter().rev().collect();
+    let mut other = answer(&serial, &asked);
+    other.reverse();
+    require!(
+        one == other,
+        "what a call can reach depends on which module asks first"
+    );
+    require!(
+        one.iter()
+            .flatten()
+            .flatten()
+            .flatten()
+            .flatten()
+            .all(|(name, reached)| {
+                let is_known = |callee: &Callee| {
+                    let name = &callee.qualified_name;
+                    registry.contains(name) || name.starts_with(BUILTIN)
+                };
+                !name.is_empty() && reached.callees.iter().all(is_known)
+            }),
+        "a call that reaches none of the project's"
     );
 });

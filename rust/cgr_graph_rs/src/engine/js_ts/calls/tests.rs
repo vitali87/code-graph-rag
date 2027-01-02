@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::bindings::{applied, is_name, type_text};
 use super::edges::{CallEdges, Edge};
 use super::file::{Arena, Store};
 use super::flow::Flows;
@@ -21,6 +20,7 @@ use super::reach::{guarded_regions, write_reach};
 use super::resolver::{Receiver, Resolved, Verdict};
 use super::view::{method_parts, Facts, Linked, ModuleTables};
 use super::{file::File, AccessorCaller, CallerNode, CallerTypes, CallsQuery, NameQuery};
+use crate::engine::generics::{applied, is_name, type_text};
 use crate::engine::go::calls::Property;
 use crate::engine::go::extract::text;
 use crate::engine::js_ts::extract::kind_in;

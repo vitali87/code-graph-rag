@@ -37,8 +37,9 @@ Step 7 moves the calls. Its first part types the variables of a caller
 does, from the fold and the files it was made of. Its second says what a name
 means where a call stands (`python_imports`), as `CallResolver` reads the
 imports around it. Its third says what the name of each call leads to
-(`python_callees`), as `CallResolver.resolve_function_call` does. No run asks
-for any of them yet.
+(`python_callees`), as `CallResolver.resolve_function_call` does. Its fourth
+says which definitions each call can reach (`python_reached`), as the call pass
+decides before it writes an edge. No run asks for any of them yet.
 """
 
 from __future__ import annotations
@@ -544,6 +545,69 @@ def python_callees(
     return {
         module_qn: [
             None if calls is None else [PythonCallee(*callee) for callee in calls]
+            for calls in callers
+        ]
+        for module_qn, callers in zip(asked, found, strict=True)
+    }
+
+
+class PythonPlacedCall(NamedTuple):
+    """A call where it stands, and what a type checker says of it: the
+    definition's qualified name, an empty one for a call that leaves the
+    project, None where it says nothing (`resolve_python_call_site`)."""
+
+    start: int
+    end: int
+    told: str | None = None
+
+
+class PythonPlacedCalls(NamedTuple):
+    """`PythonCalls`, each call by where it stands."""
+
+    caller_qn: str | None
+    class_context: str | None
+    node: tuple[int, int, str]
+    local_types: dict[str, str]
+    calls: list[PythonPlacedCall]
+
+
+class PythonReach(NamedTuple):
+    """What a call can reach: the name it is read as, the definitions, the
+    class of its receiver by each view of the variables that has no definition
+    of the member, with whether there may be more, and the function whose
+    result is called, with whether that is sure."""
+
+    name: str
+    callees: list[PythonCallee]
+    missed: tuple[list[str | None], bool] | None = None
+    factory: tuple[str, bool] | None = None
+
+
+def python_reached(
+    linked: PythonLinkedHandle,
+    foreign_bases: Mapping[str, list[str]],
+    asked: Mapping[str, Sequence[PythonPlacedCalls]],
+) -> dict[str, list[list[PythonReach | None] | None]]:
+    """Which definitions the calls of each caller of each module in `asked` can
+    reach, as the call pass decides before it writes an edge
+    (`CallProcessor._ingest_named_call`): None for a caller its file does not
+    hold, and for a call of no name. `foreign_bases` as for `python_callees`.
+    Raises `RuntimeError` when the extension decides none."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_PYTHON_REACHED):
+        raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
+
+    def reach(raw: engine_frame.RawPythonReach | None) -> PythonReach | None:
+        if raw is None:
+            return None
+        name, callees, missed, factory = raw
+        callees = [PythonCallee(*callee) for callee in callees]
+        return PythonReach(name, callees, missed, factory)
+
+    found = made.python_reached(linked, dict(foreign_bases), list(asked.items()))
+    return {
+        module_qn: [
+            None if calls is None else [reach(call) for call in calls]
             for calls in callers
         ]
         for module_qn, callers in zip(asked, found, strict=True)

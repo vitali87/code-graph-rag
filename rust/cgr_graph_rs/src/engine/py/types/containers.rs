@@ -75,7 +75,7 @@ impl<'f> Infer<'f> {
 
     /// `_is_standard_container`: whether the module reads `head` as Python's
     /// own container, not as one the project defines.
-    fn is_standard_container(&self, head: &str, module_qn: &str) -> bool {
+    pub fn is_standard_container(&self, head: &str, module_qn: &str) -> bool {
         if head == LIST {
             return true;
         }
@@ -118,7 +118,7 @@ impl<'f> Infer<'f> {
     }
 
     /// `_infer_iterable_element_type`.
-    fn iterated_type(
+    pub(super) fn iterated_type(
         &self,
         iterable: Syn<'f>,
         types: &Types,

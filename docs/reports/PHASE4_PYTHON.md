@@ -1819,6 +1819,26 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      a definition that took a second qualified name was not found by its name
      when that had been searched for before, and a C++ `typedef` gave its name
      to the Python classes beside it.
+   - Which definitions a call can reach (#PRREC): what `_ingest_named_call`
+     decides before anything is written (`engine::py::calls::reached`, asked
+     through `Engine.python_reached`). The type the receiver has where the
+     call stands comes first (a test, a cast, an item, a name a comprehension
+     or a lambda binds, `self` given another value), then the values of the
+     caller's own variable that reach the call, each member of a union, and
+     either of two conditional imports. Only then comes what the call's name
+     leads to, with a second name for a function, `cls()`, a method called by
+     its class's body, an enum's member and an element of a container around
+     it. Each answer also says which receivers lack the member and whose
+     result is called, which the callable flow needs. What a type checker
+     says of a call goes in with the question. The rules that read type texts
+     (`engine::generics`) are now one for JavaScript, TypeScript and Python.
+     Nothing calls it yet but the tests.
+     *Tests:* `test_python_engine_reached.py` holds it to the call pass for
+     every call, on the same kinds of sources as the part before, and the
+     `python_types` fuzz target asks it about any bytes. By hand, the answers
+     are the same on django (169,381 calls), Superset (39,680), attrs,
+     itsdangerous, 17,500 calls of generated files, and damaged copies of
+     attrs and of generated files.
 
    *Tests of the whole step:* itsdangerous's,
    attrs's and cJSON's graphs and answers on the preview equal the
