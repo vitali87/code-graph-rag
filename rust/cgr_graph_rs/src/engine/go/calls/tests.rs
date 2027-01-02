@@ -387,6 +387,53 @@ fn the_files_own_package_comes_before_a_dot_import() {
 }
 
 #[test]
+fn a_dot_import_brings_no_name_the_files_own_package_declares() {
+    let own = "package main\n\ntype config struct{}\n\nfunc (config) run() {}\n\ntype Box struct{}\n\nfunc (Box) Open() {}\n";
+    let found = calls(
+        "dot_import_own_names",
+        &[
+            ("b/b.go", "package b\n\ntype config struct{}\n\nfunc (config) run() {}\n\nfunc Load() {}\n"),
+            ("b/b_test.go", "package b\n\ntype Box struct{}\n\nfunc (Box) Open() {}\n"),
+            ("own.go", own),
+            (
+                "main.go",
+                "package main\n\nimport . \"example.com/m/b\"\n\nfunc taken(c config, b Box) {\n\tc.run()\n\tb.Open()\n\tLoad()\n}\n\nfunc made() {\n\tc := config{}\n\tc.run()\n}\n",
+            ),
+        ],
+    );
+    for edge in [
+        "proj.main.taken -CALLS-> proj.own.config.run [exact]",
+        "proj.main.taken -CALLS-> proj.own.Box.Open [exact]",
+        "proj.main.taken -CALLS-> proj.b.b.Load [exact]",
+        "proj.main.made -CALLS-> proj.own.config.run [exact]",
+    ] {
+        assert!(has(&found, edge), "{edge}: {:?}", edges(&found));
+    }
+}
+
+#[test]
+fn a_fields_type_is_read_where_the_field_is_declared() {
+    let package = |name: &str, result: &str| {
+        format!(
+            "package {name}\n\ntype Item struct{{}}\n\nfunc (Item) Get() {result} {{ return {result}{{}} }}\n\ntype {result} struct{{}}\n\nfunc ({result}) Run() {{}}\n\ntype Holder struct {{\n\tValue Item\n}}\n"
+        )
+    };
+    let found = calls(
+        "field_type_scope",
+        &[
+            ("a/a.go", &package("a", "First")),
+            ("b/b.go", &package("b", "Second")),
+            (
+                "main.go",
+                "package main\n\nimport (\n\t\"example.com/m/a\"\n\t. \"example.com/m/b\"\n)\n\nfunc use(h a.Holder, other Item) {\n\tr := h.Value.Get()\n\tr.Run()\n}\n",
+            ),
+        ],
+    );
+    let edge = "proj.main.use -CALLS-> proj.a.a.First.Run [exact]";
+    assert!(has(&found, edge), "{:?}", edges(&found));
+}
+
+#[test]
 fn an_imported_package_function_is_exact() {
     let found = calls(
         "imported",
