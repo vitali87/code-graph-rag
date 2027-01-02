@@ -338,7 +338,7 @@ impl Engine {
             )?;
             let held: HashSet<&str> = paths.values().copied().collect();
             let flows = before.with(walked, |path| held.contains(path));
-            let rows = followed(callees.names.classes, &flows.files());
+            let rows = followed(callees.names.classes, &flows);
             Ok((rows, flows))
         })
     }

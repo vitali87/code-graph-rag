@@ -20,7 +20,7 @@ use super::flow::Kind;
 use super::reached::{Callee, Missed};
 use super::references::{arguments, Referred};
 use super::text::{joined, DOT};
-use super::Verdict;
+use super::{Flows, Verdict};
 use crate::engine::callable_flow::{
     self, Bindings, Definitions, FactoryCall, FileFlow, FlowArg, FlowSource, Invocation, Passed,
     Place, SiteProperties,
@@ -423,32 +423,41 @@ impl<'f> Body<'f, '_> {
     }
 }
 
-/// The definitions that a run's callbacks are followed among.
-struct Defined<'v, 'a>(&'v Classes<'a>);
+/// The definitions that a run's callbacks are followed among, and the files
+/// whose callers it knows, from this walk or the last one.
+struct Defined<'v, 'a> {
+    classes: &'v Classes<'a>,
+    walked: HashSet<&'v str>,
+}
 
 impl Definitions for Defined<'_, '_> {
     type Verdict = Verdict;
 
     fn label_of(&self, qualified_name: &str) -> Option<Label> {
-        self.0.label(qualified_name).and_then(Label::named)
+        self.classes.label(qualified_name).and_then(Label::named)
     }
 
     fn variants_of(&self, qualified_name: &str) -> Vec<String> {
-        self.0.variants(qualified_name)
+        self.classes.variants(qualified_name)
     }
 
     fn invoked_parameters(&self, qualified_name: &str) -> &[(String, usize)] {
-        let invoked = self.0.view.linked.callable_params.get(qualified_name);
+        let invoked = self.classes.view.linked.callable_params.get(qualified_name);
         invoked.map_or(&[], Vec::as_slice)
     }
 
-    fn keeps_unwalked(&self, _: &str) -> bool {
-        true
+    /// As with JavaScript: a function of a file the run left alone keeps the
+    /// edges that file's last walk wrote, at their places, and one at none
+    /// would stand beside them.
+    fn keeps_unwalked(&self, function: &str) -> bool {
+        let view = self.classes.view;
+        let claim = view.module_of(function).and_then(|name| view.claim(name));
+        claim.is_some_and(|claim| self.walked.contains(claim.path.as_str()))
     }
 
     /// A property is no value, whatever parameter it reaches.
     fn may_be_handed(&self, function: &str) -> bool {
-        !self.0.view.linked.properties.has(function)
+        !self.classes.view.linked.properties.has(function)
     }
 
     fn row(
@@ -461,7 +470,7 @@ impl Definitions for Defined<'_, '_> {
     ) -> Row {
         let target = (label.name().to_owned(), end.to_owned());
         let verdict = verdict.unwrap_or(&Verdict::Exact);
-        let edge = edge(self.0.view, rel_type, target, site, verdict);
+        let edge = edge(self.classes.view, rel_type, target, site, verdict);
         Row {
             start: (start_label, start.to_owned()),
             rel_type: edge.rel_type,
@@ -614,12 +623,16 @@ impl<'v, 'a> Keeping<'v, 'a> {
 }
 
 /// `finalize_callable_param_flow`: the edges to the functions that the callers
-/// of `files` hand from one to another.
-pub fn followed(classes: &Classes<'_>, files: &[&Handed]) -> Vec<Row> {
-    let defined = Defined(classes);
+/// of `walked`'s files hand from one to another.
+pub fn followed(classes: &Classes<'_>, walked: &Flows) -> Vec<Row> {
+    let defined = Defined {
+        classes,
+        walked: walked.paths().collect(),
+    };
+    let files = walked.files();
     let flows: Vec<&FileFlow<Verdict>> = files.iter().map(|file| &file.flow).collect();
     let (mut rows, bindings) = callable_flow::followed(&defined, &flows);
-    let keeping = Keeping::new(classes, files, &bindings);
+    let keeping = Keeping::new(classes, &files, &bindings);
     let calls = files.iter().flat_map(|file| &file.attribute_calls);
     rows.extend(calls.flat_map(|call| keeping.called(&defined, call)));
     rows

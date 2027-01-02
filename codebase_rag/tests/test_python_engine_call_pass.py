@@ -296,6 +296,41 @@ def test_a_file_left_alone_gets_the_edge_it_waited_for(
         assert walked.on_python(rust, PYTHON) == set()
 
 
+_ROUND = {
+    "lib.py": "def each(fn):\n    def run(): fn()\n    return run\n",
+    "util.py": "def log(text): pass\n",
+    "app.py": (
+        "from lib import each\nfrom util import log\n"
+        "def go():\n    def act(): pass\n    log(1)\n    each(act)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("how", ["held", "afresh", "re-ingest"])
+def test_a_function_left_alone_calls_a_callback_where_its_own_walk_said(
+    how: str, tmp_path: Path
+) -> None:
+    """Only app.py joins an edit of what it imports beside lib.py, so lib.py's
+    edge to what app.py hands it stays the one its own walk wrote: another, at
+    no place, stood beside it on Django."""
+    with ExitStack() as opened:
+        python, rust = _both(tmp_path, _ROUND, None if how == "afresh" else opened)
+        before = [line for line in rust.graph if "act" in line and "lib.each" in line]
+        edit = {"util.py": "def log(text, level=0): pass\n"}
+
+        written_repo(rust.repo, edit)
+        for synced in (python, rust):
+            if how == "re-ingest":
+                synced.reingest(sorted(edit), [])
+            else:
+                synced.run()
+
+        _assert_engines_agree(python, rust)
+        after = [line for line in rust.graph if "act" in line and "lib.each" in line]
+        assert before
+        assert after == before
+
+
 def test_what_a_sync_needs_next_is_what_pythons_pass_leaves(tmp_path: Path) -> None:
     files = {
         **_FILES,
