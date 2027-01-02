@@ -109,6 +109,24 @@ def run(): return wrap(f=real)
     }
 
 
+def test_a_class_named_like_its_imported_base_keeps_its_own_constructor(
+    tmp_path: Path, mock_ingestor: MagicMock
+) -> None:
+    """Its parameters were recorded as those of the class it imports, which
+    then kept none of what it is given."""
+    calls = _calls(
+        tmp_path / "p",
+        mock_ingestor,
+        "def real(): pass\ndef make(): return Job(real)\n",
+        """from jobs import Job
+
+class Job(Job):
+    def __init__(self, name): self.name = name
+""",
+    )
+    assert calls == {("p.jobs.Job.run", "p.jobs.real", 3, "exact")}
+
+
 def test_argument_bindings_include_imports_classes_methods_and_nested_functions(
     tmp_path: Path, mock_ingestor: MagicMock
 ) -> None:

@@ -2806,55 +2806,38 @@ class CallProcessor:
         # (__init__ params, or annotated class-body fields for
         # NamedTuple/dataclass classes without __init__) and the
         # param -> attribute renames from `self.attr = param` statements.
-        # The stack carries each node's ENCLOSING class qn so a nested class
-        # (Inner inside Outer) resolves to module.Outer.Inner: a bare
-        # resolve_function_call("Inner", module_qn) would miss it. A class
+        # The stack carries the qn of what holds each node, the module or a
+        # class: a class is the one this file defines there, and never the
+        # imported one its name also leads to (`class Job(Job)`). A class
         # inside a FUNCTION is skipped (qn is caller-scoped), so
         # nested-in-method classes never reach here.
-        stack: list[tuple[Node, str | None]] = [
-            (child, None) for child in root_node.children
-        ]
+        stack = [(child, module_qn) for child in root_node.children]
         while stack:
             node, enclosing_qn = stack.pop()
             if node.type == cs.TS_PY_FUNCTION_DEFINITION:
                 continue
             if node.type == cs.TS_PY_CLASS_DEFINITION:
-                self._visit_ctor_class(node, enclosing_qn, module_qn, file_path, stack)
+                self._visit_ctor_class(node, enclosing_qn, file_path, stack)
             else:
                 stack.extend((c, enclosing_qn) for c in node.children)
 
     def _visit_ctor_class(
         self,
         node: Node,
-        enclosing_qn: str | None,
-        module_qn: str,
+        enclosing_qn: str,
         file_path: Path,
-        stack: list[tuple[Node, str | None]],
+        stack: list[tuple[Node, str]],
     ) -> None:
         name_node = node.child_by_field_name(cs.FIELD_NAME)
         class_name = safe_decode_text(name_node) if name_node else None
         body = node.child_by_field_name(cs.FIELD_BODY)
         if not class_name or body is None:
             return
-        class_qn = self._ctor_class_qn(class_name, enclosing_qn, module_qn)
-        # Descend into the body with THIS class as the enclosing scope so
-        # its nested classes resolve; skip metadata when unresolved.
+        class_qn = f"{enclosing_qn}{cs.SEPARATOR_DOT}{class_name}"
         stack.extend((c, class_qn) for c in body.children)
-        if class_qn is not None:
+        if self._resolver.function_registry.get(class_qn) == cs.NodeLabel.CLASS:
             self._ctor_classes_by_file.setdefault(file_path, set()).add(class_qn)
             self._record_class_ctor_metadata(body, class_qn)
-
-    def _ctor_class_qn(
-        self, class_name: str, enclosing_qn: str | None, module_qn: str
-    ) -> str | None:
-        resolver = self._resolver
-        if enclosing_qn is not None:
-            candidate_qn = f"{enclosing_qn}{cs.SEPARATOR_DOT}{class_name}"
-            if resolver.function_registry.get(candidate_qn) == cs.NodeLabel.CLASS:
-                return candidate_qn
-            return None
-        resolved = resolver.resolve_function_call(class_name, module_qn)
-        return resolved[1] if resolved and resolved[0] == cs.NodeLabel.CLASS else None
 
     def _record_class_ctor_metadata(self, body: Node, class_qn: str) -> None:
         params, attrs = constructor_fields(body)
