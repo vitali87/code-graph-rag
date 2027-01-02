@@ -46,6 +46,10 @@ _ONLY_WITHIN = {
 }
 
 
+# The expressions whose last part takes an `as` that stands after them.
+_TAKE_THE_AS = frozenset({cs.TS_PY_LAMBDA, cs.TS_PY_CONDITIONAL_EXPRESSION})
+
+
 class Held(ast.expr):
     """An expression, as the nodes in it that the reader asks about. Code the
     grammar could not put together may hold statements too."""
@@ -81,6 +85,23 @@ def _dotted(node: Node | None) -> str:
     if node.type != cs.TS_PY_DOTTED_NAME:
         return _text(node)
     return cs.SEPARATOR_DOT.join(map(_text, _named(node)))
+
+
+def _as_pattern(value: Node | None) -> Node | None:
+    """The `as` of an expression: the grammar puts that of `lambda: f() as x`
+    and of `a if b else c as x` into the last part of the expression."""
+    last = value
+    while last is not None and last.type in _TAKE_THE_AS:
+        last = next(reversed(_named(last)), None)
+    return last if last is not None and last.type == cs.TS_PY_AS_PATTERN else None
+
+
+def _held_as(value: Node | None) -> tuple[Node | None, Node | None]:
+    """An expression and what its `as` binds."""
+    if (pattern := _as_pattern(value)) is None:
+        return value, None
+    bound = pattern.child_by_field_name(cs.FIELD_ALIAS)
+    return next(iter(_named(pattern)), None) if pattern is value else value, bound
 
 
 def _holds_token(node: Node, token: str) -> bool:
@@ -244,7 +265,10 @@ class _Lowering:
     def _lambda(self, node: Node) -> ast.Lambda:
         body = node.child_by_field_name(cs.FIELD_BODY)
         arguments = self.arguments(node.child_by_field_name(cs.FIELD_PARAMETERS))
-        return ast.Lambda(arguments, self.held([body]), **self.at(node)._asdict())
+        # An `as` after it is not its own.
+        pattern = _as_pattern(node)
+        end = None if pattern is None else next(iter(_named(pattern)), None)
+        return ast.Lambda(arguments, self.held([body]), **self.at(node, end)._asdict())
 
     def _comprehension(self, node: Node) -> ast.SetComp:
         body: list[Node] = []
@@ -500,13 +524,14 @@ class _Lowering:
         return ast.With(items, body, **self.at(node)._asdict())
 
     def _with_item(self, value: Node | None) -> ast.withitem:
-        if value is None or value.type != cs.TS_PY_AS_PATTERN:
+        item = value
+        if item is not None and item.type == cs.TS_PY_PARENTHESIZED_EXPRESSION:
+            # `with (f() as x):`
+            item = next(iter(_named(item)), None)
+        manager, bound = _held_as(item)
+        if bound is None:
             return ast.withitem(self.held([value]), None)
-        bound = value.child_by_field_name(cs.FIELD_ALIAS)
-        manager = next(iter(_named(value)), None)
-        return ast.withitem(
-            self.held([manager]), None if bound is None else self.target(bound)
-        )
+        return ast.withitem(self.held([manager]), self.target(bound))
 
     def _try(self, node: Node) -> ast.stmt:
         body: list[ast.stmt] = []
@@ -527,12 +552,12 @@ class _Lowering:
     def _handler(self, node: Node) -> ast.ExceptHandler:
         caught = node.children_by_field_name(cs.FIELD_VALUE)
         name: str | None = None
-        if len(caught) == 1 and caught[0].type == cs.TS_PY_AS_PATTERN:
-            bound = caught[0].child_by_field_name(cs.FIELD_ALIAS)
-            held = _named(bound) if bound is not None else []
-            if held and held[0].type == cs.TS_PY_IDENTIFIER:
-                name = _text(held[0])
-            caught = _named(caught[0])[:1]
+        if len(caught) == 1:
+            held, bound = _held_as(caught[0])
+            names = _named(bound) if bound is not None else []
+            if names and names[0].type == cs.TS_PY_IDENTIFIER:
+                name = _text(names[0])
+            caught = [] if held is None else [held]
         return ast.ExceptHandler(
             self.held(caught) if caught else None,
             name,

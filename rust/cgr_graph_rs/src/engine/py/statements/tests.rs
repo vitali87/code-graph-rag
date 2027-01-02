@@ -42,6 +42,20 @@ fn the_last_statement_that_surely_binds_a_name_says_what_it_is() {
         ),
         ("import run\nrun = 1", (State::Uncertain, 2)),
         ("import run\ndel run", (State::Uncertain, 2)),
+        ("import run\nwith a() as run: pass", (State::Uncertain, 2)),
+        ("import run\nwith (a() as run): pass", (State::Uncertain, 2)),
+        (
+            "import run\nwith lambda: a() as run: pass",
+            (State::Uncertain, 2),
+        ),
+        (
+            "import run\nwith b if c else a() as run: pass",
+            (State::Uncertain, 2),
+        ),
+        (
+            "import run\ntry: a()\nexcept b if c else d as run: pass",
+            (State::Uncertain, 2),
+        ),
         ("if x:\n    import run", (State::Uncertain, 1)),
         ("def f():\n    import run", (State::Unbound, 0)),
     ] {
