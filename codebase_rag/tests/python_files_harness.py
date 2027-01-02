@@ -181,14 +181,14 @@ def file_edges_by_label(read: WrittenFiles) -> dict[str, str]:
     labels = MarkedLines(source).labels
     found: dict[str, list[str]] = {label: [] for label in labels.values()}
     module_qn = f"{PROJECT}.a"
-    for asked_qn, _, engine in read.compared():
-        for (_, name), edges in engine.items() if asked_qn == module_qn else ():
-            caller = name.removeprefix(module_qn).lstrip(cs.SEPARATOR_DOT)
-            for edge in edges:
-                line = edge.properties.get(cs.KEY_LINE, 0)
-                if (label := labels.get(int(str(line)) - 1)) is not None:
-                    text = spelled(edge)
-                    found[label].append(f"{caller}> {text}" if caller else text)
+    of_file = next(engine for asked, _, engine in read.compared() if asked == module_qn)
+    written = ((name, edge) for (_, name), edges in of_file.items() for edge in edges)
+    for name, edge in written:
+        caller = name.removeprefix(module_qn).lstrip(cs.SEPARATOR_DOT)
+        line = edge.properties.get(cs.KEY_LINE, 0)
+        if (label := labels.get(int(str(line)) - 1)) is not None:
+            text = spelled(edge)
+            found[label].append(f"{caller}> {text}" if caller else text)
     return {label: ", ".join(sorted(edges)) for label, edges in found.items()}
 
 
