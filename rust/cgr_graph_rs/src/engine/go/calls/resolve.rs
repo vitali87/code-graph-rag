@@ -213,7 +213,10 @@ impl<'v, 'a> Resolver<'v, 'a> {
             return Some(found);
         }
         if !call_name.contains(DOT) {
-            if let Some(found) = self.go_same_package(call_name, module_qn) {
+            let found = self
+                .go_same_package(call_name, module_qn)
+                .or_else(|| self.go_dot_function(call_name, module_qn));
+            if let Some(found) = found {
                 self.remember(cacheable, call_name, Some(found.clone()));
                 return Some(found);
             }
@@ -1501,15 +1504,15 @@ impl<'v, 'a> Resolver<'v, 'a> {
     /// `CallResolver._resolve_class_name`: the package's type first, then
     /// `resolve_class_name` with the import registered.
     pub fn resolve_class_name(&self, class_name: &str, module_qn: &str) -> Option<String> {
-        if let Some(found) = self.go_package_type(class_name, module_qn) {
-            return Some(found);
-        }
-        resolve_class_name(self.view, class_name, module_qn, true)
+        self.go_package_type(class_name, module_qn)
+            .or_else(|| self.go_dot_type(class_name, module_qn))
+            .or_else(|| resolve_class_name(self.view, class_name, module_qn, true))
     }
 
     /// `TypeInferenceEngine._resolve_class_name`.
     pub fn ti_resolve_class_name(&self, class_name: &str, module_qn: &str) -> Option<String> {
-        resolve_class_name(self.view, class_name, module_qn, false)
+        self.go_dot_type(class_name, module_qn)
+            .or_else(|| resolve_class_name(self.view, class_name, module_qn, false))
     }
 
     // Go's package scope.
@@ -1602,6 +1605,47 @@ impl<'v, 'a> Resolver<'v, 'a> {
         let candidates = self.go_package_scope(call_name, module_qn, &[Label::Function]);
         let candidates = self.build_variant_candidates(candidates, module_qn);
         self.registered(candidates.first()?)
+    }
+
+    /// The packages a file dot-imports. A name two of them declare, or one of
+    /// them and the file's own package, does not compile, so their order
+    /// decides nothing.
+    fn go_dot_packages(&self, module_qn: &str) -> Vec<&'a String> {
+        let mut packages: Vec<&String> = self
+            .imports(module_qn)
+            .into_iter()
+            .flatten()
+            .filter(|(key, target)| key.starts_with(DOT) && !target.is_empty())
+            .map(|(_, target)| target)
+            .collect();
+        packages.sort();
+        packages
+    }
+
+    /// The function a bare name is in a package the file dot-imports.
+    fn go_dot_function(&self, name: &str, module_qn: &str) -> Option<Callee> {
+        self.go_dot_packages(module_qn)
+            .into_iter()
+            .find_map(|package_qn| {
+                let candidates = self.package_level(name, &[Label::Function], |qn| {
+                    let declaring = container_of_or_empty(qn);
+                    self.view.defined_in_go(declaring)
+                        && self.go_file_package(declaring) == *package_qn
+                        && !self.go_external_test(declaring)
+                });
+                let candidates = self.build_variant_candidates(candidates, module_qn);
+                self.registered(candidates.first()?)
+            })
+    }
+
+    /// The type a bare name is in a package the file dot-imports.
+    fn go_dot_type(&self, name: &str, module_qn: &str) -> Option<String> {
+        if name.contains(DOT) {
+            return None;
+        }
+        self.go_dot_packages(module_qn)
+            .into_iter()
+            .find_map(|package_qn| self.go_type_in_package(package_qn, name))
     }
 
     fn build_variant_candidates(&self, candidates: Vec<String>, module_qn: &str) -> Vec<String> {
@@ -1706,6 +1750,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
     fn go_type_in_scope(&self, module_qn: &str, name: &str) -> Option<String> {
         let package_qn = self.go_file_package(module_qn);
         self.go_one_type(&package_qn, name, self.view.package(module_qn))
+            .or_else(|| self.go_dot_type(name, module_qn))
     }
 
     fn go_type_in_package(&self, package_qn: &str, name: &str) -> Option<String> {
