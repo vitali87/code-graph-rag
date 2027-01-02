@@ -5021,12 +5021,20 @@ class GraphUpdater:
     ) -> list[tuple[Path, str]] | None:
         """The files a re-ingest of `keys` folds Python from
         (`_reingest_family_walk`): None for a call that touches no Python
-        file, and where pass 2 parses them."""
+        file, and where pass 2 parses them. What an updater that lives on has
+        registered counts with what the graph answers, as pass 2 resolves
+        names into it."""
         if not self._python_read_by_engine or not any(
             self._reads_as_python(self.repo_path / key) for key in keys
         ):
             return None
-        return self._reingest_family_walk(keys, walked, held, self._reads_as_python)
+        registered = {
+            cached_relative_path(path, self.repo_path).as_posix()
+            for path in self.factory.definition_processor.module_qn_to_file_path.values()
+        }
+        return self._reingest_family_walk(
+            keys, walked, registered.union(held), self._reads_as_python
+        )
 
     def _reads_as_python(self, path: Path) -> bool:
         """Whether the engine reads `path` for the Python of a run
