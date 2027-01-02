@@ -1819,7 +1819,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      a definition that took a second qualified name was not found by its name
      when that had been searched for before, and a C++ `typedef` gave its name
      to the Python classes beside it.
-   - Which definitions a call can reach (#PRREC): what `_ingest_named_call`
+   - Which definitions a call can reach (#4468): what `_ingest_named_call`
      decides before anything is written (`engine::py::calls::reached`, asked
      through `Engine.python_reached`). The type the receiver has where the
      call stands comes first (a test, a cast, an item, a name a comprehension
@@ -1839,7 +1839,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      are the same on django (169,381 calls), Superset (39,680), attrs,
      itsdangerous, 17,500 calls of generated files, and damaged copies of
      attrs and of generated files.
-   - The edges a caller writes (#PREDG): what a def, a class or a module
+   - The edges a caller writes (#4469): what a def, a class or a module
      writes once it is known what its calls can reach (`engine::py::calls`,
      asked through `Engine.python_edges`), with each edge's properties: where
      what writes it stands, what it passes, and how sure its target is. In
