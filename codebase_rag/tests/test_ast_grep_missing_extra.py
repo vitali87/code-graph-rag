@@ -104,6 +104,7 @@ def _stdlib_tier_records(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 class TestUnparsedFilesAreNamed:
+    @pytest.mark.index_engine("python=python")
     def test_one_warning_counts_the_files_and_names_languages_and_extra(
         self, tmp_path: Path, without_ast_grep: None, warnings: list[str]
     ) -> None:

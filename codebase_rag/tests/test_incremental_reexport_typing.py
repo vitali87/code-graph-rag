@@ -341,6 +341,7 @@ def _rust_row(
     }
 
 
+@pytest.mark.index_engine("python=python")
 def test_python_reexports_factory_and_stem_sibling_incremental_parity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
