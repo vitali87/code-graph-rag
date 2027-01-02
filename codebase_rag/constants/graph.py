@@ -1977,6 +1977,13 @@ CYPHER_UNRESOLVED_REFERENCE_WAITERS = (
     "OR any(p IN $prefixes WHERE n STARTS WITH p)) "
     "RETURN DISTINCT m.path AS caller_path"
 )
+# The `package` clause each Go file had at its last index, by path (#4435).
+CYPHER_GO_PACKAGE_CLAUSES = (
+    "MATCH (m:Module) "
+    "WHERE m.qualified_name STARTS WITH $project_prefix "
+    "AND m.path IS NOT NULL AND m.go_package IS NOT NULL "
+    "RETURN m.path AS path, m.go_package AS go_package"
+)
 CYPHER_PARAM_NAMES = "names"
 CYPHER_PARAM_PREFIXES = "prefixes"
 # SET, not merge, so a name that now resolves is gone from the list (issue

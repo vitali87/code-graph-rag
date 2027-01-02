@@ -9736,6 +9736,52 @@ class GraphUpdater:
                 moved += [*here, *beside]
         return {*self._waiters_of(names), *self._affected_caller_keys(sorted(moved))}
 
+    def _go_renamed_package_waiters(
+        self, changed: Iterable[str], deleted: Iterable[str]
+    ) -> set[str]:
+        """Files importing a Go package whose name a change moves (issue #4435).
+
+        An import without an alias is called by the name its folder's files
+        declare, so `queue.Open()` names nothing until `go-queue` declares
+        `package queue`, and no edge leads from the caller to it. The importer
+        records the folder as a reference. A failed read finds none."""
+        keys = {key for key in changed if key.endswith(cs.EXT_GO)}
+        gone = set(deleted)
+        folders = _go_package_dirs(keys | gone)
+        if (
+            self._is_full_build
+            or not folders
+            or not isinstance(self.ingestor, QueryProtocol)
+        ):
+            return set()
+        try:
+            rows = self.ingestor.fetch_all(
+                cs.CYPHER_GO_PACKAGE_CLAUSES,
+                {cs.KEY_PROJECT_PREFIX: self.project_name + cs.SEPARATOR_DOT},
+            )
+        except Exception:
+            logger.warning(ls.PRUNE_QUERY_FAILED, label="Go package names")
+            return set()
+        before = {str(row[cs.KEY_PATH]): str(row[cs.KEY_GO_PACKAGE]) for row in rows}
+        ordered = sorted(keys)
+        clauses = go_sources.package_clauses([self.repo_path / key for key in ordered])
+        after = {key: clause for key, clause in before.items() if key not in gone}
+        after |= {
+            key: clause for key, clause in zip(ordered, clauses, strict=True) if clause
+        }
+        was, now = go_sources.package_names(before), go_sources.package_names(after)
+        return set(
+            self._waiters_of(
+                {
+                    cs.SEPARATOR_DOT.join(
+                        (self.project_name, *PurePosixPath(folder).parts)
+                    )
+                    for folder in folders
+                    if was.get(folder) != now.get(folder)
+                }
+            )
+        )
+
     def _go_sources_beside(
         self, folder: str, known: Collection[str]
     ) -> dict[str, bytes]:
@@ -12940,6 +12986,7 @@ class GraphUpdater:
             *self._go_variable_waiters(
                 [*added_entries, *modified_entries], deleted_before_parse
             ),
+            *self._go_renamed_package_waiters(present, deleted_before_parse),
             *self._fixture_waiters([*added_entries, *modified_entries], held),
             *self._module_instance_waiters(
                 {*present, *deleted_before_parse}.difference(held)
@@ -17368,6 +17415,7 @@ class GraphUpdater:
             *self._lean_lakefile_waiters(keys),
             *self._julia_nested_scope_waiters(sorted(gone)),
             *self._go_variable_waiters([*created_entries, *modified_entries], gone),
+            *self._go_renamed_package_waiters(present, gone),
             *self._fixture_waiters([*created_entries, *modified_entries], stable or {}),
             *self._module_instance_waiters(set(keys).difference(stable or ())),
             # Dispatch dependents join the waiters, as on the batch

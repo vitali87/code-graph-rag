@@ -223,6 +223,16 @@ _NOTEBOOK_GO_EDITED = {"analysis.ipynb.go": _NOTEBOOK_GO + "\n// edited\n"}
 # edge.
 _STRING_CALLS = '[[string_calls]]\ncallee = "callProc"\narg_index = 0\n'
 
+# An import without an alias goes by its package's name, which its folder's
+# files declare (#4435).
+_QUEUE = "package queue\n\nfunc Open() int { return 1 }\n"
+_QUEUE_CALLER = (
+    'package m\n\nimport "example.com/m/go-queue"\n\n'
+    "func Run() int { return queue.Open() }\n"
+)
+_QUEUES = {"go-queue/queue.go": _QUEUE, "m/m.go": _QUEUE_CALLER}
+_NOT_YET_QUEUE = _QUEUE.replace("package queue", "package old")
+
 _HOOKS = {
     "go.mod": "module example.com/m\n",
     "p/hook.go": "package p\n\nfunc f() {}\n\nfunc g() {}\n\nvar Hook = f\n",
@@ -268,6 +278,18 @@ SYNC_CORNERS: dict[str, Corner] = {
     "package_var_no_longer_assigned": (
         {**_HOOKS, "p/init.go": "package p\n\nfunc init() { Hook = g }\n"},
         {"p/init.go": None},
+    ),
+    "package_renamed_to_what_its_importer_calls": (
+        {**_QUEUES, "go-queue/queue.go": _NOT_YET_QUEUE},
+        {"go-queue/queue.go": _QUEUE},
+    ),
+    "package_renamed_away_from_what_its_importer_calls": (
+        _QUEUES,
+        {"go-queue/queue.go": _NOT_YET_QUEUE},
+    ),
+    "importer_of_an_unchanged_renamed_package": (
+        _QUEUES,
+        {"m/m.go": _QUEUE_CALLER + "\nfunc Again() int { return queue.Open() }\n"},
     ),
     "new_file": (
         _PACKAGE,
@@ -425,6 +447,9 @@ _DEPENDENTS: dict[str, tuple[str, ...]] = {
     "package_var_assigned_in_a_new_file": ("p/hook.go", "p/run.go"),
     "package_var_retargeted": ("p/run.go", "q/r.go"),
     "package_var_no_longer_assigned": ("p/hook.go", "p/run.go", "q/r.go"),
+    "package_renamed_to_what_its_importer_calls": ("m/m.go",),
+    "package_renamed_away_from_what_its_importer_calls": ("m/m.go",),
+    "importer_of_an_unchanged_renamed_package": (),
     "new_file": ("p/i.go", "p/m.go", "p/t.go", "q/q.go"),
     "moved_file": ("p/i.go", "p/m.go", "p/t.go"),
     "build_variants": ("p/a_windows.go", "p/b.go", "p/c.go", "p/run.go"),

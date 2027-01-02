@@ -26,7 +26,7 @@ go_package	demo.svc.server	{"clause":"server"}
 go_return_type	demo.gen.userv1connect.user.connect.NewUserServiceClient	{"type":"UserServiceClient"}
 go_return_type	demo.gen.userv1connect.user.connect.NewUserServiceHandler	{"type":"string"}
 go_return_type	demo.svc.server.New	{"type":"Server"}
-imports	demo.main	{"svc":"demo.svc","userv1":"demo.gen.userv1connect"}
+imports	demo.main	{"server":"demo.svc","userv1":"demo.gen.userv1connect"}
 module	demo.gen.userv1connect.user.connect	{"language":"go","path":"gen/userv1connect/user.connect.go"}
 module	demo.main	{"language":"go","path":"main.go"}
 module	demo.svc.server	{"language":"go","path":"svc/server.go"}
@@ -40,6 +40,7 @@ simple_name	UserServiceClient	["demo.gen.userv1connect.user.connect.UserServiceC
 simple_name	UserServiceHandler	["demo.gen.userv1connect.user.connect.UserServiceHandler"]
 simple_name	main	["demo.main.main"]
 E	ACCEPTS	Function	"demo.gen.userv1connect.user.connect.NewUserServiceHandler"	Interface	"demo.gen.userv1connect.user.connect.UserServiceHandler"	{"col":31,"end_col":49,"end_line":12,"line":12}
+E	CALLS	Function	"demo.main.main"	Function	"demo.svc.server.New"	{"arg_count":0,"col":16,"end_col":21,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
 E	CALLS	Function	"demo.main.main"	Method	"demo.gen.userv1connect.user.connect.UserServiceClient.GetUser"	{"arg_count":1,"col":8,"end_col":20,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
 E	CALLS	Function	"demo.main.main"	Method	"demo.svc.server.Server.GetUser"	{"arg_count":1,"col":8,"end_col":20,"end_line":12,"heuristic_kind":"dispatch","kwarg_names":[],"line":12,"resolution":"heuristic"}
 E	CONTAINS_MODULE	Folder	"<root>/gen/userv1connect"	Module	"demo.gen.userv1connect.user.connect"	{}
@@ -95,7 +96,7 @@ N	Method	"demo.gen.userv1connect.user.connect.UserServiceHandler.PutUser"	{"abso
 N	Method	"demo.svc.server.Server.GetUser"	{"absolute_path":"<root>/svc/server.go","anchor_hash":"ah1:06c6fb656d75e3232e7352fe139d862ca203e2b13f1ace8dba1107720cba8395","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"error","decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"GetUser","name_start_col":17,"name_start_line":9,"param_types":["string"],"path":"svc/server.go","positional_params":["id"],"return_type":"error","start_col":0,"start_line":9}
 N	Method	"demo.svc.server.Server.PutUser"	{"absolute_path":"<root>/svc/server.go","anchor_hash":"ah1:fa809d814350c87e793eaa85d9e385c513a419df7969a5a619dd4670995b5b01","ast_branch_fingerprints":["6eaa18a10c483c8a"],"ast_fingerprint":"dd21116b18f51915","ast_fingerprint_nodes":6,"chain_return_type":"error","decorators":[],"end_line":15,"is_exported":true,"modifiers":[],"name":"PutUser","name_start_col":17,"name_start_line":13,"param_types":["string"],"path":"svc/server.go","positional_params":["id"],"return_type":"error","start_col":0,"start_line":13}
 N	Module	"demo.gen.userv1connect.user.connect"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","flow_covered":true,"go_package":"userv1connect","name":"user.connect.go","path":"gen/userv1connect/user.connect.go","unresolved_references":[]}
-N	Module	"demo.main"	{"absolute_path":"<root>/main.go","flow_covered":true,"go_package":"main","name":"main.go","path":"main.go","unresolved_references":["New","NewUserServiceClient","NewUserServiceHandler","demo.gen.userv1connect","demo.svc"]}
+N	Module	"demo.main"	{"absolute_path":"<root>/main.go","flow_covered":true,"go_package":"main","name":"main.go","path":"main.go","unresolved_references":["NewUserServiceClient","NewUserServiceHandler","demo.gen.userv1connect","demo.svc"]}
 N	Module	"demo.svc.server"	{"absolute_path":"<root>/svc/server.go","flow_covered":true,"go_package":"server","name":"server.go","path":"svc/server.go","unresolved_references":[]}
 N	Parameter	"demo.gen.userv1connect.user.connect.NewUserServiceClient.0"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","has_default":false,"index":0,"is_variadic":false,"name":"c","path":"gen/userv1connect/user.connect.go","start_col":26,"start_line":16,"type_name":"any"}
 N	Parameter	"demo.gen.userv1connect.user.connect.NewUserServiceClient.1"	{"absolute_path":"<root>/gen/userv1connect/user.connect.go","has_default":false,"index":1,"is_variadic":false,"name":"url","path":"gen/userv1connect/user.connect.go","start_col":33,"start_line":16,"type_name":"string"}

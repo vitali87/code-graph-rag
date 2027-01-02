@@ -248,3 +248,25 @@ fn constraints_decisions_and_clauses_keep_their_order_on_any_number_of_threads()
         }
     }
 }
+
+#[test]
+fn a_package_folder_is_named_by_the_clause_its_files_share() {
+    let clauses = [
+        ("root.go", "app"),
+        ("store/v2/store.go", "store"),
+        ("store/v2/store_test.go", "store_test"),
+        ("store/v2/gen.go", "main"),
+        ("cmd/main.go", "main"),
+        ("mixed/a.go", "a"),
+        ("mixed/b.go", "b"),
+        ("mixed/c.go", "a"),
+    ];
+    let mut names: Vec<(String, String)> =
+        super::imports::package_names("proj", clauses.into_iter())
+            .into_iter()
+            .collect();
+    names.sort();
+    let wanted = [("proj", "app"), ("proj.store.v2", "store")]
+        .map(|(target, name)| (target.to_owned(), name.to_owned()));
+    assert_eq!(names, wanted);
+}

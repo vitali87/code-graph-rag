@@ -603,6 +603,13 @@ impl Engine {
             imports::import_targets(module_paths, inputs.project_name, &written)
                 .into_iter()
                 .collect();
+        let names = imports::package_names(
+            inputs.project_name,
+            go.iter()
+                .zip(&read)
+                .filter_map(|(claim, file)| Some((claim.1.as_str(), file.as_ref()?)))
+                .filter_map(|(path, file)| Some((path, file.go.package.as_deref()?))),
+        );
         let mut extracted: HashMap<usize, Extracted> = go
             .iter()
             .zip(read)
@@ -616,6 +623,7 @@ impl Engine {
                     return Some(summary);
                 }
                 let mut file = extracted.remove(&walk_index)?;
+                imports::name_by_package(&mut file.imports, &targets, &names);
                 if let Some(read) = file.go.props.as_mut() {
                     read.imports = file
                         .imports

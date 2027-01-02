@@ -57,6 +57,20 @@ def package_clauses(paths: Sequence[Path]) -> list[str | None]:
     return _engine("go_package_clauses").go_package_clauses(paths)
 
 
+def package_names(clauses: Mapping[str, str]) -> dict[str, set[str]]:
+    """The names each folder's files declare, by their paths' `clauses`; a
+    test's and a `main` file's name nothing an import reaches, as in the
+    engine's `package_names`."""
+    names: dict[str, set[str]] = {}
+    for path, clause in clauses.items():
+        file = PurePosixPath(path)
+        if clause != cs.GO_PACKAGE_MAIN and not file.stem.endswith(
+            cs.GO_TEST_FILE_SUFFIX
+        ):
+            names.setdefault(file.parent.as_posix(), set()).add(clause)
+    return names
+
+
 def built_apart(repo_path: Path, first: str, second: str) -> bool:
     """Whether no build certainly compiles the Go files at `first` and
     `second` (paths from `repo_path`) together, by their build constraints
