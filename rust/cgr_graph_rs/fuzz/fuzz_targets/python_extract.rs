@@ -6,8 +6,9 @@
 //! declaration of its encoding, the grammar and every walk over the tree:
 //! the definitions and the names they register, the overload stubs, the
 //! names a class body binds, `__all__` with every statement that may change
-//! its list, the imports with the tests of `TYPE_CHECKING` around them, the
-//! string literals, the highlights query and the fingerprints. A panic is a bug, and so is a
+//! its list, the imports with the tests of `TYPE_CHECKING` around them, what
+//! the names hold on each way through the module, the string literals, the
+//! highlights query and the fingerprints. A panic is a bug, and so is a
 //! summary that differs between one thread and four, a file with no Module
 //! first or two definitions under one name: the files are read on the
 //! calling thread, as a batch too small to share is, and on a pool of four
@@ -104,6 +105,20 @@ const FRAGMENTS: &[&str] = &[
     "a = __all__ = [",
     "len(__all__)",
     "def f(x=__all__.append('d')): pass\n",
+    "from a import *\n",
+    "from contextlib import suppress\n",
+    "f = C = _g.a\n",
+    "f, *C = _g, f\n",
+    "(f := _g)",
+    "while f:",
+    "for f in C:",
+    "break\n",
+    "continue\n",
+    "raise\n",
+    "except:",
+    "with suppress(E), a as f:",
+    "case [f, *C]:",
+    "case 1 as f:",
     "global __all__\n",
     "del __all__\n",
     "'",

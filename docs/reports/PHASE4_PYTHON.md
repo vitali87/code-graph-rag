@@ -1573,10 +1573,23 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      pandas, Superset's Python, this repository, the standard library and an
      environment's installed packages.
 
-     Still Python's: where the source roots are, the runtime exports, bases,
-     `overrides_external`, the notebook reader, the fold and `index.txt`,
-     and `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the rows of step
-     4b must follow.
+     The fourth (#4448) is what a module's names hold once it has run: the
+     engine follows its statements in order, each way through the branches,
+     loops, `try`s, `with`s and `match`es by itself, as
+     `parsers/python_runtime_exports.py` does, star imports and the names
+     they may have taken included. `test_python_engine_runtime_exports.py`
+     finds no difference from it, and neither does a comparison on 270,000
+     generated modules, on 16,000 real files and on 4,500 of them damaged at
+     random. Two things changed in both on the way: `type f = ...` and `case
+     ... as f` now leave `f` unknown. A loop in a loop is followed once for
+     all the rounds that reach it alike: Python takes 30 seconds for 20
+     `for`s in each other, in 486 bytes, and twice as long with each more,
+     the engine under 0.01.
+
+     Still Python's: where the source roots are, bases, `overrides_external`,
+     the notebook reader, the fold and `index.txt`, and
+     `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the rows of step 4b
+     must follow.
    - 4b, the definition rows written at stage 6 from the engine's
      properties, Python's held and dropped (`PythonRowsGate`), as #3994
      does for JS/TS. *Tests:* the stored graph unchanged on every Python

@@ -8,7 +8,7 @@
 //! A target is the name the import means (`resolve`), whether or not a file of
 //! the project has it: that is settled once every file is read.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::imports::{ImportStatement, Scope, Site, Written};
 use super::resolve::{split_first, Project};
@@ -75,6 +75,14 @@ pub struct ImportTables {
     pub edges: Vec<(String, EdgeSite)>,
 }
 
+/// A name a statement binds and its target, as `ImportTables::mapping` has
+/// them.
+pub type Bound = (String, String);
+
+/// What the statements that bind something bind, each by where it starts:
+/// its line from 1 and its column (`imports_by_start`).
+pub type BoundByStart = HashMap<(usize, usize), Vec<Bound>>;
+
 /// A name's target and its site's place among the module's.
 #[derive(Debug, Clone)]
 struct Binding {
@@ -94,6 +102,7 @@ struct Bindings {
     displaced: Vec<Binding>,
     conditional: BTreeSet<String>,
     rebinds: Ordered<String, BTreeSet<String>>,
+    by_start: BoundByStart,
 }
 
 impl Bindings {
@@ -105,6 +114,9 @@ impl Bindings {
                 .before
                 .push((key.clone(), self.names.get(&key).cloned()));
         }
+        let (line, column, ..) = site.at;
+        let bound = self.by_start.entry((line, column)).or_default();
+        bound.push((key.clone(), target.clone()));
         self.sites.push(site);
         let site = self.sites.len() - 1;
         self.names.set(key, Binding { target, site });
@@ -202,7 +214,7 @@ impl Bindings {
         }
     }
 
-    fn finish(self) -> ImportTables {
+    fn finish(self) -> (ImportTables, BoundByStart) {
         let Bindings {
             names,
             sites,
@@ -210,6 +222,7 @@ impl Bindings {
             displaced,
             conditional,
             rebinds,
+            by_start,
         } = self;
         let start = |binding: &Binding| {
             let (line, column, ..) = sites[binding.site].at;
@@ -235,7 +248,7 @@ impl Bindings {
             .chain(others)
             .map(|edge| (edge.target.clone(), sites[edge.site].clone()))
             .collect();
-        ImportTables {
+        let tables = ImportTables {
             order,
             scopes: names.iter().filter_map(scope).collect(),
             rebinds: rebinds
@@ -248,7 +261,8 @@ impl Bindings {
                 .iter()
                 .map(|(name, binding)| (name.clone(), binding.target.clone()))
                 .collect(),
-        }
+        };
+        (tables, by_start)
     }
 }
 
@@ -259,12 +273,13 @@ struct Taken {
     before: Vec<(String, Option<Binding>)>,
 }
 
-/// What the import statements `statements` of the module `module_qn` bind.
+/// What the import statements `statements` of the module `module_qn` bind, in
+/// all and each.
 pub fn bind(
     statements: &[ImportStatement],
     module_qn: &str,
     project: &Project<'_>,
-) -> ImportTables {
+) -> (ImportTables, BoundByStart) {
     let mut bindings = Bindings::default();
     for statement in statements {
         bindings.read(statement, module_qn, project);

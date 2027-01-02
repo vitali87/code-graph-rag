@@ -462,6 +462,14 @@ type RawPythonBindings = tuple[
     set[str],
     list[tuple[str, RawPythonEdgeSite]],
 ]
+# What a name holds once its module has run, a target or the number of a late
+# read, neither where it is not known; the names on each way through the
+# module, and the late reads `(what was bound then, name, attribute)`.
+type RawPythonValue = tuple[str | None, int | None]
+type RawPythonPath = list[tuple[str, RawPythonValue]]
+type RawPythonRuntime = tuple[
+    list[RawPythonPath], list[tuple[RawPythonPath, str, str | None]]
+]
 type RawPythonFile = tuple[
     str,
     str,
@@ -469,6 +477,7 @@ type RawPythonFile = tuple[
     set[str] | None,
     list[RawPythonImport],
     RawPythonBindings,
+    RawPythonRuntime | None,
 ]
 # Where a repository keeps its Python packages (`PythonLayout`): whether the
 # root is one, whether it holds a folder of the project's name, and the source

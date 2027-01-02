@@ -79,15 +79,16 @@ struct Found<'t> {
 }
 
 /// Every import of the module that binds or loads something, in the order
-/// pass 2 reads them: the `import`s, then the `from` imports.
-pub fn imports(root: Node<'_>, source: &[u8]) -> Vec<ImportStatement> {
+/// pass 2 reads them: the `import`s, then the `from` imports. With them, the
+/// module's tests of the flag.
+pub fn imports<'t>(root: Node<'t>, source: &'t [u8]) -> (Vec<ImportStatement>, Guards<'t>) {
     let (mut found, from): (Vec<Found<'_>>, Vec<Found<'_>>) = statements(root)
         .into_iter()
         .partition(|found| found.node.kind() == py::IMPORT_STATEMENT);
     found.extend(from);
     let nodes: Vec<Node<'_>> = found.iter().map(|found| found.node).collect();
     let mut guards = Guards::new(root, source, &nodes);
-    found
+    let statements = found
         .into_iter()
         .filter_map(|Found { node, around }| {
             let written = written(node, source)?;
@@ -101,7 +102,8 @@ pub fn imports(root: Node<'_>, source: &[u8]) -> Vec<ImportStatement> {
                 written,
             })
         })
-        .collect()
+        .collect();
+    (statements, guards)
 }
 
 fn statements(root: Node<'_>) -> Vec<Found<'_>> {

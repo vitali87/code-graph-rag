@@ -7,14 +7,16 @@ summarises each as pass 2 registers it (`rust/cgr_graph_rs/src/engine/py`):
 the Module, the functions, and the classes with their methods, each with the
 properties pass 2 writes on its node, under the names the file's
 registrations give them; the names its `__all__` lists; its imports as
-written; and what those bind, as the import processor keeps it. So far it
-reads only: a run whose selection puts Python on Rust, which only a preview
-can (`index_engine.PREVIEW`), reads its Python files through the engine at
-stage 6 and keeps the summaries (`GraphUpdater.python_engine_files`); nothing
-is written from them. Pass 2 still registers and writes every Python
-definition, a notebook's too, which the engine does not read yet. The module
-names come from the run, until the engine's fold names them, and so does where
-the project keeps its packages (`PythonProject`).
+written; what those bind, as the import processor keeps it; and what the
+module's names hold once it has run (`parsers/python_runtime_exports.py`). So
+far it reads only: a run whose selection puts Python on Rust, which only a
+preview can (`index_engine.PREVIEW`), reads its Python files through the
+engine at stage 6 and keeps the summaries
+(`GraphUpdater.python_engine_files`); nothing is written from them. Pass 2
+still registers and writes every Python definition, a notebook's too, which
+the engine does not read yet. The module names come from the run, until the
+engine's fold names them, and so does where the project keeps its packages
+(`PythonProject`).
 """
 
 from __future__ import annotations
@@ -28,6 +30,11 @@ from . import engine_frame
 from . import exceptions as ex
 from .parsers.native_trees import rules as tree_rules
 from .parsers.python_layout import PythonLayout
+from .parsers.python_runtime_exports import (
+    DeferredRuntimeBinding,
+    PythonRuntimeExports,
+    RuntimeBindingValue,
+)
 from .types_defs import (
     GoDefinitionRow,
     PropertyDict,
@@ -90,8 +97,27 @@ def _import_tables(raw: engine_frame.RawPythonBindings) -> PythonImportTables:
     )
 
 
+def _runtime_exports(raw: engine_frame.RawPythonRuntime) -> PythonRuntimeExports:
+    paths, late_reads = raw
+    late: list[DeferredRuntimeBinding] = []
+
+    def value(held: engine_frame.RawPythonValue) -> RuntimeBindingValue:
+        target, number = held
+        if number is not None:
+            return late[number]
+        return target or ""
+
+    # Each late read comes after those it names.
+    for among, name, attribute in late_reads:
+        snapshot = tuple((bound, value(held)) for bound, held in among)
+        late.append(DeferredRuntimeBinding(snapshot, name, attribute))
+    return PythonRuntimeExports(
+        tuple({name: value(held) for name, held in path} for path in paths)
+    )
+
+
 def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
-    path, digest, rows, exported, imports, bindings = raw
+    path, digest, rows, exported, imports, bindings, runtime = raw
     return PythonDefinitionFile(
         path=path,
         digest=digest,
@@ -112,6 +138,7 @@ def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
             for site, scope, conditional, module, names, star in imports
         ],
         bindings=_import_tables(bindings),
+        runtime=None if runtime is None else _runtime_exports(runtime),
     )
 
 
@@ -122,8 +149,9 @@ def python_read(
     summarised, in order: its rows as pass 2 writes them, its Module's
     first, with every property but the file's paths, the run's marks and
     what other files decide, the names its `__all__` lists, its imports as
-    they are written and what they bind in `project`; None for a file the
-    engine could not read or parse, as pass 2 registers nothing of it. Raises
+    they are written, what they bind in `project` and what its names hold once
+    it has run; None for a file the engine could not read or parse, as pass 2
+    registers nothing of it. Raises
     `RuntimeError` when the extension holds no Python engine."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_PYTHON_READ):

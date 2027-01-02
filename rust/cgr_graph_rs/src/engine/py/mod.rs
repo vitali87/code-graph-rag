@@ -17,13 +17,14 @@
 //! as written, each with whether it runs when the module is imported
 //! (`imports`, by the `TYPE_CHECKING` tests `guards` reads), and what those
 //! bind: each name's target, as the written name and the project's folders
-//! say it (`resolve`), and the IMPORTS edges (`bindings`).
+//! say it (`resolve`), and the IMPORTS edges (`bindings`). Last, what the
+//! module's names hold once it has run (`runtime`).
 //!
 //! Nothing is written from it yet: a run under the preview reads the
 //! summaries beside pass 2 (`codebase_rag/python_engine.py`), and
 //! `codebase_rag/tests/test_python_engine_definition_props.py` holds each to
-//! what Python's pass 2 wrote. What a module holds once it has run, the
-//! classes' bases, notebooks, the fold and the rows are the next slices'.
+//! what Python's pass 2 wrote. The classes' bases, notebooks, the fold and the
+//! rows are the next slices'.
 //!
 //! Two answers only the interpreter running cgr has, which the read asks it
 //! for (`Interpreter`): the text of a file in an encoding the engine has no
@@ -42,6 +43,7 @@ pub mod literal;
 pub mod overloads;
 pub mod props;
 pub mod resolve;
+pub mod runtime;
 pub mod scopes;
 pub mod syntax;
 #[cfg(test)]
@@ -107,7 +109,8 @@ pub struct WalkRules<'r> {
 /// of the bytes read, its rows in pass 2's order: the Module's first, then
 /// each definition's (`extract`), the names its `__all__` lists (`dunder_all`;
 /// None where it sets none or does not spell it out), its import statements
-/// (`imports`) and what they bind (`bindings`).
+/// (`imports`), what they bind (`bindings`) and what its names hold once it
+/// has run (`runtime`; None for a module whose statements nest too deep).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonFile {
     pub path: String,
@@ -116,6 +119,7 @@ pub struct PythonFile {
     pub exported: Option<BTreeSet<String>>,
     pub imports: Vec<imports::ImportStatement>,
     pub bindings: bindings::ImportTables,
+    pub runtime: Option<runtime::RuntimeExports>,
 }
 
 /// What the grammar reads of a file's bytes (`grammar_bytes`). A file with a
@@ -157,13 +161,15 @@ impl Engine {
                 names: interpreter,
             };
             let root = tree.root_node();
-            let imports = imports::imports(root, &source);
+            let (imports, mut guards) = imports::imports(root, &source);
+            let (bindings, bound) = bindings::bind(&imports, &claim.module_qn, project);
             Some(PythonFile {
                 path: claim.path.clone(),
                 digest,
                 rows: extract::extract(root, &source, &reading),
                 exported: dunder_all::listed(root, &source),
-                bindings: bindings::bind(&imports, &claim.module_qn, project),
+                runtime: runtime::exports(root, &source, &bound, &mut guards),
+                bindings,
                 imports,
             })
         })

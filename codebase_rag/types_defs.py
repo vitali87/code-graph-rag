@@ -1258,6 +1258,9 @@ class PythonDefinitionFile(NamedTuple):
     # The `import`s, then the `from` imports, each in source order.
     imports: list[PythonImport]
     bindings: PythonImportTables
+    # What its names hold once it has run; None where its statements nest
+    # deeper than CPython reads.
+    runtime: PythonRuntimeExports | None
 
 
 class JsTsExtras(NamedTuple):

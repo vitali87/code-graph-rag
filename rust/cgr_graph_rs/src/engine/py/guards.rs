@@ -129,7 +129,7 @@ fn in_force(mut bindings: Vec<Binding>) -> Vec<(usize, Bound)> {
 }
 
 /// `unparenthesized`.
-fn in_parens(node: Option<Node<'_>>) -> Option<Node<'_>> {
+pub fn in_parens(node: Option<Node<'_>>) -> Option<Node<'_>> {
     let mut node = node?;
     while node.kind() == py::PARENTHESIZED_EXPRESSION {
         node = first_named(node)?;

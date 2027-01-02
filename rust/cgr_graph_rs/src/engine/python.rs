@@ -896,8 +896,10 @@ impl PyEngine {
     /// name, properties)`, the Module's first, the names its `__all__` lists,
     /// None where it sets none or does not spell them out, its imports as
     /// written (`PythonImportTuple`) and what they bind
-    /// (`PythonBindingsTuple`); None for a file it could not read or parse.
-    /// The interpreter lock is released meanwhile.
+    /// (`PythonBindingsTuple`), and what its names hold once it has run
+    /// (`PythonRuntimeTuple`; None where its statements nest too deep); None
+    /// for a file it could not read or parse. The interpreter lock is
+    /// released meanwhile.
     fn python_read<'py>(
         &self,
         py: Python<'py>,
@@ -945,6 +947,7 @@ impl PyEngine {
                         file.exported,
                         file.imports.into_iter().map(python_import).collect(),
                         python_bindings(file.bindings),
+                        file.runtime.map(python_runtime),
                     ))
                 })
                 .transpose()
@@ -3012,7 +3015,8 @@ type JsTsFileTuple<'py> = (
 
 /// One Python file the engine read, as it crosses to Python (see
 /// `python_read`): its path, the md5 of the bytes read, its rows, the names
-/// its `__all__` lists, its imports and what they bind.
+/// its `__all__` lists, its imports, what they bind and what its names hold
+/// once it has run.
 type PythonFileTuple<'py> = (
     String,
     String,
@@ -3020,6 +3024,7 @@ type PythonFileTuple<'py> = (
     Option<BTreeSet<String>>,
     Vec<PythonImportTuple>,
     PythonBindingsTuple,
+    Option<PythonRuntimeTuple>,
 );
 
 /// Where a repository keeps its Python packages (see `py::resolve::Layout`):
@@ -3064,6 +3069,36 @@ fn python_bindings(tables: python_engine::bindings::ImportTables) -> PythonBindi
         tables.rebinds,
         tables.conditional,
         edges.collect(),
+    )
+}
+
+/// What a name holds once its module has run (see `py::runtime::Value`): a
+/// target, or the number of a late read; neither where it is not known.
+type PythonValueTuple = (Option<String>, Option<usize>);
+type PythonPathTuple = Vec<(String, PythonValueTuple)>;
+/// What a Python module's names hold once it has run (see
+/// `py::runtime::RuntimeExports`): the names on each way through it, and the
+/// late reads, each what was bound then, the name read and the attribute.
+type PythonRuntimeTuple = (
+    Vec<PythonPathTuple>,
+    Vec<(PythonPathTuple, String, Option<String>)>,
+);
+
+fn python_runtime(exports: python_engine::runtime::RuntimeExports) -> PythonRuntimeTuple {
+    let value = |value| match value {
+        python_engine::runtime::Value::Unknown => (None, None),
+        python_engine::runtime::Value::Target(target) => (Some(target), None),
+        python_engine::runtime::Value::Late(late) => (None, Some(late)),
+    };
+    let path = |path: Vec<(String, python_engine::runtime::Value)>| -> PythonPathTuple {
+        let bound = path.into_iter();
+        bound.map(|(name, held)| (name, value(held))).collect()
+    };
+    let late = exports.late.into_iter();
+    (
+        exports.paths.into_iter().map(path).collect(),
+        late.map(|late| (path(late.among), late.name, late.attribute))
+            .collect(),
     )
 }
 

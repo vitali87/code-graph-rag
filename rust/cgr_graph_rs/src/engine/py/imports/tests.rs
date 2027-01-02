@@ -6,7 +6,7 @@ use super::super::tests::parse;
 use super::*;
 
 fn read(source: &str) -> Vec<ImportStatement> {
-    imports(parse(source).root_node(), source.as_bytes())
+    imports(parse(source).root_node(), source.as_bytes()).0
 }
 
 /// Whether and why the one import of `source` does not run.

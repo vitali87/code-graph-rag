@@ -58,6 +58,9 @@ _TARGET_CONTAINERS = frozenset(
         cs.TS_PY_LIST_SPLAT_PATTERN,
         cs.TS_PY_DICTIONARY_SPLAT_PATTERN,
         cs.TS_PY_AS_PATTERN_TARGET,
+        # `type Alias[T] = ...` writes `Alias`.
+        cs.TS_PY_TYPE,
+        cs.TS_PY_GENERIC_TYPE,
     }
 )
 _NO_PRE_ABORT_STMTS = frozenset(
@@ -1177,7 +1180,10 @@ def _step_case_pattern_node(
             _tombstone(state, safe_decode_text(current))
         return
     if current.type == cs.TS_PY_AS_PATTERN:
-        _tombstone(state, safe_decode_text(current.child_by_field_name(cs.FIELD_ALIAS)))
+        # The grammar gives the name after a pattern's `as` no field.
+        for child in current.named_children:
+            if child.type == cs.TS_PY_IDENTIFIER:
+                _tombstone(state, safe_decode_text(child))
         stack.extend(current.named_children)
         return
     if current.type == "class_pattern":
