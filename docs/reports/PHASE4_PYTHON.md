@@ -1670,7 +1670,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      and held pass 2's back in a gate until then, and the gate went two steps
      later, when pass 2 parsed no JS/TS any more. Python's rows are compared
      here and in 4c, and written from 4d on, so they need none.
-   - 4c (#QQQQ), what pass 2 holds and writes of each definition besides its
+   - 4c (#4460), what pass 2 holds and writes of each definition besides its
      node (`py::facts`): the type facts of the functions and methods, each
      annotation with the type parameters around it blanked in place, in quotes
      too; the declared types of the parameters, fields and constants; the
