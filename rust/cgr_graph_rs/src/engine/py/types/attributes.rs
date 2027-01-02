@@ -213,9 +213,11 @@ impl<'f> Infer<'f> {
             };
             let found = self.value_type(written, module_qn, Some(assignment))?;
             let found = found.filter(|found| !found.is_empty()).or_else(|| {
-                // `self.x = param` carries the parameter's type along.
+                // `self.x = param` carries the parameter's type along, where
+                // its annotation names one.
                 let held = written.is(py::IDENTIFIER).then(|| written.text())?;
-                types.get(held.as_ref()).cloned()
+                let held = types.get(held.as_ref()).filter(|held| !held.is_empty());
+                held.cloned()
             });
             let found = found.or_else(|| {
                 let is_literal = !writes.rebound.contains(&name);
