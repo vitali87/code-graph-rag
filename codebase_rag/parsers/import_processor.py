@@ -9,7 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from functools import lru_cache
-from itertools import chain
+from itertools import accumulate, chain
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, Self
 
@@ -5746,7 +5746,15 @@ class ImportProcessor:
             package = full_name.removesuffix(dot + tail)
             self.import_mapping[module_qn][local] = package
             if tail:
-                self._python_dotted_imports.setdefault(module_qn, set()).add(full_name)
+                # `pkg.sub.helper()` after `import pkg.sub.deep` reads what
+                # `pkg/sub/__init__.py` passes on, so each level counts.
+                self._python_dotted_imports.setdefault(module_qn, set()).update(
+                    accumulate(
+                        tail.split(cs.SEPARATOR_DOT),
+                        lambda above, name: f"{above}{cs.SEPARATOR_DOT}{name}",
+                        initial=package,
+                    )
+                )
             if self._active_py_stmt_imports is not None:
                 self._active_py_stmt_imports.append((local, package))
             site = self._record_import_site(module_qn, local, import_node)

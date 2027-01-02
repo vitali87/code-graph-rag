@@ -26,6 +26,9 @@ _UNCHANGED = {
     "pkg/app.py": "from pkg.util import helper\n",
     "pkg/sub/__init__.py": "",
     "pkg/sub/deep.py": "from pkg.util import other\n",
+    "pkg/mid/__init__.py": "from pkg.util import helper\n",
+    "pkg/mid/low/__init__.py": "from pkg.util import other\n",
+    "pkg/mid/low/end.py": "",
 }
 
 
@@ -47,6 +50,14 @@ _CALLERS = {
     "a-second-module-of-the-package": (
         _caller("import pkg.sub.deep\nimport pkg.app", "pkg.app.helper"),
         "helper",
+    ),
+    "a-package-on-the-way-to-the-module": (
+        _caller("import pkg.mid.low.end", "pkg.mid.helper"),
+        "helper",
+    ),
+    "the-package-right-above-the-module": (
+        _caller("import pkg.mid.low.end", "pkg.mid.low.other"),
+        "other",
     ),
     "inside-the-function": (
         "def caller():\n    import pkg.app\n\n    return pkg.app.helper()\n",
