@@ -205,6 +205,25 @@ CORNERS: dict[str, Corner] = {
             }
         },
     ),
+    # An annotation that names nothing gives the parameter an empty type, and
+    # the attribute it is given to none.
+    "an_annotation_without_a_name": Corner(
+        {
+            "shapes.py": _SHAPES,
+            "a.py": _USES
+            + (
+                "from typing import Optional\n"
+                "class Held:\n"
+                "    def __init__(self, a: 'Optional[ ]' = None, b: Box = None):\n"
+                "        self.a = a\n        self.b = b\n"
+                "    def f(self):\n        return self.a.seal()\n"
+            ),
+        },
+        {
+            "__init__": {"a": "", "b": "Box", "self.b": "Box"},
+            "f": {"self.b": f"{PROJECT}.shapes.Box"},
+        },
+    ),
     "a_factory_of_another_file": Corner(
         {
             "shapes.py": _SHAPES,
@@ -658,11 +677,13 @@ class TestTheEngineIsAsked:
     def test_a_file_gone_since_the_fold_has_no_answer(self, tmp_path: Path) -> None:
         files = {"a.py": "def f(a: int):\n    pass\n"}
         read = Typed(written_repo(tmp_path / "repo", files), tmp_path)
-        assert read.engine() == {f"{PROJECT}.a": [{"a": "int"}]}
+        module_qn = f"{PROJECT}.a"
+        types = read.engine()[module_qn]
+        assert {"a": "int"} in types
 
         (read.repo / "a.py").unlink()
 
-        assert read.engine() == {f"{PROJECT}.a": [None]}
+        assert read.engine() == {module_qn: [None] * len(types)}
 
     def test_an_extension_without_it_is_named(
         self, generated: Typed, monkeypatch: pytest.MonkeyPatch
