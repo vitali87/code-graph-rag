@@ -57,6 +57,8 @@ from .types_defs import (
     DescribedNode,
     EngineFlowScan,
     GoCallRow,
+    GoDefinitionLink,
+    GoDefinitionRow,
     GoLinkNode,
     GoLinkRelationship,
     JsTsAccessorCaller,
@@ -291,8 +293,8 @@ type RawGoDefinition = tuple[str, str, str, str, int, int, str | None]
 # A name another language holds, as `go_index` takes it: `HeldName`'s fields
 # in order, `(qn, natural, line, column, origin)`.
 type RawHeldName = tuple[str, str, int, int, str | None]
-# The same, and whether the definition is a type.
-type RawPythonHeldName = tuple[str, str, int, int, str | None, bool]
+# The same, with the label it is registered under and whether it is a type.
+type RawPythonHeldName = tuple[str, str, int, int, str | None, str, bool]
 type RawGoMethod = tuple[str, list[str], list[str], str, str]
 type RawGoIndex = tuple[
     list[tuple[str, str]],
@@ -484,6 +486,7 @@ type RawPythonFile = tuple[
     list[RawPythonImport],
     RawPythonBindings,
     RawPythonRuntime | None,
+    list[RawGoDefinitionLink],
 ]
 # A class's base: the class, the base's place among its bases, the name pass 2
 # gives it, what stage 6 names it and whether that is outside the project, None
@@ -1010,7 +1013,7 @@ class Engine(Protocol):
     # the walk's claims give it, its definitions registered in one registry
     # around the names `held` (step 4a's fold).
     def python_index(
-        self,
+        self,  # NOSONAR
         root: Path,
         project_name: str,
         naming: ModuleNaming,
@@ -1023,6 +1026,9 @@ class Engine(Protocol):
         decode: Callable[[str, bytes], bytes],
         layout: RawPythonLayout,
         library: str,
+        elements: Sequence[tuple[str, str | None]],
+        case_table: Sequence[tuple[str, str]] | None = None,
+        no_local_methods: bool = False,
     ) -> RawPythonIndex: ...
 
     # The same JS/TS files read before pass 2 (step 4d), from the bytes the run read
@@ -1881,6 +1887,25 @@ def path_case_table() -> list[tuple[str, str]] | None:
 def _identifier(raw: RawNodeId) -> NodeIdentifier:
     label, key, value = raw
     return (cs.NodeLabel(label), key, value)
+
+
+def definition_row(raw: RawGoDefinitionRow) -> GoDefinitionRow:
+    """A definition's node row as an engine built it, with the schema's own
+    label."""
+    label, qualified_name, properties = raw
+    return GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
+
+
+def definition_link(raw: RawGoDefinitionLink) -> GoDefinitionLink:
+    """A relationship row of a definition, with the schema's own labels and edge
+    type."""
+    start, rel_type, end, properties = raw
+    return GoDefinitionLink(
+        _identifier(start),
+        cs.RelationshipType(rel_type),
+        _identifier(end),
+        None if properties is None else dict(properties),
+    )
 
 
 def _row(raw: RawRow) -> ContainedRow:

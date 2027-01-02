@@ -4244,6 +4244,11 @@ class GraphUpdater:
                 self.function_registry,
                 self.factory.definition_processor.module_qn_to_file_path,
             ),
+            (
+                (folder.as_posix(), qn)
+                for folder, qn in self.factory.structure_processor.structural_elements.items()
+            ),
+            settings.CAPTURE_FUNCTION_LOCAL_DEFINITIONS,
         )
 
     def _hand_back_go_index(self) -> None:

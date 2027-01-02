@@ -363,7 +363,7 @@ class TestHeldNames:
         self, tmp_path: Path
     ) -> None:
         (tmp_path / "a.py").write_text("class C:\n    def m(self): pass\n")
-        taken = (f"{_PROJECT}.a.C", f"{_PROJECT}.a.C", 0, 0, None, True)
+        taken = (f"{_PROJECT}.a.C", f"{_PROJECT}.a.C", 0, 0, None, "Class", True)
 
         index = _folded(tmp_path, _claims("a.py"), [taken])
 

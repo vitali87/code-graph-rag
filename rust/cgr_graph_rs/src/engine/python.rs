@@ -975,6 +975,7 @@ impl PyEngine {
             trees: &trees,
             interface: Some((&interface, &scopes)),
             library: Library::default(),
+            no_local_methods: false,
         };
         let interpreter = Running::new(decode);
         let read = py.detach(|| {
@@ -988,7 +989,10 @@ impl PyEngine {
         });
         interpreter.raised()?;
         read.into_iter()
-            .map(|file| file.map(|file| python_file(py, file)).transpose())
+            .map(|file| {
+                file.map(|file| python_file(py, file, Vec::new()))
+                    .transpose()
+            })
             .collect()
     }
 
@@ -998,13 +1002,17 @@ impl PyEngine {
     /// a module, read as `python_read` reads one, under the module name
     /// `naming`, `dot_suffix`, `exclude` and `unignore` give it, and its
     /// definitions registered in the walk's order around the names `held`,
-    /// `(qualified name, natural name, line, column, origin, whether it is a
-    /// type)`, which are not Python's. `rules`, `decode` and `layout` are as
-    /// there, and `library` is the text of the standard library's table.
+    /// `(qualified name, natural name, line, column, origin, label, whether it
+    /// is a type)`, which are not Python's. `rules`, `decode` and `layout` are
+    /// as there, and `library` is the text of the standard library's table.
+    /// `elements` is the run's structure map and `case_table` the paths'
+    /// (`js_ts_index`), and with `no_local_methods` the methods of a class a
+    /// function declares are left out.
     /// Returns each module and its file; each Python file read, in the walk's
     /// order, as `python_read` returns one but with its imports pointed at the
-    /// modules Python loads, and its methods that are properties or override
-    /// the standard library's marked; each definition, `(qualified name,
+    /// modules Python loads, its methods that are properties or override the
+    /// standard library's marked, and with the relationship rows that contain
+    /// its Module and its definitions; each definition, `(qualified name,
     /// natural name, label, name, line, column)`, in the order registered;
     /// each class's bases in that order, `(class, place among its bases, name
     /// as pass 2 gives it, (name as stage 6 gives it, whether it is outside
@@ -1013,6 +1021,7 @@ impl PyEngine {
     /// where Python raises on a pattern. The interpreter lock is released
     /// meanwhile.
     #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, decode, layout, library, elements, case_table=None, no_local_methods=false))]
     fn python_index<'py>(
         &self,
         py: Python<'py>,
@@ -1023,11 +1032,14 @@ impl PyEngine {
         dot_suffix: bool,
         exclude: Option<&Bound<'py, PyAny>>,
         unignore: Option<&Bound<'py, PyAny>>,
-        held: Vec<(String, String, usize, usize, Option<String>, bool)>,
+        held: Vec<PythonHeldName>,
         rules: &Bound<'py, PyDict>,
         decode: Py<PyAny>,
         layout: PythonLayoutTuple,
         library: String,
+        elements: Vec<(String, Option<String>)>,
+        case_table: Option<Vec<(char, String)>>,
+        no_local_methods: bool,
     ) -> PyResult<PythonIndexTuple<'py>> {
         let (package, named, roots) = layout;
         let layout = python_engine::resolve::Layout {
@@ -1041,6 +1053,7 @@ impl PyEngine {
             trees: &trees,
             interface: Some((&interface, &scopes)),
             library: Library::read(&library),
+            no_local_methods,
         };
         let ignore_rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
         let inputs = NamingInputs {
@@ -1052,17 +1065,24 @@ impl PyEngine {
         };
         let held = held
             .into_iter()
-            .map(|(qualified_name, natural, line, column, origin, is_type)| {
-                let held = Held {
-                    qualified_name,
-                    natural,
-                    line,
-                    column,
-                    origin,
-                };
-                (held, is_type)
-            })
+            .map(
+                |(qualified_name, natural, line, column, origin, label, is_type)| {
+                    let held = Held {
+                        qualified_name,
+                        natural,
+                        line,
+                        column,
+                        origin,
+                    };
+                    python_engine::fold::Foreign {
+                        held,
+                        label,
+                        is_type,
+                    }
+                },
+            )
             .collect();
+        let case = case_table.map(structure::CaseTable::new);
         let interpreter = Running::new(decode);
         let folded = py.detach(|| {
             let project = python_engine::resolve::Project {
@@ -1070,17 +1090,32 @@ impl PyEngine {
                 layout: &layout,
                 files: &js_ts_resolve::files::Files::new(&root),
             };
-            self.engine
-                .python_index(&claims, &inputs, held, &project, &walk_rules, &interpreter)
+            let engine = &self.engine;
+            let fold =
+                engine.python_index(&claims, &inputs, held, &project, &walk_rules, &interpreter);
+            fold.map(|fold| {
+                let rows = js_ts_rows::RowInputs {
+                    root: &root,
+                    project_name: &project_name,
+                    elements: &elements,
+                    held: &fold.foreign,
+                    case: case.as_ref(),
+                };
+                let rows =
+                    python_engine::rows::relationships(&fold.index.registry, &fold.files, &rows);
+                (fold, rows)
+            })
         });
         interpreter.raised()?;
+        let (fold, relationships) = folded.map_err(value_error)?;
         let python_engine::fold::PythonIndex {
             index,
+            foreign: _,
             files,
             tables,
             bases,
             unreadable,
-        } = folded.map_err(value_error)?;
+        } = fold;
         let modules = index.modules.into_iter();
         let definitions: Vec<_> = index.registry.registered().to_vec();
         let linked = PyPythonLinked {
@@ -1091,7 +1126,8 @@ impl PyEngine {
             modules.map(|(name, module)| (name, module.path)).collect(),
             files
                 .into_iter()
-                .map(|file| python_file(py, file))
+                .zip(relationships)
+                .map(|(file, rows)| python_file(py, file, rows))
                 .collect::<PyResult<_>>()?,
             definitions
                 .into_iter()
@@ -3285,6 +3321,10 @@ type JsTsFileTuple<'py> = (
     Option<JsTsImportsTuple>,
 );
 
+/// A name another language's definition holds under a Python module's (see
+/// `python_index`).
+type PythonHeldName = (String, String, usize, usize, Option<String>, String, bool);
+
 /// What `python_index` makes of a run's Python files, as it crosses to Python:
 /// the modules, the files, the definitions, the classes' bases, the files it
 /// could not read and what later passes ask.
@@ -3341,8 +3381,9 @@ impl PyPythonLinked {
 
 /// One Python file the engine read, as it crosses to Python (see
 /// `python_read`): its path, its module's name, the md5 of the bytes read, its
-/// rows, the names its `__all__` lists, its imports, what they bind and what
-/// its names hold once it has run.
+/// node rows, the names its `__all__` lists, its imports, what they bind, what
+/// its names hold once it has run, and its relationship rows, which only the
+/// fold builds.
 type PythonFileTuple<'py> = (
     String,
     String,
@@ -3352,6 +3393,7 @@ type PythonFileTuple<'py> = (
     Vec<PythonImportTuple>,
     PythonBindingsTuple,
     Option<PythonRuntimeTuple>,
+    Vec<RelationshipTuple<'py>>,
 );
 
 /// Where a repository keeps its Python packages (see `py::resolve::Layout`):
@@ -3383,8 +3425,13 @@ type PythonEdgeSiteTuple = (
     Option<&'static str>,
 );
 
-fn python_file(py: Python<'_>, file: python_engine::PythonFile) -> PyResult<PythonFileTuple<'_>> {
+fn python_file(
+    py: Python<'_>,
+    file: python_engine::PythonFile,
+    relationships: Vec<Relationship>,
+) -> PyResult<PythonFileTuple<'_>> {
     let rows = file.rows.iter().map(|row| node_row(py, row));
+    let relationships = relationships.iter().map(|row| relationship_tuple(py, row));
     Ok((
         file.path,
         file.module_qn,
@@ -3394,6 +3441,7 @@ fn python_file(py: Python<'_>, file: python_engine::PythonFile) -> PyResult<Pyth
         file.imports.into_iter().map(python_import).collect(),
         python_bindings(file.bindings),
         file.runtime.map(python_runtime),
+        relationships.collect::<PyResult<_>>()?,
     ))
 }
 

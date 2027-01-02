@@ -92,8 +92,9 @@ pub struct FileRows {
 /// What the rows read besides the fold: the repository's root and project,
 /// the structure map as `(folder from the root, its package's qualified
 /// name or None)` with `.` for the root, the label Python's registry holds
-/// each name of another language under a JS/TS module's name with, and
-/// `case`, where the running Python's paths compare without case.
+/// each name of another language under a module's name with, and `case`, where
+/// the running Python's paths compare without case. Python's rows are built by
+/// them too (`py::rows`).
 pub struct RowInputs<'a> {
     pub root: &'a Path,
     pub project_name: &'a str,

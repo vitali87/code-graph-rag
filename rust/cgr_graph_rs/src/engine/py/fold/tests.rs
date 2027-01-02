@@ -48,17 +48,27 @@ fn no_rules() -> IgnoreRules {
 /// file that is not there.
 pub type File<'f> = (&'f str, &'f str, Option<&'f str>);
 
+/// A name another language's definition holds, under `label`.
+pub fn foreign(name: &str, label: &str) -> Foreign {
+    Foreign {
+        held: Held {
+            qualified_name: name.to_owned(),
+            natural: name.to_owned(),
+            line: 0,
+            column: 0,
+            origin: None,
+        },
+        label: label.to_owned(),
+        is_type: label == Label::Class.name(),
+    }
+}
+
 pub fn python<'f>(path: &'f str, text: &'f str) -> File<'f> {
     (path, PYTHON_LANGUAGE, Some(text))
 }
 
 /// The fold of `files`, in their order, around the names `held`.
-fn folded_by(
-    name: &str,
-    files: &[File<'_>],
-    held: Vec<(Held, bool)>,
-    engine: &Engine,
-) -> PythonIndex {
+fn folded_by(name: &str, files: &[File<'_>], held: Vec<Foreign>, engine: &Engine) -> PythonIndex {
     let scratch = Scratch::new(&format!("py-fold-{name}"));
     for (path, _, text) in files {
         let path = scratch.0.join(path);
@@ -93,13 +103,14 @@ fn folded_by(
                 trees: &trees,
                 interface: None,
                 library: Library::read(LIBRARY),
+                no_local_methods: false,
             },
             &Stub,
         )
         .unwrap()
 }
 
-pub fn folded(name: &str, files: &[File<'_>], held: Vec<(Held, bool)>) -> PythonIndex {
+pub fn folded(name: &str, files: &[File<'_>], held: Vec<Foreign>) -> PythonIndex {
     folded_by(name, files, held, &Engine::new(1).unwrap())
 }
 
@@ -158,13 +169,6 @@ fn files_of_one_stem_are_told_apart_and_registered_in_walk_order() {
 
 #[test]
 fn a_held_name_sends_a_definition_to_its_line() {
-    let held = |name: &str| Held {
-        qualified_name: name.to_owned(),
-        natural: name.to_owned(),
-        line: 0,
-        column: 0,
-        origin: None,
-    };
     let index = folded(
         "held",
         &[python(
@@ -172,7 +176,7 @@ fn a_held_name_sends_a_definition_to_its_line() {
             "class C:\n def m(self): pass\n def n(self): pass\n",
         )],
         ["p.a.C", "p.a.C@1.n", "p.a.other"]
-            .map(|name| (held(name), false))
+            .map(|name| foreign(name, "Function"))
             .into(),
     );
 

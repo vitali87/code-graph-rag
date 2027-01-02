@@ -16,8 +16,9 @@
 //! ask for each other's names: each file the walk names must keep its
 //! definitions, and the first its own names. Last, each name a module imports
 //! is followed through the others to where it leads, which one that is defined
-//! never leaves by the imports alone, and each base of a class is another
-//! class of the project or outside it. The input is up to 4,096 bytes of
+//! never leaves by the imports alone, each base of a class is another class
+//! of the project or outside it, and something contains each definition: its
+//! module, its class or another function. The input is up to 4,096 bytes of
 //! source, raw or a run of the fragments Python's definitions are made of.
 #![no_main]
 
@@ -27,12 +28,14 @@ use std::path::{Path, PathBuf};
 
 use cgr_graph_rs::engine::ignore::IgnoreRules;
 use cgr_graph_rs::engine::js_ts::resolve::files::Files;
+use cgr_graph_rs::engine::js_ts::rows::RowInputs;
 use cgr_graph_rs::engine::merge::{Label, NamingInputs, NamingRules};
 use cgr_graph_rs::engine::py::bases::Deferred;
 use cgr_graph_rs::engine::py::fold::PythonIndex;
 use cgr_graph_rs::engine::py::literal::Names;
 use cgr_graph_rs::engine::py::reexports::Rules as Follow;
 use cgr_graph_rs::engine::py::resolve::{Layout, Project};
+use cgr_graph_rs::engine::py::rows::relationships;
 use cgr_graph_rs::engine::py::stdlib::Library;
 use cgr_graph_rs::engine::py::{Claim, Interpreter, PythonFile, WalkRules};
 use cgr_graph_rs::engine::Engine;
@@ -262,6 +265,7 @@ fn run(
         trees: rules,
         interface: None,
         library: Library::read(LIBRARY),
+        no_local_methods: false,
     };
     let project = Project {
         name: "proj",
@@ -333,6 +337,35 @@ fn bases_are_classes(fold: &PythonIndex) -> bool {
     })
 }
 
+/// Whether each row of the fold's files has what contains it, in order: the
+/// project for a Module, and for a definition its file's Module or another
+/// definition, under the label that one is registered with.
+fn all_contained(fold: &PythonIndex) -> bool {
+    let registry = &fold.index.registry;
+    let inputs = RowInputs {
+        root: Path::new("/nowhere"),
+        project_name: "proj",
+        elements: &[],
+        held: &fold.foreign,
+        case: None,
+    };
+    let found = relationships(registry, &fold.files, &inputs);
+    fold.files.iter().zip(&found).all(|(file, links)| {
+        let in_order = links.len() == file.rows.len()
+            && links.iter().zip(&file.rows).all(|(link, row)| {
+                link.end.label == row.label && link.end.value == *row.qualified_name
+            });
+        in_order
+            && links.iter().skip(1).all(|link| {
+                let start = link.start.value.to_str().expect("a name");
+                // A definition can have the name of another file's module.
+                let is_module = link.start.label == "Module" && start == file.module_qn;
+                let held = registry.label(start).map(Label::name);
+                (is_module || held == Some(link.start.label.as_str())) && link.start != link.end
+            })
+    })
+}
+
 /// Whether a file's rows open with its Module and name each definition once.
 fn well_named(file: &PythonFile) -> bool {
     let mut names = HashSet::new();
@@ -393,6 +426,10 @@ fuzz_target!(|data: &[u8]| {
     require!(
         index.bases == pooled_index.bases && bases_are_classes(&index),
         "a base is no class of the project, or another one on four threads"
+    );
+    require!(
+        all_contained(&index),
+        "a definition is contained by nothing the project has"
     );
     require!(
         leads_somewhere(&index),

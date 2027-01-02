@@ -2,12 +2,12 @@
 //! `codebase_rag/tests/test_python_engine_bases.py` holds them to Python's on
 //! generated projects.
 
-use super::super::fold::tests::{folded, python, File};
-use crate::engine::merge::Held;
+use super::super::fold::tests::{folded, foreign, python, File};
+use super::super::fold::Foreign;
 
 /// Each base of the classes of `files`: the class, what pass 2 names the base
 /// and what stage 6 does, one outside the project in brackets.
-fn bases(test: &str, files: &[File<'_>], held: Vec<(Held, bool)>) -> Vec<String> {
+fn bases(test: &str, files: &[File<'_>], held: Vec<Foreign>) -> Vec<String> {
     let fold = folded(test, files, held);
     let shown = fold.bases.iter().map(|base| {
         let parent = match &base.parent {
@@ -179,16 +179,6 @@ fn a_class_is_no_base_of_itself() {
 
 #[test]
 fn a_name_another_language_s_class_holds_is_python_s_beside_it() {
-    let held = |name: &str| {
-        let held = Held {
-            qualified_name: name.to_owned(),
-            natural: name.to_owned(),
-            line: 0,
-            column: 0,
-            origin: None,
-        };
-        (held, true)
-    };
     let text = "class C: pass\nclass D(C): pass\n";
 
     let found = bases(
@@ -197,7 +187,7 @@ fn a_name_another_language_s_class_holds_is_python_s_beside_it() {
             python("a.py", text),
             python("b.py", "from a import *\nclass E(C, Only): pass\n"),
         ],
-        vec![held("p.a.C"), held("p.a.Only")],
+        vec![foreign("p.a.C", "Class"), foreign("p.a.Only", "Class")],
     );
 
     assert_eq!(
