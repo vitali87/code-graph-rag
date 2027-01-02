@@ -1800,7 +1800,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      bytes. By hand, the answers are the same on django (253,000 questions),
      Superset (75,000), attrs and itsdangerous, and on damaged copies of the
      last three; django's take 2.1 seconds on four cores and 32 in Python.
-   - What the name of a call leads to (#PRTAR): `CallResolver`'s rules for a
+   - What the name of a call leads to (#4465): `CallResolver`'s rules for a
      Python call (`resolve_function_call`), in their order, with what
      `CallProcessor` records of the caller before (`engine::py::calls`, asked
      through `Engine.python_callees`). This is the second family and the
