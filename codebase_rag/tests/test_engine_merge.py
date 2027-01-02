@@ -43,7 +43,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.conftest import _MockIngestor
-from codebase_rag.tests.engine_modes import MODULE_SHADOW_DIR_ENV
+from codebase_rag.tests.engine_modes import MODULE_SHADOW_DIR_ENV, not_compared
 from codebase_rag.tests.test_jupyter_notebooks import _cell, _notebook
 from codebase_rag.tests.test_symlink_policy import _link, _write
 from codebase_rag.types_defs import FileRoute, IndexEngineSelection
@@ -818,11 +818,14 @@ class TestNamingByThePlan:
     ) -> None:
         plans = _plans_made(monkeypatch)
         repo = _tree(tmp_path / "repo", ["util.py", "util.js", "other.py"])
-        _updater(repo, index_engine=GO_ON_RUST).run()
-        _edit(repo / "util.py")
-        single = _updater(repo / "util.py", index_engine=GO_ON_RUST)
+        # The `both` cells index a repository holding JavaScript twice more,
+        # each run with a plan of its own.
+        with not_compared():
+            _updater(repo, index_engine=GO_ON_RUST).run()
+            _edit(repo / "util.py")
+            single = _updater(repo / "util.py", index_engine=GO_ON_RUST)
 
-        single.run()
+            single.run()
 
         # The first run's alone: the single-file run walks its target alone.
         assert len(plans) == 1
@@ -835,11 +838,13 @@ class TestNamingByThePlan:
         plans = _plans_made(monkeypatch)
         repo = _tree(tmp_path / "repo", ["a.py", "util.py", "z.py"])
         updater = _updater(repo, index_engine=GO_ON_RUST)
-        updater.run()
-        _write(repo / "util.js", SOURCES[".js"])
+        # Two runs, two plans: `both` would index `util.js` twice more.
+        with not_compared():
+            updater.run()
+            _write(repo / "util.js", SOURCES[".js"])
 
-        # The same updater syncs, its map holding the first run's names.
-        updater.run()
+            # The same updater syncs, its map holding the first run's names.
+            updater.run()
 
         # `util.js` beside `util.py` takes both their extensions (#2586), so
         # `util.py` re-parses with it; the files the sync leaves alone are

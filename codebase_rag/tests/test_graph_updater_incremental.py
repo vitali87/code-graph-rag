@@ -230,9 +230,9 @@ def test_crash_races_publish_ordering_and_prune_flush(
     real_hash = graph_updater_module._hash_file_with_bytes
     fired = False
 
-    def _hash_then_edit(path: Path, *args: object, **kwargs: object) -> object:
+    def _hash_then_edit(path: Path, *, root: Path | None = None) -> object:
         nonlocal fired
-        res = real_hash(path, *args, **kwargs)
+        res = real_hash(path, root=root)
         if path.name == "module_b.py" and not fired:
             fired = True
             time.sleep(0.2)

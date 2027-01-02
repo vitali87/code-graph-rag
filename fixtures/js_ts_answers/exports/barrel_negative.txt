@@ -1,0 +1,100 @@
+definition	demo.src.a.dup	{"label":"Function"}
+definition	demo.src.a.onlyA	{"label":"Function"}
+definition	demo.src.b.bdef	{"label":"Function"}
+definition	demo.src.b.dup	{"label":"Function"}
+definition	demo.src.c.other	{"label":"Function"}
+definition	demo.src.d.dup	{"label":"Function"}
+definition	demo.src.neg.neg	{"label":"Function"}
+definition	demo.src.private.index.viaA	{"label":"Function"}
+imports	demo.src.loop1	{"*demo.src.loop2":"demo.src.loop2"}
+imports	demo.src.loop2	{"*demo.src.loop1":"demo.src.loop1"}
+imports	demo.src.neg	{"dup":"demo.src.stars.index.dup","ghost":"demo.src.loop1.ghost","hidden":"demo.src.private.index.dup","onlyA":"demo.src.stars.index.onlyA","picked":"demo.src.pick.index.dup","starDefault":"demo.src.stars.index.default"}
+imports	demo.src.pick.index	{"*demo.src.a":"demo.src.a","dup":"demo.src.c.other"}
+imports	demo.src.private.index	{"*demo.src.d":"demo.src.d","dup":"demo.src.a.dup"}
+imports	demo.src.stars.index	{"*demo.src.a":"demo.src.a","*demo.src.b":"demo.src.b"}
+js_default_export	demo.src.b	{"binding":"demo.src.b.bdef"}
+js_export	demo.src.a	{"binding":"demo.src.a.dup","kind":"local","name":"dup"}
+js_export	demo.src.a	{"binding":"demo.src.a.onlyA","kind":"local","name":"onlyA"}
+js_export	demo.src.b	{"binding":"demo.src.b.bdef","kind":"local","name":"default"}
+js_export	demo.src.b	{"binding":"demo.src.b.dup","kind":"local","name":"dup"}
+js_export	demo.src.c	{"binding":"demo.src.c.other","kind":"local","name":"other"}
+js_export	demo.src.d	{"binding":"demo.src.d.dup","kind":"local","name":"dup"}
+js_export	demo.src.neg	{"binding":"demo.src.neg.neg","kind":"local","name":"neg"}
+js_export	demo.src.pick.index	{"binding":"demo.src.c.other","kind":"reexport","name":"dup"}
+js_export	demo.src.private.index	{"binding":"demo.src.private.index.viaA","kind":"local","name":"viaA"}
+js_star_export	demo.src.loop1	["demo.src.loop2"]
+js_star_export	demo.src.loop2	["demo.src.loop1"]
+js_star_export	demo.src.pick.index	["demo.src.a"]
+js_star_export	demo.src.private.index	["demo.src.d"]
+js_star_export	demo.src.stars.index	["demo.src.a","demo.src.b"]
+module	demo.src.a	{"language":"typescript","path":"src/a.ts"}
+module	demo.src.b	{"language":"typescript","path":"src/b.ts"}
+module	demo.src.c	{"language":"typescript","path":"src/c.ts"}
+module	demo.src.d	{"language":"typescript","path":"src/d.ts"}
+module	demo.src.loop1	{"language":"typescript","path":"src/loop1.ts"}
+module	demo.src.loop2	{"language":"typescript","path":"src/loop2.ts"}
+module	demo.src.neg	{"language":"typescript","path":"src/neg.ts"}
+module	demo.src.pick.index	{"language":"typescript","path":"src/pick/index.ts"}
+module	demo.src.private.index	{"language":"typescript","path":"src/private/index.ts"}
+module	demo.src.stars.index	{"language":"typescript","path":"src/stars/index.ts"}
+simple_name	bdef	["demo.src.b.bdef"]
+simple_name	dup	["demo.src.a.dup","demo.src.b.dup","demo.src.d.dup"]
+simple_name	neg	["demo.src.neg.neg"]
+simple_name	onlyA	["demo.src.a.onlyA"]
+simple_name	other	["demo.src.c.other"]
+simple_name	viaA	["demo.src.private.index.viaA"]
+E	CALLS	Function	"demo.src.neg.neg"	Function	"demo.src.a.dup"	{"arg_count":0,"candidates":3,"col":9,"end_col":14,"end_line":8,"heuristic_kind":"ranked","kwarg_names":[],"line":8,"resolution":"heuristic"}
+E	CALLS	Function	"demo.src.neg.neg"	Function	"demo.src.a.onlyA"	{"arg_count":0,"col":17,"end_col":24,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CALLS	Function	"demo.src.neg.neg"	Function	"demo.src.c.other"	{"arg_count":0,"col":43,"end_col":51,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CALLS	Function	"demo.src.neg.neg"	Function	"demo.src.d.dup"	{"arg_count":0,"col":64,"end_col":72,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CALLS	Function	"demo.src.private.index.viaA"	Function	"demo.src.a.dup"	{"arg_count":0,"col":9,"end_col":14,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.c"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.d"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.loop1"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.loop2"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.neg"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/pick"	Module	"demo.src.pick.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/private"	Module	"demo.src.private.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/stars"	Module	"demo.src.stars.index"	{}
+E	DEFINES	Module	"demo.src.a"	Function	"demo.src.a.dup"	{}
+E	DEFINES	Module	"demo.src.a"	Function	"demo.src.a.onlyA"	{}
+E	DEFINES	Module	"demo.src.b"	Function	"demo.src.b.bdef"	{}
+E	DEFINES	Module	"demo.src.b"	Function	"demo.src.b.dup"	{}
+E	DEFINES	Module	"demo.src.c"	Function	"demo.src.c.other"	{}
+E	DEFINES	Module	"demo.src.d"	Function	"demo.src.d.dup"	{}
+E	DEFINES	Module	"demo.src.neg"	Function	"demo.src.neg.neg"	{}
+E	DEFINES	Module	"demo.src.private.index"	Function	"demo.src.private.index.viaA"	{}
+E	IMPORTS	Module	"demo.src.loop1"	Module	"demo.src.loop2"	{"col":0,"end_col":24,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.loop2"	Module	"demo.src.loop1"	{"col":0,"end_col":24,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.neg"	Module	"demo.src.loop1"	{"alias":"ghost","col":0,"end_col":32,"end_line":4,"imported_name":"ghost","line":4}
+E	IMPORTS	Module	"demo.src.neg"	Module	"demo.src.pick.index"	{"alias":"picked","col":0,"end_col":39,"end_line":3,"imported_name":"dup","line":3}
+E	IMPORTS	Module	"demo.src.neg"	Module	"demo.src.private.index"	{"alias":"hidden","col":0,"end_col":42,"end_line":5,"imported_name":"dup","line":5}
+E	IMPORTS	Module	"demo.src.neg"	Module	"demo.src.stars.index"	{"alias":"dup","col":0,"end_col":37,"end_line":1,"imported_name":"dup","line":1}
+E	IMPORTS	Module	"demo.src.neg"	Module	"demo.src.stars.index"	{"alias":"onlyA","col":0,"end_col":37,"end_line":1,"imported_name":"onlyA","line":1}
+E	IMPORTS	Module	"demo.src.neg"	Module	"demo.src.stars.index"	{"alias":"starDefault","col":0,"end_col":34,"end_line":2,"imported_name":"default","line":2}
+E	IMPORTS	Module	"demo.src.pick.index"	Module	"demo.src.a"	{"col":0,"end_col":21,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.pick.index"	Module	"demo.src.c"	{"alias":"dup","col":0,"end_col":36,"end_line":2,"imported_name":"other","line":2}
+E	IMPORTS	Module	"demo.src.private.index"	Module	"demo.src.a"	{"alias":"dup","col":0,"end_col":27,"end_line":1,"imported_name":"dup","line":1}
+E	IMPORTS	Module	"demo.src.private.index"	Module	"demo.src.d"	{"col":0,"end_col":21,"end_line":3,"imported_name":"*","line":3}
+E	IMPORTS	Module	"demo.src.stars.index"	Module	"demo.src.a"	{"col":0,"end_col":21,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.stars.index"	Module	"demo.src.b"	{"col":0,"end_col":21,"end_line":2,"imported_name":"*","line":2}
+N	Function	"demo.src.a.dup"	{"absolute_path":"<root>/src/a.ts","anchor_hash":"ah1:1f54248206da5f9d03ef45971be706b6d34fd14355407dfada718da1f25b6fad","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"dup","name_start_col":16,"name_start_line":1,"param_types":[],"path":"src/a.ts","positional_params":[],"return_type":"number","start_col":7,"start_line":1}
+N	Function	"demo.src.a.onlyA"	{"absolute_path":"<root>/src/a.ts","anchor_hash":"ah1:9fbc882905adc8969a0401cbc2686c65c37a510036c33e7bfb938a80738fca3b","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["export"],"name":"onlyA","name_start_col":16,"name_start_line":5,"param_types":[],"path":"src/a.ts","positional_params":[],"return_type":"number","start_col":7,"start_line":5}
+N	Function	"demo.src.b.bdef"	{"absolute_path":"<root>/src/b.ts","anchor_hash":"ah1:5f2893723614b7f838c74f743b6d59660fdd52596ac0765db86dafd86fe16417","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["export","default"],"name":"bdef","name_start_col":24,"name_start_line":5,"param_types":[],"path":"src/b.ts","positional_params":[],"return_type":"number","start_col":15,"start_line":5}
+N	Function	"demo.src.b.dup"	{"absolute_path":"<root>/src/b.ts","anchor_hash":"ah1:f2aaff1d39cbbafc7d1a21333e889e2ec9684e07bcb72e855d8e94e05e3c1615","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"dup","name_start_col":16,"name_start_line":1,"param_types":[],"path":"src/b.ts","positional_params":[],"return_type":"number","start_col":7,"start_line":1}
+N	Function	"demo.src.c.other"	{"absolute_path":"<root>/src/c.ts","anchor_hash":"ah1:cf6b7e0726aeb57ba87d1f757e65e433e488e36ec38decc74682b15f620595db","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"other","name_start_col":16,"name_start_line":1,"param_types":[],"path":"src/c.ts","positional_params":[],"return_type":"number","start_col":7,"start_line":1}
+N	Function	"demo.src.d.dup"	{"absolute_path":"<root>/src/d.ts","anchor_hash":"ah1:3ec4b6c07cff29123e6e30eb8a0d7a8d7f0b163a4d038e88245cef232cbdb9e2","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"dup","name_start_col":16,"name_start_line":1,"param_types":[],"path":"src/d.ts","positional_params":[],"return_type":"number","start_col":7,"start_line":1}
+N	Function	"demo.src.neg.neg"	{"absolute_path":"<root>/src/neg.ts","anchor_hash":"ah1:50263ff3757d6f902e980d25f6702796bd3a7f76d37079be80e9f7f0f11364aa","ast_branch_fingerprints":["1164841ae3a7fd06"],"ast_fingerprint":"2f5130b83c6408d9","ast_fingerprint_nodes":31,"decorators":[],"end_line":9,"is_exported":true,"modifiers":["export"],"name":"neg","name_start_col":16,"name_start_line":7,"param_types":[],"path":"src/neg.ts","positional_params":[],"return_type":"number","start_col":7,"start_line":7}
+N	Function	"demo.src.private.index.viaA"	{"absolute_path":"<root>/src/private/index.ts","anchor_hash":"ah1:0509f570fb06679f71dd6479dc71e0d5419931a67c10e2373324e14912d8f221","ast_branch_fingerprints":["27a4a2a088347044"],"ast_fingerprint":"0a3b46a19ae9e360","ast_fingerprint_nodes":6,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["export"],"name":"viaA","name_start_col":16,"name_start_line":5,"param_types":[],"path":"src/private/index.ts","positional_params":[],"return_type":"number","start_col":7,"start_line":5}
+N	Module	"demo.src.a"	{"absolute_path":"<root>/src/a.ts","flow_covered":true,"interface_fingerprint":"520f086e4f0c2c6752e97581464f16de07439895a9f1b8e265ed0bc032178a46","name":"a.ts","path":"src/a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.b"	{"absolute_path":"<root>/src/b.ts","flow_covered":true,"interface_fingerprint":"226f51e370ad9c85dcc9434439205cfc1476a0a84e9e43c3afa9235dceba7c3f","name":"b.ts","path":"src/b.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.c"	{"absolute_path":"<root>/src/c.ts","flow_covered":true,"interface_fingerprint":"a511545de1676a35c264c33bc31e493994031614019c7c9f7513f0f152379c32","name":"c.ts","path":"src/c.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.d"	{"absolute_path":"<root>/src/d.ts","flow_covered":true,"interface_fingerprint":"731e4f84c8aa912152fa62e83c94f1218e0278abd07edd40e9bd769d734785c1","name":"d.ts","path":"src/d.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.loop1"	{"absolute_path":"<root>/src/loop1.ts","flow_covered":true,"interface_fingerprint":"56ea8c1dbbee132842d4632221fd211be59b8748cf855a42d9c912ffd647ca95","name":"loop1.ts","path":"src/loop1.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.loop2"	{"absolute_path":"<root>/src/loop2.ts","flow_covered":true,"interface_fingerprint":"b8c22fcf39273feb64354cad513a76f84c116535fe63b0f408e815cbf6727d40","name":"loop2.ts","path":"src/loop2.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.neg"	{"absolute_path":"<root>/src/neg.ts","flow_covered":true,"interface_fingerprint":"07fa67cad1361be70cbe780639ecd34f1341d66e438099c3cd337cc692bcb048","name":"neg.ts","path":"src/neg.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.pick.index"	{"absolute_path":"<root>/src/pick/index.ts","flow_covered":true,"interface_fingerprint":"0f549ac3e8a94477f08f0bd609ac881410e2e4e9ed8391f9bd9907569dbbdbfd","name":"index.ts","path":"src/pick/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.private.index"	{"absolute_path":"<root>/src/private/index.ts","flow_covered":true,"interface_fingerprint":"af215edcee588844eb88573658231efd88dc205675aca6143a404a90d4cf804d","name":"index.ts","path":"src/private/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.stars.index"	{"absolute_path":"<root>/src/stars/index.ts","flow_covered":true,"interface_fingerprint":"65d744a7be32620b059bf2f401267d528e20df94b3c85ec6e808adbbd826ee42","name":"index.ts","path":"src/stars/index.ts","unresolved_references":[],"unresolved_specifiers":[]}

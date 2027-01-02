@@ -1,0 +1,238 @@
+definition	demo.src.ambiguous.a.clash	{"label":"Function"}
+definition	demo.src.ambiguous.b.clash	{"label":"Function"}
+definition	demo.src.app.nsAmbiguous	{"label":"Function"}
+definition	demo.src.app.nsChain	{"label":"Function"}
+definition	demo.src.app.nsDefiningModuleJs	{"label":"Function"}
+definition	demo.src.app.nsDirImport	{"label":"Function"}
+definition	demo.src.app.nsExportClause	{"label":"Function"}
+definition	demo.src.app.nsExportedConst	{"label":"Function"}
+definition	demo.src.app.nsIndex	{"label":"Function"}
+definition	demo.src.app.nsIndexJs	{"label":"Function"}
+definition	demo.src.app.nsMissing	{"label":"Function"}
+definition	demo.src.app.nsNotExported	{"label":"Function"}
+definition	demo.src.app.nsPrivate	{"label":"Function"}
+definition	demo.src.app.nsPrivateBesideExported	{"label":"Function"}
+definition	demo.src.app.nsRenamed	{"label":"Function"}
+definition	demo.src.classic.internal.internal	{"label":"Function"}
+definition	demo.src.classic.schemas.number	{"label":"Function"}
+definition	demo.src.classic.schemas.object	{"label":"Function"}
+definition	demo.src.clauses.impl.later	{"label":"Function"}
+definition	demo.src.consts.impl.make	{"label":"Function"}
+definition	demo.src.mixed.a.other	{"label":"Function"}
+definition	demo.src.mixed.a.pick	{"label":"Function"}
+definition	demo.src.mixed.b.pick	{"label":"Function"}
+definition	demo.src.private.hidden.helper	{"label":"Function"}
+definition	demo.src.private.hidden.shown	{"label":"Function"}
+definition	demo.src.renamed.impl.build	{"label":"Function"}
+imports	demo.src.ambiguous.index	{"*demo.src.ambiguous.a":"demo.src.ambiguous.a","*demo.src.ambiguous.b":"demo.src.ambiguous.b"}
+imports	demo.src.app	{"ambiguous":"demo.src.ambiguous.index","clauses":"demo.src.clauses.index","consts":"demo.src.consts.index","dir":"demo.src.classic.index","idx":"demo.src.classic.index","idxJs":"demo.src.classic.index","mixed":"demo.src.mixed.index","priv":"demo.src.private.index","renamed":"demo.src.renamed.index","schemasJs":"demo.src.classic.schemas","top":"demo.src.v4.index"}
+imports	demo.src.classic.index	{"*demo.src.classic.schemas":"demo.src.classic.schemas"}
+imports	demo.src.clauses.index	{"*demo.src.clauses.impl":"demo.src.clauses.impl"}
+imports	demo.src.consts.index	{"*demo.src.consts.impl":"demo.src.consts.impl"}
+imports	demo.src.mixed.index	{"*demo.src.mixed.a":"demo.src.mixed.a","*demo.src.mixed.b":"demo.src.mixed.b"}
+imports	demo.src.private.index	{"*demo.src.private.hidden":"demo.src.private.hidden"}
+imports	demo.src.renamed.index	{"make":"demo.src.renamed.impl.build"}
+imports	demo.src.v4.index	{"*demo.src.classic.index":"demo.src.classic.index"}
+js_export	demo.src.ambiguous.a	{"binding":"demo.src.ambiguous.a.clash","kind":"local","name":"clash"}
+js_export	demo.src.ambiguous.b	{"binding":"demo.src.ambiguous.b.clash","kind":"local","name":"clash"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsAmbiguous","kind":"local","name":"nsAmbiguous"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsChain","kind":"local","name":"nsChain"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsDefiningModuleJs","kind":"local","name":"nsDefiningModuleJs"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsDirImport","kind":"local","name":"nsDirImport"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsExportClause","kind":"local","name":"nsExportClause"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsExportedConst","kind":"local","name":"nsExportedConst"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsIndex","kind":"local","name":"nsIndex"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsIndexJs","kind":"local","name":"nsIndexJs"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsMissing","kind":"local","name":"nsMissing"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsNotExported","kind":"local","name":"nsNotExported"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsPrivate","kind":"local","name":"nsPrivate"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsPrivateBesideExported","kind":"local","name":"nsPrivateBesideExported"}
+js_export	demo.src.app	{"binding":"demo.src.app.nsRenamed","kind":"local","name":"nsRenamed"}
+js_export	demo.src.classic.internal	{"binding":"demo.src.classic.internal.internal","kind":"local","name":"internal"}
+js_export	demo.src.classic.schemas	{"binding":"demo.src.classic.schemas.number","kind":"local","name":"number"}
+js_export	demo.src.classic.schemas	{"binding":"demo.src.classic.schemas.object","kind":"local","name":"object"}
+js_export	demo.src.clauses.impl	{"binding":"demo.src.clauses.impl.later","kind":"local","name":"later"}
+js_export	demo.src.consts.impl	{"binding":"demo.src.consts.impl.make","kind":"local","name":"make"}
+js_export	demo.src.mixed.a	{"binding":"demo.src.mixed.a.other","kind":"local","name":"other"}
+js_export	demo.src.mixed.b	{"binding":"demo.src.mixed.b.pick","kind":"local","name":"pick"}
+js_export	demo.src.private.hidden	{"binding":"demo.src.private.hidden.shown","kind":"local","name":"shown"}
+js_export	demo.src.renamed.impl	{"binding":"demo.src.renamed.impl.build","kind":"local","name":"build"}
+js_export	demo.src.renamed.index	{"binding":"demo.src.renamed.impl.build","kind":"reexport","name":"make"}
+js_star_export	demo.src.ambiguous.index	["demo.src.ambiguous.a","demo.src.ambiguous.b"]
+js_star_export	demo.src.classic.index	["demo.src.classic.schemas"]
+js_star_export	demo.src.clauses.index	["demo.src.clauses.impl"]
+js_star_export	demo.src.consts.index	["demo.src.consts.impl"]
+js_star_export	demo.src.mixed.index	["demo.src.mixed.a","demo.src.mixed.b"]
+js_star_export	demo.src.private.index	["demo.src.private.hidden"]
+js_star_export	demo.src.v4.index	["demo.src.classic.index"]
+module	demo.src.ambiguous.a	{"language":"typescript","path":"src/ambiguous/a.ts"}
+module	demo.src.ambiguous.b	{"language":"typescript","path":"src/ambiguous/b.ts"}
+module	demo.src.ambiguous.index	{"language":"typescript","path":"src/ambiguous/index.ts"}
+module	demo.src.app	{"language":"typescript","path":"src/app.ts"}
+module	demo.src.classic.index	{"language":"typescript","path":"src/classic/index.ts"}
+module	demo.src.classic.internal	{"language":"typescript","path":"src/classic/internal.ts"}
+module	demo.src.classic.schemas	{"language":"typescript","path":"src/classic/schemas.ts"}
+module	demo.src.clauses.impl	{"language":"typescript","path":"src/clauses/impl.ts"}
+module	demo.src.clauses.index	{"language":"typescript","path":"src/clauses/index.ts"}
+module	demo.src.consts.impl	{"language":"typescript","path":"src/consts/impl.ts"}
+module	demo.src.consts.index	{"language":"typescript","path":"src/consts/index.ts"}
+module	demo.src.mixed.a	{"language":"typescript","path":"src/mixed/a.ts"}
+module	demo.src.mixed.b	{"language":"typescript","path":"src/mixed/b.ts"}
+module	demo.src.mixed.index	{"language":"typescript","path":"src/mixed/index.ts"}
+module	demo.src.private.hidden	{"language":"typescript","path":"src/private/hidden.ts"}
+module	demo.src.private.index	{"language":"typescript","path":"src/private/index.ts"}
+module	demo.src.renamed.impl	{"language":"typescript","path":"src/renamed/impl.ts"}
+module	demo.src.renamed.index	{"language":"typescript","path":"src/renamed/index.ts"}
+module	demo.src.v4.index	{"language":"typescript","path":"src/v4/index.ts"}
+simple_name	build	["demo.src.renamed.impl.build"]
+simple_name	clash	["demo.src.ambiguous.a.clash","demo.src.ambiguous.b.clash"]
+simple_name	helper	["demo.src.private.hidden.helper"]
+simple_name	internal	["demo.src.classic.internal.internal"]
+simple_name	later	["demo.src.clauses.impl.later"]
+simple_name	make	["demo.src.consts.impl.make"]
+simple_name	nsAmbiguous	["demo.src.app.nsAmbiguous"]
+simple_name	nsChain	["demo.src.app.nsChain"]
+simple_name	nsDefiningModuleJs	["demo.src.app.nsDefiningModuleJs"]
+simple_name	nsDirImport	["demo.src.app.nsDirImport"]
+simple_name	nsExportClause	["demo.src.app.nsExportClause"]
+simple_name	nsExportedConst	["demo.src.app.nsExportedConst"]
+simple_name	nsIndex	["demo.src.app.nsIndex"]
+simple_name	nsIndexJs	["demo.src.app.nsIndexJs"]
+simple_name	nsMissing	["demo.src.app.nsMissing"]
+simple_name	nsNotExported	["demo.src.app.nsNotExported"]
+simple_name	nsPrivate	["demo.src.app.nsPrivate"]
+simple_name	nsPrivateBesideExported	["demo.src.app.nsPrivateBesideExported"]
+simple_name	nsRenamed	["demo.src.app.nsRenamed"]
+simple_name	number	["demo.src.classic.schemas.number"]
+simple_name	object	["demo.src.classic.schemas.object"]
+simple_name	other	["demo.src.mixed.a.other"]
+simple_name	pick	["demo.src.mixed.a.pick","demo.src.mixed.b.pick"]
+simple_name	shown	["demo.src.private.hidden.shown"]
+E	CALLS	Function	"demo.src.app.nsChain"	Function	"demo.src.classic.schemas.number"	{"arg_count":1,"col":39,"end_col":48,"end_line":16,"kwarg_names":[],"line":16,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.nsDefiningModuleJs"	Function	"demo.src.classic.schemas.object"	{"arg_count":1,"col":56,"end_col":66,"end_line":18,"kwarg_names":[],"line":18,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.nsDirImport"	Function	"demo.src.classic.schemas.object"	{"arg_count":1,"col":43,"end_col":53,"end_line":13,"kwarg_names":[],"line":13,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.nsExportClause"	Function	"demo.src.clauses.impl.later"	{"arg_count":0,"col":50,"end_col":57,"end_line":25,"kwarg_names":[],"line":25,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.nsExportedConst"	Function	"demo.src.consts.impl.make"	{"arg_count":0,"col":50,"end_col":56,"end_line":24,"kwarg_names":[],"line":24,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.nsIndex"	Function	"demo.src.classic.schemas.object"	{"arg_count":1,"col":39,"end_col":49,"end_line":15,"kwarg_names":[],"line":15,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.nsIndexJs"	Function	"demo.src.classic.schemas.object"	{"arg_count":1,"col":43,"end_col":53,"end_line":14,"kwarg_names":[],"line":14,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.nsPrivateBesideExported"	Function	"demo.src.mixed.b.pick"	{"arg_count":0,"col":57,"end_col":63,"end_line":23,"kwarg_names":[],"line":23,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.nsRenamed"	Function	"demo.src.renamed.impl.build"	{"arg_count":0,"col":45,"end_col":51,"end_line":17,"kwarg_names":[],"line":17,"resolution":"exact"}
+E	CALLS	Function	"demo.src.mixed.a.other"	Function	"demo.src.mixed.a.pick"	{"arg_count":0,"col":33,"end_col":39,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.src.private.hidden.shown"	Function	"demo.src.private.hidden.helper"	{"arg_count":0,"col":33,"end_col":41,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.app"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/ambiguous"	Module	"demo.src.ambiguous.a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/ambiguous"	Module	"demo.src.ambiguous.b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/ambiguous"	Module	"demo.src.ambiguous.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/classic"	Module	"demo.src.classic.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/classic"	Module	"demo.src.classic.internal"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/classic"	Module	"demo.src.classic.schemas"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/clauses"	Module	"demo.src.clauses.impl"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/clauses"	Module	"demo.src.clauses.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/consts"	Module	"demo.src.consts.impl"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/consts"	Module	"demo.src.consts.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/mixed"	Module	"demo.src.mixed.a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/mixed"	Module	"demo.src.mixed.b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/mixed"	Module	"demo.src.mixed.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/private"	Module	"demo.src.private.hidden"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/private"	Module	"demo.src.private.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/renamed"	Module	"demo.src.renamed.impl"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/renamed"	Module	"demo.src.renamed.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/v4"	Module	"demo.src.v4.index"	{}
+E	DEFINES	Module	"demo.src.ambiguous.a"	Function	"demo.src.ambiguous.a.clash"	{}
+E	DEFINES	Module	"demo.src.ambiguous.b"	Function	"demo.src.ambiguous.b.clash"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsAmbiguous"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsChain"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsDefiningModuleJs"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsDirImport"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsExportClause"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsExportedConst"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsIndex"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsIndexJs"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsMissing"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsNotExported"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsPrivate"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsPrivateBesideExported"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.nsRenamed"	{}
+E	DEFINES	Module	"demo.src.classic.internal"	Function	"demo.src.classic.internal.internal"	{}
+E	DEFINES	Module	"demo.src.classic.schemas"	Function	"demo.src.classic.schemas.number"	{}
+E	DEFINES	Module	"demo.src.classic.schemas"	Function	"demo.src.classic.schemas.object"	{}
+E	DEFINES	Module	"demo.src.clauses.impl"	Function	"demo.src.clauses.impl.later"	{}
+E	DEFINES	Module	"demo.src.consts.impl"	Function	"demo.src.consts.impl.make"	{}
+E	DEFINES	Module	"demo.src.mixed.a"	Function	"demo.src.mixed.a.other"	{}
+E	DEFINES	Module	"demo.src.mixed.a"	Function	"demo.src.mixed.a.pick"	{}
+E	DEFINES	Module	"demo.src.mixed.b"	Function	"demo.src.mixed.b.pick"	{}
+E	DEFINES	Module	"demo.src.private.hidden"	Function	"demo.src.private.hidden.helper"	{}
+E	DEFINES	Module	"demo.src.private.hidden"	Function	"demo.src.private.hidden.shown"	{}
+E	DEFINES	Module	"demo.src.renamed.impl"	Function	"demo.src.renamed.impl.build"	{}
+E	DEFINES_CONSTANT	Module	"demo.src.consts.impl"	Constant	"demo.src.consts.impl.make"	{}
+E	HAS_PARAMETER	Function	"demo.src.classic.schemas.number"	Parameter	"demo.src.classic.schemas.number.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.classic.schemas.object"	Parameter	"demo.src.classic.schemas.object.0"	{"index":0}
+E	IMPORTS	Module	"demo.src.ambiguous.index"	Module	"demo.src.ambiguous.a"	{"col":0,"end_col":20,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.ambiguous.index"	Module	"demo.src.ambiguous.b"	{"col":0,"end_col":20,"end_line":2,"imported_name":"*","line":2}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.ambiguous.index"	{"alias":"ambiguous","col":0,"end_col":50,"end_line":7,"imported_name":"*","line":7}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.classic.index"	{"alias":"dir","col":0,"end_col":33,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.classic.index"	{"alias":"idx","col":0,"end_col":39,"end_line":3,"imported_name":"*","line":3}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.classic.index"	{"alias":"idxJs","col":0,"end_col":44,"end_line":2,"imported_name":"*","line":2}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.classic.schemas"	{"alias":"schemasJs","col":0,"end_col":50,"end_line":4,"imported_name":"*","line":4}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.clauses.index"	{"alias":"clauses","col":0,"end_col":46,"end_line":11,"imported_name":"*","line":11}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.consts.index"	{"alias":"consts","col":0,"end_col":44,"end_line":10,"imported_name":"*","line":10}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.mixed.index"	{"alias":"mixed","col":0,"end_col":42,"end_line":9,"imported_name":"*","line":9}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.private.index"	{"alias":"priv","col":0,"end_col":43,"end_line":8,"imported_name":"*","line":8}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.renamed.index"	{"alias":"renamed","col":0,"end_col":46,"end_line":6,"imported_name":"*","line":6}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.v4.index"	{"alias":"top","col":0,"end_col":37,"end_line":5,"imported_name":"*","line":5}
+E	IMPORTS	Module	"demo.src.classic.index"	Module	"demo.src.classic.schemas"	{"col":0,"end_col":26,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.clauses.index"	Module	"demo.src.clauses.impl"	{"col":0,"end_col":23,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.consts.index"	Module	"demo.src.consts.impl"	{"col":0,"end_col":23,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.mixed.index"	Module	"demo.src.mixed.a"	{"col":0,"end_col":20,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.mixed.index"	Module	"demo.src.mixed.b"	{"col":0,"end_col":20,"end_line":2,"imported_name":"*","line":2}
+E	IMPORTS	Module	"demo.src.private.index"	Module	"demo.src.private.hidden"	{"col":0,"end_col":25,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.renamed.index"	Module	"demo.src.renamed.impl"	{"alias":"make","col":0,"end_col":39,"end_line":1,"imported_name":"build","line":1}
+E	IMPORTS	Module	"demo.src.v4.index"	Module	"demo.src.classic.index"	{"col":0,"end_col":36,"end_line":1,"imported_name":"*","line":1}
+N	Constant	"demo.src.consts.impl.make"	{"absolute_path":"<root>/src/consts/impl.ts","name":"make","path":"src/consts/impl.ts","start_col":13,"start_line":1,"value":"() => 1"}
+N	Function	"demo.src.ambiguous.a.clash"	{"absolute_path":"<root>/src/ambiguous/a.ts","anchor_hash":"ah1:97d0c0d30e3c7bc7c0fc916715534606b0d5593f082e934c3410da7fcb54cde7","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"clash","name_start_col":16,"name_start_line":1,"param_types":[],"path":"src/ambiguous/a.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.src.ambiguous.b.clash"	{"absolute_path":"<root>/src/ambiguous/b.ts","anchor_hash":"ah1:acf8097a0a040d8978150847045d5038cdfc4cfcf90b5ed610f8fce9eee4df44","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"clash","name_start_col":16,"name_start_line":1,"param_types":[],"path":"src/ambiguous/b.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.src.app.nsAmbiguous"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:d1011f7ce62e62480120d62c6522b7e3cba1859094e7eb9b6984582c7a46774c","ast_branch_fingerprints":["8b268d92d681086c"],"ast_fingerprint":"0f2e1e2033d47597","ast_fingerprint_nodes":8,"decorators":[],"end_line":20,"is_exported":true,"modifiers":["export"],"name":"nsAmbiguous","name_start_col":16,"name_start_line":20,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":20}
+N	Function	"demo.src.app.nsChain"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:321c7430a1f6ec0eea64e05cd182bf51c7216a57467469a7397f4e483c75bcfc","ast_branch_fingerprints":["254c65008aab5200"],"ast_fingerprint":"08f1bf35fa796d99","ast_fingerprint_nodes":9,"decorators":[],"end_line":16,"is_exported":true,"modifiers":["export"],"name":"nsChain","name_start_col":16,"name_start_line":16,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":16}
+N	Function	"demo.src.app.nsDefiningModuleJs"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:303448da8539ce718c474a13bdc587fdb6b8356a0091b523bc8514212f66925f","ast_branch_fingerprints":["3de1f59bae4b3c68"],"ast_fingerprint":"417972c3dfaa6d34","ast_fingerprint_nodes":9,"decorators":[],"end_line":18,"is_exported":true,"modifiers":["export"],"name":"nsDefiningModuleJs","name_start_col":16,"name_start_line":18,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":18}
+N	Function	"demo.src.app.nsDirImport"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:4f80a46190e7f3380e891c31af17f8707944f7a230d023a96d5d642b42091fdf","ast_branch_fingerprints":["3de1f59bae4b3c68"],"ast_fingerprint":"417972c3dfaa6d34","ast_fingerprint_nodes":9,"decorators":[],"end_line":13,"is_exported":true,"modifiers":["export"],"name":"nsDirImport","name_start_col":16,"name_start_line":13,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":13}
+N	Function	"demo.src.app.nsExportClause"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:d2691df1bc717bf3e75ce17437528cf2be2d19bbf62f33cc131aa3d7184e7ee4","ast_branch_fingerprints":["8b268d92d681086c"],"ast_fingerprint":"0f2e1e2033d47597","ast_fingerprint_nodes":8,"decorators":[],"end_line":25,"is_exported":true,"modifiers":["export"],"name":"nsExportClause","name_start_col":16,"name_start_line":25,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":25}
+N	Function	"demo.src.app.nsExportedConst"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:5af60a9ec7332dca0932b705d2888e08e6e55133b0f8e10d47d32afa14cc865b","ast_branch_fingerprints":["8b268d92d681086c"],"ast_fingerprint":"0f2e1e2033d47597","ast_fingerprint_nodes":8,"decorators":[],"end_line":24,"is_exported":true,"modifiers":["export"],"name":"nsExportedConst","name_start_col":16,"name_start_line":24,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":24}
+N	Function	"demo.src.app.nsIndex"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:45a8cbbb14872e6705c9669589502e79e79da8ea5386779a734b706251066ba6","ast_branch_fingerprints":["3de1f59bae4b3c68"],"ast_fingerprint":"417972c3dfaa6d34","ast_fingerprint_nodes":9,"decorators":[],"end_line":15,"is_exported":true,"modifiers":["export"],"name":"nsIndex","name_start_col":16,"name_start_line":15,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":15}
+N	Function	"demo.src.app.nsIndexJs"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:6cc4a536598ccea15dc321838d8ceaca9c7a1f39f867dcfe7964534cf60ebe09","ast_branch_fingerprints":["3de1f59bae4b3c68"],"ast_fingerprint":"417972c3dfaa6d34","ast_fingerprint_nodes":9,"decorators":[],"end_line":14,"is_exported":true,"modifiers":["export"],"name":"nsIndexJs","name_start_col":16,"name_start_line":14,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":14}
+N	Function	"demo.src.app.nsMissing"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:c9d3d851f1ed404444e32c1fde134acf6feee84d168b3e9c319ea7b6765edc34","ast_branch_fingerprints":["8b268d92d681086c"],"ast_fingerprint":"0f2e1e2033d47597","ast_fingerprint_nodes":8,"decorators":[],"end_line":21,"is_exported":true,"modifiers":["export"],"name":"nsMissing","name_start_col":16,"name_start_line":21,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":21}
+N	Function	"demo.src.app.nsNotExported"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:09ea4326125bedcb49a9818a424d5a09aaf9098ddbe9e4099d9cdead9a3ec747","ast_branch_fingerprints":["8b268d92d681086c"],"ast_fingerprint":"0f2e1e2033d47597","ast_fingerprint_nodes":8,"decorators":[],"end_line":19,"is_exported":true,"modifiers":["export"],"name":"nsNotExported","name_start_col":16,"name_start_line":19,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":19}
+N	Function	"demo.src.app.nsPrivate"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:381191f28622e1b5987558a87b8e73e351491addd6161fdc38f07e57b663738c","ast_branch_fingerprints":["8b268d92d681086c"],"ast_fingerprint":"0f2e1e2033d47597","ast_fingerprint_nodes":8,"decorators":[],"end_line":22,"is_exported":true,"modifiers":["export"],"name":"nsPrivate","name_start_col":16,"name_start_line":22,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":22}
+N	Function	"demo.src.app.nsPrivateBesideExported"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:f49e686dcadb827a7d424f12a6df5c37636ded9b97f7ce1932b40c6d0728de22","ast_branch_fingerprints":["8b268d92d681086c"],"ast_fingerprint":"0f2e1e2033d47597","ast_fingerprint_nodes":8,"decorators":[],"end_line":23,"is_exported":true,"modifiers":["export"],"name":"nsPrivateBesideExported","name_start_col":16,"name_start_line":23,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":23}
+N	Function	"demo.src.app.nsRenamed"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:0471ce656de206b42f72548d1802cd73070a93966c426579c38c70bda27c2c86","ast_branch_fingerprints":["8b268d92d681086c"],"ast_fingerprint":"0f2e1e2033d47597","ast_fingerprint_nodes":8,"decorators":[],"end_line":17,"is_exported":true,"modifiers":["export"],"name":"nsRenamed","name_start_col":16,"name_start_line":17,"param_types":[],"path":"src/app.ts","positional_params":[],"start_col":7,"start_line":17}
+N	Function	"demo.src.classic.internal.internal"	{"absolute_path":"<root>/src/classic/internal.ts","anchor_hash":"ah1:f7eff04eca2d0f4b85dae18b078f48d628fd53a1df8b9a9c8540a06ecf65ac54","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"internal","name_start_col":16,"name_start_line":1,"param_types":[],"path":"src/classic/internal.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.src.classic.schemas.number"	{"absolute_path":"<root>/src/classic/schemas.ts","anchor_hash":"ah1:f4202738e654cc6ae07eff3155ac3a87722910225378abc3d943a7cf31746a37","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"number","name_start_col":16,"name_start_line":2,"param_types":["number"],"path":"src/classic/schemas.ts","positional_params":["n"],"start_col":7,"start_line":2}
+N	Function	"demo.src.classic.schemas.object"	{"absolute_path":"<root>/src/classic/schemas.ts","anchor_hash":"ah1:11bd142e56c33551e818bbdae46885e8b36d88c9b5a25c2ce1935ecab10e3431","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"object","name_start_col":16,"name_start_line":1,"param_types":["object"],"path":"src/classic/schemas.ts","positional_params":["shape"],"start_col":7,"start_line":1}
+N	Function	"demo.src.clauses.impl.later"	{"absolute_path":"<root>/src/clauses/impl.ts","anchor_hash":"ah1:4cfe06eb65e71b33d07e27b535dc0a6a422b39ba3a6fb75d0949b378cca6be0e","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"later","name_start_col":9,"name_start_line":1,"param_types":[],"path":"src/clauses/impl.ts","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.src.consts.impl.make"	{"absolute_path":"<root>/src/consts/impl.ts","anchor_hash":"ah1:43fd1791db2922ecd472e17138839033fefa3bc2f3b42d06af54bfac8aa07c10","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"make","name_start_col":20,"name_start_line":1,"param_types":[],"path":"src/consts/impl.ts","positional_params":[],"start_col":20,"start_line":1}
+N	Function	"demo.src.mixed.a.other"	{"absolute_path":"<root>/src/mixed/a.ts","anchor_hash":"ah1:67839eafb034c788e7c2d6e2a6a00bb28dc787c74c3a63dd2d3eb2ce08be0cde","ast_branch_fingerprints":["27a4a2a088347044"],"ast_fingerprint":"0a3b46a19ae9e360","ast_fingerprint_nodes":6,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"other","name_start_col":16,"name_start_line":2,"param_types":[],"path":"src/mixed/a.ts","positional_params":[],"start_col":7,"start_line":2}
+N	Function	"demo.src.mixed.a.pick"	{"absolute_path":"<root>/src/mixed/a.ts","anchor_hash":"ah1:94ae808d94b18f32ac727e67adf13d564dc87cbe758a4fc2b16e761c1aa53e82","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"pick","name_start_col":9,"name_start_line":1,"param_types":[],"path":"src/mixed/a.ts","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.src.mixed.b.pick"	{"absolute_path":"<root>/src/mixed/b.ts","anchor_hash":"ah1:3b7c6f7981f3694d007f5ddaa2f56cd113a3ed344915d4a6267e1dad8eb1cac2","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"pick","name_start_col":16,"name_start_line":1,"param_types":[],"path":"src/mixed/b.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.src.private.hidden.helper"	{"absolute_path":"<root>/src/private/hidden.ts","anchor_hash":"ah1:a63fa1e8c37c647288dc7e007fd0147b3e176fd8975112c437573aec8ee4ac57","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"helper","name_start_col":9,"name_start_line":1,"param_types":[],"path":"src/private/hidden.ts","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.src.private.hidden.shown"	{"absolute_path":"<root>/src/private/hidden.ts","anchor_hash":"ah1:5083944e660c6e124f8f438ec4e26655804ca174f536cb6991dcdb402a8a4718","ast_branch_fingerprints":["27a4a2a088347044"],"ast_fingerprint":"0a3b46a19ae9e360","ast_fingerprint_nodes":6,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"shown","name_start_col":16,"name_start_line":2,"param_types":[],"path":"src/private/hidden.ts","positional_params":[],"start_col":7,"start_line":2}
+N	Function	"demo.src.renamed.impl.build"	{"absolute_path":"<root>/src/renamed/impl.ts","anchor_hash":"ah1:2ee1ff7ebff86cb25d2a27b69f794b048fca98f4134366510f75328e490f7195","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"build","name_start_col":16,"name_start_line":1,"param_types":[],"path":"src/renamed/impl.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Module	"demo.src.ambiguous.a"	{"absolute_path":"<root>/src/ambiguous/a.ts","flow_covered":true,"interface_fingerprint":"3f7fdd063f850e2f677fb09af4ac5a1630ec3741d9d5d828577886e3d39a4e77","name":"a.ts","path":"src/ambiguous/a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.ambiguous.b"	{"absolute_path":"<root>/src/ambiguous/b.ts","flow_covered":true,"interface_fingerprint":"a1a1f8a6e36c88257586bee63e2de6f3be795c5578e6b3dc1ea0b606d89cb003","name":"b.ts","path":"src/ambiguous/b.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.ambiguous.index"	{"absolute_path":"<root>/src/ambiguous/index.ts","flow_covered":true,"interface_fingerprint":"88f5dd024830b956cec42a56f1993b03a47d9deda8ba265bf9cf1151edbca10a","name":"index.ts","path":"src/ambiguous/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.app"	{"absolute_path":"<root>/src/app.ts","flow_covered":true,"interface_fingerprint":"d0fe11b7b9d05572fedcd22f21f0ac72f2ab393f517983f520c04714bee7beec","name":"app.ts","path":"src/app.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.classic.index"	{"absolute_path":"<root>/src/classic/index.ts","flow_covered":true,"interface_fingerprint":"e7727d85c8dbaa665306537c4319c02681ec90e0173eb725ec3f1605a34441e9","name":"index.ts","path":"src/classic/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.classic.internal"	{"absolute_path":"<root>/src/classic/internal.ts","flow_covered":true,"interface_fingerprint":"fe60aab8e867ac7914e938ba93612981ed43b85e1c5eda2f621dbb2ed5fa8632","name":"internal.ts","path":"src/classic/internal.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.classic.schemas"	{"absolute_path":"<root>/src/classic/schemas.ts","flow_covered":true,"interface_fingerprint":"2f7f7ba2cf0d0aa21d89beb387c1e77baf14b74c3139369b9d8d8b6e02383c2a","name":"schemas.ts","path":"src/classic/schemas.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.clauses.impl"	{"absolute_path":"<root>/src/clauses/impl.ts","flow_covered":true,"interface_fingerprint":"86c0a129e02ac19420c4bc36839d109a39fcab8c68ca78f6c1d0c1705fe8844e","name":"impl.ts","path":"src/clauses/impl.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.clauses.index"	{"absolute_path":"<root>/src/clauses/index.ts","flow_covered":true,"interface_fingerprint":"f73ce55d608942d7c9e72fd1d589576f2957b729b7e96c16e13704ef65d99761","name":"index.ts","path":"src/clauses/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.consts.impl"	{"absolute_path":"<root>/src/consts/impl.ts","flow_covered":true,"interface_fingerprint":"316b4e405f21b4e7b6ea937ec8745c2eeabddc366d3b42916c7f1b3907ab3e6a","name":"impl.ts","path":"src/consts/impl.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.consts.index"	{"absolute_path":"<root>/src/consts/index.ts","flow_covered":true,"interface_fingerprint":"f73ce55d608942d7c9e72fd1d589576f2957b729b7e96c16e13704ef65d99761","name":"index.ts","path":"src/consts/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.mixed.a"	{"absolute_path":"<root>/src/mixed/a.ts","flow_covered":true,"interface_fingerprint":"cc440fec18ce73ecfc48435c7a7195bef82c27e4643e178c5e7e363a2804792c","name":"a.ts","path":"src/mixed/a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.mixed.b"	{"absolute_path":"<root>/src/mixed/b.ts","flow_covered":true,"interface_fingerprint":"097a14b5620ca27a1d26e688efe5adf1b0b6ad324db78c7d33a54c64e864c382","name":"b.ts","path":"src/mixed/b.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.mixed.index"	{"absolute_path":"<root>/src/mixed/index.ts","flow_covered":true,"interface_fingerprint":"88f5dd024830b956cec42a56f1993b03a47d9deda8ba265bf9cf1151edbca10a","name":"index.ts","path":"src/mixed/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.private.hidden"	{"absolute_path":"<root>/src/private/hidden.ts","flow_covered":true,"interface_fingerprint":"4f95ae8e2b4d4ba0a7373372e26d882957370588147131e2913d77f54aed30db","name":"hidden.ts","path":"src/private/hidden.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.private.index"	{"absolute_path":"<root>/src/private/index.ts","flow_covered":true,"interface_fingerprint":"d6b0d18afbf20f40f6773bd4ce1c69029a6861c0bb84d9dbecf6498732758aad","name":"index.ts","path":"src/private/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.renamed.impl"	{"absolute_path":"<root>/src/renamed/impl.ts","flow_covered":true,"interface_fingerprint":"8b3393e635721f2d3e9006d5df6dc4974875ed1cff7f6619aff9ac1e9f8446c2","name":"impl.ts","path":"src/renamed/impl.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.renamed.index"	{"absolute_path":"<root>/src/renamed/index.ts","flow_covered":true,"interface_fingerprint":"b612329151b6a70fd4de2b138be6e614a9d06f1cc603372bc9c302ffb8371d08","name":"index.ts","path":"src/renamed/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.v4.index"	{"absolute_path":"<root>/src/v4/index.ts","flow_covered":true,"interface_fingerprint":"5e5a995a965252613dfcf5bc4fb1aae67d1a8a93b9a6b8aabb2dfa34fa3231c9","name":"index.ts","path":"src/v4/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.src.classic.schemas.number.0"	{"absolute_path":"<root>/src/classic/schemas.ts","has_default":false,"index":0,"is_variadic":false,"name":"n","path":"src/classic/schemas.ts","start_col":23,"start_line":2,"type_name":"number"}
+N	Parameter	"demo.src.classic.schemas.object.0"	{"absolute_path":"<root>/src/classic/schemas.ts","has_default":false,"index":0,"is_variadic":false,"name":"shape","path":"src/classic/schemas.ts","start_col":23,"start_line":1,"type_name":"object"}

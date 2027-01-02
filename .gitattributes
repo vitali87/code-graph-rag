@@ -7,3 +7,4 @@ fuzz/corpus/** binary
 # with CRLF line ends is read back with them, so no checkout may convert one.
 fixtures/reference_answers/** -text
 fixtures/go_answers/** -text
+fixtures/js_ts_answers/** -text

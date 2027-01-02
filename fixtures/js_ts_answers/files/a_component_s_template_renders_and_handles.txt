@@ -1,0 +1,31 @@
+definition	demo.App.vue.save	{"label":"Function"}
+definition	demo.kit.lost	{"label":"Function"}
+definition	demo.kit.open	{"label":"Function"}
+imports	demo.App.vue	{"Tile":"demo.Tile.vue.default","open":"demo.kit.open"}
+js_export	demo.kit	{"binding":"demo.kit.lost","kind":"local","name":"lost"}
+js_export	demo.kit	{"binding":"demo.kit.open","kind":"local","name":"open"}
+module	demo.App.vue	{"language":"tsx","path":"App.vue"}
+module	demo.Tile.vue	{"language":"tsx","path":"Tile.vue"}
+module	demo.kit	{"language":"javascript","path":"kit.js"}
+simple_name	lost	["demo.kit.lost"]
+simple_name	open	["demo.kit.open"]
+simple_name	save	["demo.App.vue.save"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.App.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Tile.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.kit"	{}
+E	DEFINES	Module	"demo.App.vue"	Function	"demo.App.vue.save"	{}
+E	DEFINES	Module	"demo.kit"	Function	"demo.kit.lost"	{}
+E	DEFINES	Module	"demo.kit"	Function	"demo.kit.open"	{}
+E	DEFINES_CONSTANT	Module	"demo.Tile.vue"	Constant	"demo.Tile.vue.at"	{}
+E	IMPORTS	Module	"demo.App.vue"	Module	"demo.Tile.vue"	{"alias":"Tile","col":0,"end_col":30,"end_line":2,"imported_name":"default","line":2}
+E	IMPORTS	Module	"demo.App.vue"	Module	"demo.kit"	{"alias":"open","col":0,"end_col":29,"end_line":3,"imported_name":"open","line":3}
+E	REFERENCES	Module	"demo.App.vue"	Function	"demo.App.vue.save"	{"col":29,"end_col":33,"end_line":6,"line":6,"resolution":"exact"}
+E	REFERENCES	Module	"demo.App.vue"	Function	"demo.kit.open"	{"col":36,"end_col":40,"end_line":6,"line":6,"resolution":"exact"}
+E	REFERENCES	Module	"demo.App.vue"	Module	"demo.Tile.vue"	{"col":11,"end_col":15,"end_line":6,"line":6,"resolution":"exact"}
+N	Constant	"demo.Tile.vue.at"	{"absolute_path":"<root>/Tile.vue","name":"at","path":"Tile.vue","start_col":6,"start_line":2,"value":"1"}
+N	Function	"demo.App.vue.save"	{"absolute_path":"<root>/App.vue","anchor_hash":"ah1:ca0a350d9dd76a0a302694e3725d9b2c5a7d8a1c6776cae2503f5d30d345e355","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"save","name_start_col":9,"name_start_line":4,"param_types":[],"path":"App.vue","positional_params":[],"start_col":0,"start_line":4}
+N	Function	"demo.kit.lost"	{"absolute_path":"<root>/kit.js","anchor_hash":"ah1:9b82224cdf944e50af56ce3808335f17b8669174cc93c40619b44e5c63b60899","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"lost","name_start_col":16,"name_start_line":2,"param_types":[],"path":"kit.js","positional_params":[],"start_col":7,"start_line":2}
+N	Function	"demo.kit.open"	{"absolute_path":"<root>/kit.js","anchor_hash":"ah1:f46406e661fe881a0c8ea42043f5776587e6c9a0e23ccd4bfd190228de621aa3","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"open","name_start_col":16,"name_start_line":1,"param_types":[],"path":"kit.js","positional_params":[],"start_col":7,"start_line":1}
+N	Module	"demo.App.vue"	{"absolute_path":"<root>/App.vue","flow_covered":true,"interface_fingerprint":"8dab8e6b6d860b894c2e6d3576ab7ee9c4b34808a7cfc3bf0c892b4bebbbadbc","name":"App.vue","path":"App.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.Tile.vue"	{"absolute_path":"<root>/Tile.vue","flow_covered":true,"interface_fingerprint":"abac32f8f8366c618c1675d2c45c3689ccbca7df49039c3d1a11c5b4dc9e5d4d","name":"Tile.vue","path":"Tile.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.kit"	{"absolute_path":"<root>/kit.js","flow_covered":true,"interface_fingerprint":"21e14632555ae15d02370fcb4df8fecdf4a4254234511897652610a8f5a512fa","name":"kit.js","path":"kit.js","unresolved_references":[],"unresolved_specifiers":[]}

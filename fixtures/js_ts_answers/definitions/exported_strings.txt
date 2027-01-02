@@ -1,0 +1,23 @@
+definition	demo.x.kept	{"label":"Function"}
+definition	demo.y.kept	{"label":"Function"}
+definition	demo.z.kept	{"label":"Function"}
+imports	demo.z	{"*demo.absent":"demo.absent","a":"demo.x.a"}
+js_export	demo.z	{"binding":"demo.x.a","kind":"reexport","name":"a"}
+js_star_export	demo.z	["demo.absent"]
+module	demo.x	{"language":"javascript","path":"x.js"}
+module	demo.y	{"language":"typescript","path":"y.ts"}
+module	demo.z	{"language":"typescript","path":"z.ts"}
+simple_name	kept	["demo.x.kept","demo.y.kept","demo.z.kept"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.x"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.y"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.z"	{}
+E	DEFINES	Module	"demo.x"	Function	"demo.x.kept"	{}
+E	DEFINES	Module	"demo.y"	Function	"demo.y.kept"	{}
+E	DEFINES	Module	"demo.z"	Function	"demo.z.kept"	{}
+E	IMPORTS	Module	"demo.z"	Module	"demo.x"	{"alias":"a","col":0,"end_col":24,"end_line":2,"imported_name":"a","line":2}
+N	Function	"demo.x.kept"	{"absolute_path":"<root>/x.js","anchor_hash":"ah1:1b9a9d9f6d234ba299ef983fe797b6499f3ef229899c051405a073fbf1ede51c","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"kept","name_start_col":9,"name_start_line":2,"param_types":[],"path":"x.js","positional_params":[],"start_col":0,"start_line":2}
+N	Function	"demo.y.kept"	{"absolute_path":"<root>/y.ts","anchor_hash":"ah1:1b9a9d9f6d234ba299ef983fe797b6499f3ef229899c051405a073fbf1ede51c","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"kept","name_start_col":9,"name_start_line":2,"param_types":[],"path":"y.ts","positional_params":[],"start_col":0,"start_line":2}
+N	Function	"demo.z.kept"	{"absolute_path":"<root>/z.ts","anchor_hash":"ah1:1b9a9d9f6d234ba299ef983fe797b6499f3ef229899c051405a073fbf1ede51c","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"kept","name_start_col":9,"name_start_line":4,"param_types":[],"path":"z.ts","positional_params":[],"start_col":0,"start_line":4}
+N	Module	"demo.x"	{"absolute_path":"<root>/x.js","flow_covered":true,"interface_fingerprint":"f49f94e02227b10e17825984bb056e2de1662f67027632b66834c04d3fdfafa4","name":"x.js","path":"x.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.y"	{"absolute_path":"<root>/y.ts","flow_covered":true,"interface_fingerprint":"f785880971fa09fb93552193e98d3e298c3ccfa3622bc566df4ee4f80aac26aa","name":"y.ts","path":"y.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.z"	{"absolute_path":"<root>/z.ts","flow_covered":true,"interface_fingerprint":"6e99dddfbf6bf7ad137a66defa2537a19602aaa9c6c4c6d920a117c76dafbe96","name":"z.ts","path":"z.ts","unresolved_references":["demo.absent"],"unresolved_specifiers":["./absent"]}

@@ -19,8 +19,7 @@ from loguru import logger
 
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import IndexEngineSelection, parse_index_engine
-from codebase_rag.tests.js_ts_calls_harness import ON_PYTHON, SELECTION
+from codebase_rag.index_engine import IndexEngineSelection
 from evals.cgr_graph import _StatefulIngestor
 
 
@@ -238,23 +237,12 @@ JS_TS_CUT_NAMES = {
 
 
 @pytest.mark.parametrize("filename", ["a.js", "a.ts", "a.tsx"])
-def test_the_rust_engine_warns_of_the_js_and_ts_names_python_warns_of(
+def test_js_and_ts_names_cut_short_are_reported(
     parsers_and_queries: tuple[dict, dict], filename: str
 ) -> None:
-    found = {}
-    for engine, selection in (
-        (cs.IndexEngine.PYTHON, ON_PYTHON),
-        (cs.IndexEngine.RUST, SELECTION),
-    ):
-        _names, warnings = _index(
-            parsers_and_queries,
-            filename,
-            JS_TS_CUT_SOURCE,
-            parse_index_engine(selection),
-        )
-        found[engine] = _cut_names(warnings)
-    assert found[cs.IndexEngine.RUST] == found[cs.IndexEngine.PYTHON]
-    assert found[cs.IndexEngine.RUST] == JS_TS_CUT_NAMES
+    """The family is indexed by the Rust engine alone: each kind of definition."""
+    _names, warnings = _index(parsers_and_queries, filename, JS_TS_CUT_SOURCE)
+    assert _cut_names(warnings) == JS_TS_CUT_NAMES
 
 
 def test_go_names_cut_short_are_reported(

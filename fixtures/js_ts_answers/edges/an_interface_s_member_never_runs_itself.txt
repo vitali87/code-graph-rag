@@ -1,0 +1,56 @@
+definition	demo.a.Label	{"label":"Class"}
+definition	demo.a.Label.draw	{"label":"Method"}
+definition	demo.a.Round	{"label":"Class"}
+definition	demo.a.Round.name	{"label":"Method"}
+definition	demo.a.Shape	{"label":"Interface"}
+definition	demo.a.Shape.area	{"label":"Method"}
+definition	demo.a.Shape.name	{"label":"Method"}
+definition	demo.a.Square	{"label":"Class"}
+definition	demo.a.Square.draw	{"label":"Method"}
+definition	demo.a.Tag	{"label":"Type"}
+definition	demo.a.Tag.text	{"label":"Method"}
+inherits	demo.a.Label	["demo.a.Tag"]
+inherits	demo.a.Round	["demo.a.Square"]
+inherits	demo.a.Square	["demo.a.Shape"]
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	Label	["demo.a.Label"]
+simple_name	Round	["demo.a.Round"]
+simple_name	Shape	["demo.a.Shape"]
+simple_name	Square	["demo.a.Square"]
+simple_name	Tag	["demo.a.Tag"]
+simple_name	area	["demo.a.Shape.area"]
+simple_name	draw	["demo.a.Label.draw","demo.a.Square.draw"]
+simple_name	name	["demo.a.Round.name","demo.a.Shape.name"]
+simple_name	text	["demo.a.Tag.text"]
+E	CALLS	Method	"demo.a.Label.draw"	Method	"demo.a.Tag.text"	{"arg_count":0,"col":40,"end_col":46,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Square.draw"	Method	"demo.a.Round.name"	{"arg_count":0,"col":56,"end_col":62,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Square.draw"	Method	"demo.a.Shape.area"	{"arg_count":0,"col":43,"end_col":49,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Square.draw"	Method	"demo.a.Shape.name"	{"arg_count":0,"col":56,"end_col":62,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Label"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Round"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Square"	{}
+E	DEFINES	Module	"demo.a"	Interface	"demo.a.Shape"	{}
+E	DEFINES	Module	"demo.a"	Type	"demo.a.Tag"	{}
+E	DEFINES_METHOD	Class	"demo.a.Label"	Method	"demo.a.Label.draw"	{}
+E	DEFINES_METHOD	Class	"demo.a.Round"	Method	"demo.a.Round.name"	{}
+E	DEFINES_METHOD	Class	"demo.a.Square"	Method	"demo.a.Square.draw"	{}
+E	DEFINES_METHOD	Interface	"demo.a.Shape"	Method	"demo.a.Shape.area"	{}
+E	DEFINES_METHOD	Interface	"demo.a.Shape"	Method	"demo.a.Shape.name"	{}
+E	DEFINES_METHOD	Type	"demo.a.Tag"	Method	"demo.a.Tag.text"	{}
+E	INHERITS	Class	"demo.a.Label"	Type	"demo.a.Tag"	{"base_index":0,"col":20,"end_col":23,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.a.Round"	Class	"demo.a.Square"	{"base_index":0,"col":20,"end_col":26,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.a.Square"	Interface	"demo.a.Shape"	{"base_index":0,"col":21,"end_col":26,"end_line":3,"line":3}
+E	OVERRIDES	Method	"demo.a.Round.name"	Method	"demo.a.Shape.name"	{}
+N	Class	"demo.a.Label"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:322a8461c1835306b3ea0811b388aaf3c63bb4a509247a5b44e77d6c8fbf2dbd","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Label","path":"a.ts","start_col":0,"start_line":5}
+N	Class	"demo.a.Round"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:289c57f5ff5380b57c76cebf1e3f5a31a1b4e2fb0ad1c1f1ae8f065dc5ec0b8a","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Round","path":"a.ts","start_col":0,"start_line":4}
+N	Class	"demo.a.Square"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:d1416523b816cc005bcf56099b34fc80a6c29f63ecaf0d0882dc0a72c669a310","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Square","path":"a.ts","start_col":0,"start_line":3}
+N	Interface	"demo.a.Shape"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:947789bed3d85b63e4ebd8e42f3653117309fc7d2de3a01c88573c3d55c1058b","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Shape","path":"a.ts","start_col":0,"start_line":1}
+N	Method	"demo.a.Label.draw"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:37bbc9f1f7448460f7af202db68c28add35161e4934b8183087f9fa8bf2007ac","ast_branch_fingerprints":["f86248fe66216cb3"],"ast_fingerprint":"7b9d35dab490af39","ast_fingerprint_nodes":7,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"draw","name_start_col":26,"name_start_line":5,"param_types":[],"path":"a.ts","positional_params":[],"start_col":26,"start_line":5}
+N	Method	"demo.a.Round.name"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:b85a30701a9c9ed150daecc6fc2d5e4b156819cbc1a5cb647a97632054895268","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"name","name_start_col":29,"name_start_line":4,"param_types":[],"path":"a.ts","positional_params":[],"start_col":29,"start_line":4}
+N	Method	"demo.a.Shape.area"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:36499fda0c2fb2c5b4978cda1bcfad8f049dd1741644614064b9e5d228eeb1fb","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"area","name_start_col":18,"name_start_line":1,"param_types":[],"path":"a.ts","return_type":"number","start_col":18,"start_line":1}
+N	Method	"demo.a.Shape.name"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:ef837986908abf68cee6190a0d92a067f9706d0dc4922878f3178c6bc30c91ec","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"name","name_start_col":34,"name_start_line":1,"param_types":[],"path":"a.ts","return_type":"string","start_col":34,"start_line":1}
+N	Method	"demo.a.Square.draw"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:780d04b9cb2ee4816f497ceb2bda1a739b76cd52e1c4d609507e8cc0184ae882","ast_branch_fingerprints":["f86248fe66216cb3"],"ast_fingerprint":"73b6df7b92e9ff2a","ast_fingerprint_nodes":13,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"draw","name_start_col":29,"name_start_line":3,"param_types":[],"path":"a.ts","positional_params":[],"start_col":29,"start_line":3}
+N	Method	"demo.a.Tag.text"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:411625bd45fee46bd9ada0d0a3739f56b34204890d52cb1d6bfb4a693275443d","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"text","name_start_col":13,"name_start_line":2,"param_types":[],"path":"a.ts","return_type":"string","start_col":13,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"ea11c9776de5ff1db49c9837b3f626b109aec3b3eac395379e83dc904422506a","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Type	"demo.a.Tag"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:ec2c18c54859ceaa2163d62fafcd7f8faca979338a5fda40e7b2a28f386c65c0","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Tag","path":"a.ts","start_col":0,"start_line":2}

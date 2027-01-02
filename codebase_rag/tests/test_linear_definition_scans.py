@@ -24,7 +24,6 @@ from types import ModuleType
 from unittest.mock import MagicMock
 
 import pytest
-from tree_sitter import Node
 
 from codebase_rag import constants as cs
 from codebase_rag import function_registry
@@ -32,12 +31,10 @@ from codebase_rag.parsers import (
     call_processor,
     call_resolver,
     definition_docstring,
-    export_detection,
 )
 from codebase_rag.parsers.class_ingest import method_override
 from codebase_rag.parsers.csharp import type_inference as cs_type_inference
 from codebase_rag.parsers.java import variable_analyzer
-from codebase_rag.parsers.js_ts import type_inference as js_type_inference
 from codebase_rag.parsers.py import ast_analyzer as py_ast_analyzer
 from codebase_rag.parsers.py import definition_index as py_definition_index
 from codebase_rag.tests.conftest import get_relationships, run_updater
@@ -113,21 +110,6 @@ def _c_source(n: int) -> dict[str, str]:
     return {"gen.c": f"int f{n}(void);\n{body}int f{n}(void) {{ return 0; }}\n"}
 
 
-def _js_source(n: int) -> dict[str, str]:
-    body = "".join(
-        f"/** Doc {i}. */\nfunction f{i}() {{ return f{i + 1}(); }}\n" for i in range(n)
-    )
-    return {"gen.js": f"{body}function f{n}() {{ return 0; }}\n"}
-
-
-def _ts_source(n: int) -> dict[str, str]:
-    body = "".join(
-        f"/** Doc {i}. */\nexport function f{i}(): number {{ return f{i + 1}(); }}\n"
-        for i in range(n)
-    )
-    return {"gen.ts": f"{body}export function f{n}(): number {{ return 0; }}\n"}
-
-
 def _java_source(n: int) -> dict[str, str]:
     body = "".join(
         f"  /** Doc {i}. */\n  int f{i}() {{ return f{i + 1}(); }}\n" for i in range(n)
@@ -150,21 +132,6 @@ def _csharp_source(n: int) -> dict[str, str]:
         "Big.cs": (
             "namespace N {\n  public class Big {\n"
             f"{methods}    public void Run() {{\n{calls}    }}\n  }}\n}}\n"
-        )
-    }
-
-
-def _js_for_of_source(n: int) -> dict[str, str]:
-    loops = "".join(
-        f"export function f{i}(): void {{\n"
-        f"  for (const w of items()) {{ w.spin(); }}\n}}\n"
-        for i in range(n)
-    )
-    return {
-        "gen.ts": (
-            "export class Widget { spin(): void {} }\n"
-            "export function items(): Widget[] { return [new Widget()]; }\n"
-            f"{loops}"
         )
     }
 
@@ -240,14 +207,8 @@ _PY_LOOKUPS = frozenset(
 )
 
 
-# For a test that counts the lines Python's own JS/TS readers run, which a run
-# on the Rust engine never enters.
-_ON_PYTHON = pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")
-
 DOCSTRING_CASES = [
     pytest.param(_c_source, "c", id="c"),
-    pytest.param(_js_source, "javascript", id="javascript", marks=_ON_PYTHON),
-    pytest.param(_ts_source, "typescript", id="typescript", marks=_ON_PYTHON),
     pytest.param(_java_source, "java", id="java"),
     pytest.param(_csharp_source, "c_sharp", id="csharp"),
 ]
@@ -368,20 +329,6 @@ def test_java_field_scan_is_linear_in_class_members(
     _assert_linear(small, large, "Java class-field typing")
 
 
-@_ON_PYTHON
-def test_ts_for_of_call_typing_is_linear_in_functions(
-    tmp_path: Path, mock_ingestor: MagicMock
-) -> None:
-    """Comment 2, item 1: `for (w of items())` located `items` by walking the
-    whole module tree, once per loop and enclosing function."""
-    scan = _Scan(_js_for_of_source, "typescript", (js_type_inference,))
-    small, large = _growth(tmp_path, scan, mock_ingestor)
-    _assert_linear(small, large, "for-of element typing")
-    assert "large.gen.Widget.spin" in _calls_targets(mock_ingestor), (
-        "the loop variable must still be typed by items()'s return type"
-    )
-
-
 def test_js_call_result_receiver_lookup_is_linear(
     tmp_path: Path, mock_ingestor: MagicMock
 ) -> None:
@@ -394,37 +341,6 @@ def test_js_call_result_receiver_lookup_is_linear(
     assert _resolutions_into(mock_ingestor, "large.gen.Box.open") == {_EXACT}
 
 
-@_ON_PYTHON
-def test_js_factory_returns_are_read_once_per_factory(
-    tmp_path: Path, mock_ingestor: MagicMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Comment 2, item 4: the factory's body was re-walked for its returns at
-    every call-result receiver; the answer is per factory, not per site."""
-    reads: list[str] = []
-    original = call_processor.CallProcessor._js_function_return_class
-
-    def counting(
-        self: call_processor.CallProcessor, fn_node: Node, fn_qn: str, module: str
-    ) -> str | None:
-        reads.append(fn_qn)
-        return original(self, fn_node, fn_qn, module)
-
-    monkeypatch.setattr(
-        call_processor.CallProcessor, "_js_function_return_class", counting
-    )
-    scan = _Scan(_js_factory_source, "javascript", ())
-    _index(tmp_path / "small", _js_factory_source(SMALL), scan, mock_ingestor)
-    small = len(reads)
-    reads.clear()
-    _index(tmp_path / "large", _js_factory_source(LARGE), scan, mock_ingestor)
-
-    assert small > 0, "fixture guard: no factory return was read"
-    assert len(reads) == small, (
-        f"make()'s returns were read {small} times for {SMALL} call sites and "
-        f"{len(reads)} times for {LARGE}: once per site, not once per factory"
-    )
-
-
 def test_js_module_receiver_scope_scan_is_linear(
     tmp_path: Path, mock_ingestor: MagicMock
 ) -> None:
@@ -435,17 +351,6 @@ def test_js_module_receiver_scope_scan_is_linear(
     _assert_linear(small, large, "receiver scope lookup")
     # Exact, not heuristic: the receiver was typed by its module declaration.
     assert _resolutions_into(mock_ingestor, "large.gen.Box.open") == {_EXACT}
-
-
-@_ON_PYTHON
-def test_js_export_list_scan_stays_linear(
-    tmp_path: Path, mock_ingestor: MagicMock
-) -> None:
-    """Hot spot 2 was memoised per tree before this fix (#2591); this keeps it
-    from regressing alongside the others."""
-    scan = _Scan(_ts_source, "typescript", (export_detection,))
-    small, large = _growth(tmp_path, scan, mock_ingestor)
-    _assert_linear(small, large, "export-list detection")
 
 
 def test_python_method_lookup_is_linear_in_class_methods(

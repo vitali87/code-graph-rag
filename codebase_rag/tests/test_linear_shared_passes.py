@@ -22,8 +22,6 @@ from codebase_rag.parsers import call_resolver, type_facts
 from codebase_rag.parsers import utils as parser_utils
 from codebase_rag.parsers.call_resolver import CallResolver
 from codebase_rag.parsers.import_processor import DeferredImportEdge, ImportProcessor
-from codebase_rag.parsers.js_ts import utils as js_ts_utils
-from codebase_rag.parsers.js_ts.type_inference import JsTypeInferenceEngine
 from codebase_rag.parsers.type_inference import TypeInferenceEngine
 from codebase_rag.types_defs import (
     NodeType,
@@ -90,91 +88,6 @@ def _make_type_inference(
         simple_name_lookup=lookup,
     )
     return engine, registry
-
-
-def test_js_scope_memoization_and_own_scope_skip(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Nested functions inside one outer IIFE memoize enclosing scope scans.
-    n_nested = 60
-    vars_src = "\n".join(f"  var v{i} = {i};" for i in range(n_nested))
-    funcs_src = "\n".join(
-        f"  function fn{i}(a) {{ return a + v{i}; }}" for i in range(n_nested)
-    )
-    source = f"(function(global) {{\n{vars_src}\n{funcs_src}\n}})(window);\n".encode()
-    tree = PARSERS[cs.SupportedLanguage.JS].parse(source)
-    nested_funcs = [
-        node
-        for node in _iter_nodes(tree.root_node)
-        if node.type == cs.TS_FUNCTION_DECLARATION
-    ]
-    assert len(nested_funcs) == n_nested
-
-    engine, _registry = _make_type_inference(tmp_path)
-    parent_block = nested_funcs[0].parent
-    assert parent_block is not None
-    assert parent_block.parent is not None
-    outer_span = (parent_block.parent.start_byte, parent_block.parent.end_byte)
-
-    own_outer_calls = 0
-    assigned_outer_calls = 0
-    orig_own = js_ts_utils.js_ts_own_scope_names
-    orig_assigned = js_ts_utils.js_ts_assigned_names
-
-    def counted_own(func_node: Node) -> frozenset[str]:
-        nonlocal own_outer_calls
-        if (func_node.start_byte, func_node.end_byte) == outer_span:
-            own_outer_calls += 1
-        return orig_own(func_node)
-
-    def counted_assigned(func_node: Node) -> frozenset[str]:
-        nonlocal assigned_outer_calls
-        if (func_node.start_byte, func_node.end_byte) == outer_span:
-            assigned_outer_calls += 1
-        return orig_assigned(func_node)
-
-    with monkeypatch.context() as mp:
-        mp.setattr(js_ts_utils, "js_ts_own_scope_names", counted_own)
-        mp.setattr(js_ts_utils, "js_ts_assigned_names", counted_assigned)
-        for func_node in nested_funcs:
-            engine.build_local_variable_type_map(
-                func_node, "proj.jquery", cs.SupportedLanguage.JS
-            )
-    assert own_outer_calls <= 1
-    assert assigned_outer_calls <= 1
-
-    # Enclosing JS function with no typed locals skips nested function write checks.
-    funcs_src2 = "\n".join(f"  function fn{i}() {{ x = y; z = w; }}" for i in range(80))
-    source2 = (
-        f"(function(global) {{\n  var plain = 1;\n{funcs_src2}\n}})(window);\n".encode()
-    )
-    tree2 = PARSERS[cs.SupportedLanguage.JS].parse(source2)
-    iife = next(
-        node
-        for node in _iter_nodes(tree2.root_node)
-        if node.type == cs.TS_FUNCTION_EXPRESSION
-    )
-    engine2, _ = _make_type_inference(tmp_path)
-    written_checks = 0
-    orig_written = JsTypeInferenceEngine._js_written_in_own_scope
-
-    def counted_written(
-        self_inf: JsTypeInferenceEngine,
-        write: tuple[str, int, str | None],
-        nested: tuple[Node, ...],
-        root: Node,
-        language: cs.SupportedLanguage | None,
-    ) -> bool:
-        nonlocal written_checks
-        written_checks += 1
-        return orig_written(self_inf, write, nested, root, language)
-
-    with monkeypatch.context() as mp:
-        mp.setattr(JsTypeInferenceEngine, "_js_written_in_own_scope", counted_written)
-        engine2.js_type_inference.own_scope_variable_types(
-            iife, "proj.jquery", cs.SupportedLanguage.JS
-        )
-    assert written_checks == 0
 
 
 def test_registry_trie_imports_and_callable_scan(

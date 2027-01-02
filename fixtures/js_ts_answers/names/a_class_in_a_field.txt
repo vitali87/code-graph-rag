@@ -1,0 +1,32 @@
+definition	demo.a.Outer	{"label":"Class"}
+definition	demo.a.Outer.Inner	{"label":"Class"}
+definition	demo.a.Outer.Inner.go	{"label":"Method"}
+definition	demo.a.Outer.m	{"label":"Method"}
+definition	demo.a.Outer.s	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	Inner	["demo.a.Outer.Inner"]
+simple_name	Outer	["demo.a.Outer"]
+simple_name	f	["demo.a.f"]
+simple_name	go	["demo.a.Outer.Inner.go"]
+simple_name	m	["demo.a.Outer.m"]
+simple_name	s	["demo.a.Outer.s"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Outer"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Outer.Inner"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES_METHOD	Class	"demo.a.Outer"	Method	"demo.a.Outer.m"	{}
+E	DEFINES_METHOD	Class	"demo.a.Outer"	Method	"demo.a.Outer.s"	{}
+E	DEFINES_METHOD	Class	"demo.a.Outer.Inner"	Method	"demo.a.Outer.Inner.go"	{}
+E	HAS_FIELD	Class	"demo.a.Outer"	Field	"demo.a.Outer.Inner"	{}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.a.Outer"	{"arg_count":0,"col":25,"end_col":36,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.a.Outer.m"	Class	"demo.a.Outer.Inner"	{"arg_count":0,"col":52,"end_col":59,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.a.Outer.m"	Class	"demo.a.Outer.Inner"	{"arg_count":0,"col":61,"end_col":77,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+N	Class	"demo.a.Outer"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:c41d800ebab0563165d8ae80b0c64f4daf1fa17bbc1298b4c8a02a1ec7176052","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Outer","path":"a.ts","start_col":0,"start_line":1}
+N	Class	"demo.a.Outer.Inner"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:2ffc0aef6c08cf05daa6df037e003c8c56dcd13b7ce68efdf033e2438584eb03","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Inner","path":"a.ts","start_col":22,"start_line":1}
+N	Field	"demo.a.Outer.Inner"	{"absolute_path":"<root>/a.ts","is_static":false,"modifiers":[],"name":"Inner","path":"a.ts","start_col":14,"start_line":1}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:a50a92484995d857e7dbfd69cb8a8956a569b16acef90628eb16d0287b8e3c22","ast_branch_fingerprints":["04062a9ae0a8127d","5849e05978574e08","7b4b15104002b393"],"ast_fingerprint":"7e1f6297359ff013","ast_fingerprint_nodes":23,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":2}
+N	Method	"demo.a.Outer.Inner.go"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:2737259ca053058affc7b31a3bc541e6c0d02487619038881b5a81c2d007de87","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"go","name_start_col":30,"name_start_line":1,"param_types":[],"path":"a.ts","positional_params":[],"start_col":30,"start_line":1}
+N	Method	"demo.a.Outer.m"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:fc8ddb1e276571dcd353116120c91112ad30c5e4966f1697aef608efd0a9665e","ast_branch_fingerprints":["f6871047d95c9f34","f86248fe66216cb3"],"ast_fingerprint":"a7ebb3d5c2637adf","ast_fingerprint_nodes":14,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"m","name_start_col":41,"name_start_line":1,"param_types":[],"path":"a.ts","positional_params":[],"start_col":41,"start_line":1}
+N	Method	"demo.a.Outer.s"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:336944ffecd28bb901c9b52c2841917ac6eb3677a79e4c399cb5225672ecc08b","ast_branch_fingerprints":["f86248fe66216cb3"],"ast_fingerprint":"7b9d35dab490af39","ast_fingerprint_nodes":7,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["static"],"name":"s","name_start_col":88,"name_start_line":1,"param_types":[],"path":"a.ts","positional_params":[],"start_col":81,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"d2dfadb6e8fc5e3b1d918ef06a37d427279adcc846ba39cb613a60ab1ce63bba","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}

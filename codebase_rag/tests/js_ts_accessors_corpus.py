@@ -1,5 +1,5 @@
-"""Sources whose member accesses run getters and setters, for
-`test_js_ts_engine_accessors.py`: a library of classes with accessors and the
+"""Sources whose member accesses run getters and setters, for the recorded
+answers (`js_ts_recorded.py`): a library of classes with accessors and the
 callables that hand their instances back (`ACCESSORS_LIBRARY`), and files of
 nested functions that read and write members of what their variables hold
 (`generated_accessor_sources`).

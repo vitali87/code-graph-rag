@@ -1,0 +1,86 @@
+definition	demo.app.A	{"label":"Class"}
+definition	demo.app.B	{"label":"Class"}
+definition	demo.app.C	{"label":"Class"}
+definition	demo.app.D	{"label":"Class"}
+definition	demo.lib.Greeter	{"label":"Class"}
+definition	demo.lib.init.Greeter	{"label":"Class"}
+definition	demo.pkg.Greeter	{"label":"Class"}
+definition	demo.pkg.index.Greeter	{"label":"Class"}
+definition	demo.util.anonymous_0_17	{"label":"Class"}
+definition	demo.util.helper.index.Helper	{"label":"Class"}
+imports	demo.app	{"Greeter":"demo.pkg.index.Greeter","helper":"demo.util.helper","lib":"unresolved","whole":"demo.util.helper.index"}
+inherits	demo.app.A	["demo.pkg.index.Greeter"]
+inherits	demo.app.B	["demo.app.D"]
+inherits	demo.app.C	["helper"]
+inherits	demo.app.D	["demo.util.helper.index"]
+js_export	demo.lib.init	{"binding":"demo.lib.init.Greeter","kind":"local","name":"Greeter"}
+js_export	demo.pkg.index	{"binding":"demo.pkg.index.Greeter","kind":"local","name":"Greeter"}
+module	demo.app	{"language":"javascript","path":"app.js"}
+module	demo.lib	{"language":"python","path":"lib.py"}
+module	demo.lib.init	{"language":"javascript","path":"lib/init.js"}
+module	demo.pkg	{"language":"python","path":"pkg.py"}
+module	demo.pkg.index	{"language":"javascript","path":"pkg/index.js"}
+module	demo.util	{"language":"javascript","path":"util.js"}
+module	demo.util.helper	{"language":"python","path":"util/helper.py"}
+module	demo.util.helper.index	{"language":"javascript","path":"util/helper/index.js"}
+py_runtime	demo.lib	{"paths":[[["Greeter",null]]]}
+py_runtime	demo.pkg	{"paths":[[["Greeter",null]]]}
+py_runtime	demo.util.helper	{"paths":[[["y",null]]]}
+simple_name	A	["demo.app.A"]
+simple_name	B	["demo.app.B"]
+simple_name	C	["demo.app.C"]
+simple_name	D	["demo.app.D"]
+simple_name	Greeter	["demo.lib.Greeter","demo.lib.init.Greeter","demo.pkg.Greeter","demo.pkg.index.Greeter"]
+simple_name	Helper	["demo.util.helper.index.Helper"]
+simple_name	anonymous_0_17	["demo.util.anonymous_0_17"]
+E	CONTAINS_MODULE	Folder	"<root>/lib"	Module	"demo.lib.init"	{}
+E	CONTAINS_MODULE	Folder	"<root>/pkg"	Module	"demo.pkg.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.helper"	{}
+E	CONTAINS_MODULE	Folder	"<root>/util/helper"	Module	"demo.util.helper.index"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.lib"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.pkg"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.util"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.A"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.B"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.C"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.D"	{}
+E	DEFINES	Module	"demo.lib"	Class	"demo.lib.Greeter"	{}
+E	DEFINES	Module	"demo.lib.init"	Class	"demo.lib.init.Greeter"	{}
+E	DEFINES	Module	"demo.pkg"	Class	"demo.pkg.Greeter"	{}
+E	DEFINES	Module	"demo.pkg.index"	Class	"demo.pkg.index.Greeter"	{}
+E	DEFINES	Module	"demo.util"	Class	"demo.util.anonymous_0_17"	{}
+E	DEFINES	Module	"demo.util.helper.index"	Class	"demo.util.helper.index.Helper"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.Greeter"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.helper"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.lib"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.whole"	{}
+E	IMPORTS	Module	"demo.app"	Module	"demo.pkg.index"	{"alias":"Greeter","col":0,"end_col":37,"end_line":1,"imported_name":"Greeter","line":1}
+E	IMPORTS	Module	"demo.app"	Module	"demo.util"	{"alias":"helper","col":0,"end_col":37,"end_line":3,"imported_name":"helper","line":3}
+E	IMPORTS	Module	"demo.app"	Module	"demo.util.helper.index"	{"alias":"whole","col":0,"end_col":39,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.app.A"	Class	"demo.pkg.index.Greeter"	{"base_index":0,"col":16,"end_col":23,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.app.B"	Class	"demo.app.D"	{"base_index":0,"col":16,"end_col":27,"end_line":6,"line":6}
+E	INHERITS	Class	"demo.app.C"	ExternalModule	"helper"	{"base_index":0,"col":16,"end_col":22,"end_line":7,"line":7}
+N	Class	"demo.app.A"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:7681cb595662b93f32ac8f4d90b0b47c849e9cb666e1e5797ff0cc5326c01f73","decorators":[],"end_line":5,"is_exported":false,"modifiers":["extends"],"name":"A","path":"app.js","start_col":0,"start_line":5}
+N	Class	"demo.app.B"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:4e83ddf9b6330c2481bb79ccdb75cda2ae8c1f280d22959d97c3d5615f04d4be","decorators":[],"end_line":6,"is_exported":false,"modifiers":["extends"],"name":"B","path":"app.js","start_col":0,"start_line":6}
+N	Class	"demo.app.C"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:7214f1c5d0b46f85d2de8bf195e01bf51e9702fde5e6362359b2108276d71270","decorators":[],"end_line":7,"is_exported":false,"modifiers":["extends"],"name":"C","path":"app.js","start_col":0,"start_line":7}
+N	Class	"demo.app.D"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:c5e176c3829b4b33cd2923f1539bda160b42b77035aa4b57202e048eed877ebb","decorators":[],"end_line":8,"is_exported":false,"modifiers":["extends"],"name":"D","path":"app.js","start_col":0,"start_line":8}
+N	Class	"demo.lib.Greeter"	{"absolute_path":"<root>/lib.py","anchor_hash":"ah1:4f1b5cb78552a9cdc1697e45b3dcc170e929f16f91d7b333f675d0fb7bf79360","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Greeter","path":"lib.py","start_col":0,"start_line":1}
+N	Class	"demo.lib.init.Greeter"	{"absolute_path":"<root>/lib/init.js","anchor_hash":"ah1:9a4a54b4aeef72ae65091683ed863ff29c2cafeeed72a9fc32af7a91a220419f","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Greeter","path":"lib/init.js","start_col":0,"start_line":1}
+N	Class	"demo.pkg.Greeter"	{"absolute_path":"<root>/pkg.py","anchor_hash":"ah1:4f1b5cb78552a9cdc1697e45b3dcc170e929f16f91d7b333f675d0fb7bf79360","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Greeter","path":"pkg.py","start_col":0,"start_line":1}
+N	Class	"demo.pkg.index.Greeter"	{"absolute_path":"<root>/pkg/index.js","anchor_hash":"ah1:9a4a54b4aeef72ae65091683ed863ff29c2cafeeed72a9fc32af7a91a220419f","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Greeter","path":"pkg/index.js","start_col":0,"start_line":1}
+N	Class	"demo.util.anonymous_0_17"	{"absolute_path":"<root>/util.js","anchor_hash":"ah1:75f60f7dfedd4afa4f2176c672226d444860cdce16a8ff7986e92d8412040915","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"anonymous_0_17","path":"util.js","start_col":17,"start_line":1}
+N	Class	"demo.util.helper.index.Helper"	{"absolute_path":"<root>/util/helper/index.js","anchor_hash":"ah1:28eba8f9992644f686e2dc699ee4af83822084fd473a6c9ca9e43aff1e89fc74","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Helper","path":"util/helper/index.js","start_col":17,"start_line":1}
+N	Constant	"demo.app.Greeter"	{"absolute_path":"<root>/app.js","name":"Greeter","path":"app.js","start_col":8,"start_line":1}
+N	Constant	"demo.app.helper"	{"absolute_path":"<root>/app.js","name":"helper","path":"app.js","start_col":8,"start_line":3}
+N	Constant	"demo.app.lib"	{"absolute_path":"<root>/app.js","name":"lib","path":"app.js","start_col":6,"start_line":2,"value":"require('./lib')"}
+N	Constant	"demo.app.whole"	{"absolute_path":"<root>/app.js","name":"whole","path":"app.js","start_col":6,"start_line":4,"value":"require('./util/helper')"}
+N	ExternalModule	"helper"	{"name":"helper","path":"helper"}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.js","flow_covered":true,"interface_fingerprint":"680f397ea10d007f84489bc75e5711df0a1271085726919c95c0f1f3b4879c3e","name":"app.js","path":"app.js","unresolved_references":["demo.lib","index"],"unresolved_specifiers":["./lib"]}
+N	Module	"demo.lib"	{"absolute_path":"<root>/lib.py","flow_covered":true,"interface_fingerprint":"ba016a6951fb5ca9783b645a42d794eb9a3d6e7b38eaa81c4c2f9d73116aac36","name":"lib.py","path":"lib.py","unresolved_references":[]}
+N	Module	"demo.lib.init"	{"absolute_path":"<root>/lib/init.js","flow_covered":true,"interface_fingerprint":"542508710a9602747995aacc390aa0b5283aae4a8864241bccd734ee7db94523","name":"init.js","path":"lib/init.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.pkg"	{"absolute_path":"<root>/pkg.py","flow_covered":true,"interface_fingerprint":"ba016a6951fb5ca9783b645a42d794eb9a3d6e7b38eaa81c4c2f9d73116aac36","name":"pkg.py","path":"pkg.py","unresolved_references":[]}
+N	Module	"demo.pkg.index"	{"absolute_path":"<root>/pkg/index.js","flow_covered":true,"interface_fingerprint":"542508710a9602747995aacc390aa0b5283aae4a8864241bccd734ee7db94523","name":"index.js","path":"pkg/index.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.util"	{"absolute_path":"<root>/util.js","flow_covered":true,"interface_fingerprint":"7422e9ea77ec5248aaec0316bf470be4dbe8ea54226f52f4da5102afcfba5f77","name":"util.js","path":"util.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.util.helper"	{"absolute_path":"<root>/util/helper.py","flow_covered":true,"interface_fingerprint":"d05094066b1d9edb611ac416a2da8f78a83b11505b8505e6c9a80c33525516ed","name":"helper.py","path":"util/helper.py","unresolved_references":[]}
+N	Module	"demo.util.helper.index"	{"absolute_path":"<root>/util/helper/index.js","flow_covered":true,"interface_fingerprint":"916e51dea952b734bb487146ec40c166f80c009d8b1d03320b8b076f278c3fce","name":"index.js","path":"util/helper/index.js","unresolved_references":[],"unresolved_specifiers":[]}

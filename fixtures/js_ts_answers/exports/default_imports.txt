@@ -1,0 +1,283 @@
+definition	demo.src.aliased.pad	{"label":"Function"}
+definition	demo.src.anonfn.anonymous_0_15	{"label":"Function"}
+definition	demo.src.arrow.anonymous_0_15	{"label":"Function"}
+definition	demo.src.asserted.Fn	{"label":"Type"}
+definition	demo.src.asserted.anonymous_1_20	{"label":"Function"}
+definition	demo.src.both.anonymous_0_15	{"label":"Function"}
+definition	demo.src.both.index.anonymous_0_15	{"label":"Function"}
+definition	demo.src.cast.Fn	{"label":"Type"}
+definition	demo.src.cast.anonymous_1_16	{"label":"Function"}
+definition	demo.src.cjs.anonymous_0_17	{"label":"Function"}
+definition	demo.src.cjsdir.index.anonymous_0_17	{"label":"Function"}
+definition	demo.src.classexpr.Named	{"label":"Class"}
+definition	demo.src.classexpr.Named.run	{"label":"Method"}
+definition	demo.src.dual.default.other	{"label":"Function"}
+definition	demo.src.dual.index.anonymous_0_15	{"label":"Function"}
+definition	demo.src.ident.hex	{"label":"Function"}
+definition	demo.src.identcast.hex	{"label":"Function"}
+definition	demo.src.jsdir.index.anonymous_0_15	{"label":"Function"}
+definition	demo.src.main.main	{"label":"Function"}
+definition	demo.src.mjsdir.index.anonymous_0_15	{"label":"Function"}
+definition	demo.src.namedexpr.named	{"label":"Function"}
+definition	demo.src.namedfn.named	{"label":"Function"}
+definition	demo.src.nested.anonymous_0_17	{"label":"Function"}
+definition	demo.src.nonnull.f	{"label":"Function"}
+definition	demo.src.paren.anonymous_0_16	{"label":"Function"}
+definition	demo.src.plain.other	{"label":"Function"}
+definition	demo.src.satisfied.Fn	{"label":"Type"}
+definition	demo.src.satisfied.anonymous_1_16	{"label":"Function"}
+definition	demo.src.tsxdir.index.anonymous_0_15	{"label":"Function"}
+definition	demo.src.worker.index.anonymous_0_15	{"label":"Function"}
+imports	demo.src.main	{"Klass":"demo.src.classexpr.default","anon":"demo.src.anonfn.default","arrow":"demo.src.arrow.default","asserted":"demo.src.asserted.default","both":"demo.src.both.default","cast":"demo.src.cast.default","cjs":"demo.src.cjs","cjsdir":"demo.src.cjsdir.index","dual":"demo.src.dual.index.default","ident":"demo.src.ident.default","identcast":"demo.src.identcast.default","jsdir":"demo.src.jsdir.index.default","mjsdir":"demo.src.mjsdir.index.default","named":"demo.src.namedfn.default","namedexpr":"demo.src.namedexpr.default","nested":"demo.src.nested.default","nonnull":"demo.src.nonnull.default","nothing":"demo.src.plain.default","padded":"demo.src.aliased.default","paren":"demo.src.paren.default","satisfied":"demo.src.satisfied.default","tsxdir":"demo.src.tsxdir.index.default","worker":"demo.src.worker.index.default"}
+js_commonjs_export	demo.src.cjs	{"binding":"demo.src.cjs.anonymous_0_17"}
+js_commonjs_export	demo.src.cjsdir.index	{"binding":"demo.src.cjsdir.index.anonymous_0_17"}
+js_default_export	demo.src.aliased	{"binding":"demo.src.aliased.pad"}
+js_default_export	demo.src.anonfn	{"binding":"demo.src.anonfn.anonymous_0_15"}
+js_default_export	demo.src.arrow	{"binding":"demo.src.arrow.anonymous_0_15"}
+js_default_export	demo.src.asserted	{"binding":"demo.src.asserted.anonymous_1_20"}
+js_default_export	demo.src.both	{"binding":"demo.src.both.anonymous_0_15"}
+js_default_export	demo.src.both.index	{"binding":"demo.src.both.index.anonymous_0_15"}
+js_default_export	demo.src.cast	{"binding":"demo.src.cast.anonymous_1_16"}
+js_default_export	demo.src.classexpr	{"binding":"demo.src.classexpr.Named"}
+js_default_export	demo.src.dual.index	{"binding":"demo.src.dual.index.anonymous_0_15"}
+js_default_export	demo.src.ident	{"binding":"demo.src.ident.hex"}
+js_default_export	demo.src.identcast	{"binding":"demo.src.identcast.hex"}
+js_default_export	demo.src.jsdir.index	{"binding":"demo.src.jsdir.index.anonymous_0_15"}
+js_default_export	demo.src.mjsdir.index	{"binding":"demo.src.mjsdir.index.anonymous_0_15"}
+js_default_export	demo.src.namedexpr	{"binding":"demo.src.namedexpr.named"}
+js_default_export	demo.src.namedfn	{"binding":"demo.src.namedfn.named"}
+js_default_export	demo.src.nested	{"binding":"demo.src.nested.anonymous_0_17"}
+js_default_export	demo.src.nonnull	{"binding":"demo.src.nonnull.f"}
+js_default_export	demo.src.paren	{"binding":"demo.src.paren.anonymous_0_16"}
+js_default_export	demo.src.satisfied	{"binding":"demo.src.satisfied.anonymous_1_16"}
+js_default_export	demo.src.tsxdir.index	{"binding":"demo.src.tsxdir.index.anonymous_0_15"}
+js_default_export	demo.src.worker.index	{"binding":"demo.src.worker.index.anonymous_0_15"}
+js_export	demo.src.aliased	{"binding":"demo.src.aliased.pad","kind":"local","name":"default"}
+js_export	demo.src.dual.default	{"binding":"demo.src.dual.default.other","kind":"local","name":"other"}
+js_export	demo.src.ident	{"binding":"demo.src.ident.hex","kind":"local","name":"default"}
+js_export	demo.src.main	{"binding":"demo.src.main.main","kind":"local","name":"main"}
+js_export	demo.src.namedfn	{"binding":"demo.src.namedfn.named","kind":"local","name":"default"}
+js_export	demo.src.plain	{"binding":"demo.src.plain.other","kind":"local","name":"other"}
+module	demo.src.aliased	{"language":"typescript","path":"src/aliased.ts"}
+module	demo.src.anonfn	{"language":"typescript","path":"src/anonfn.ts"}
+module	demo.src.arrow	{"language":"typescript","path":"src/arrow.ts"}
+module	demo.src.asserted	{"language":"typescript","path":"src/asserted.ts"}
+module	demo.src.both	{"language":"typescript","path":"src/both.ts"}
+module	demo.src.both.index	{"language":"typescript","path":"src/both/index.ts"}
+module	demo.src.cast	{"language":"typescript","path":"src/cast.ts"}
+module	demo.src.cjs	{"language":"javascript","path":"src/cjs.js"}
+module	demo.src.cjsdir.index	{"language":"javascript","path":"src/cjsdir/index.js"}
+module	demo.src.classexpr	{"language":"typescript","path":"src/classexpr.ts"}
+module	demo.src.dual.default	{"language":"typescript","path":"src/dual/default.ts"}
+module	demo.src.dual.index	{"language":"typescript","path":"src/dual/index.ts"}
+module	demo.src.ident	{"language":"typescript","path":"src/ident.ts"}
+module	demo.src.identcast	{"language":"typescript","path":"src/identcast.ts"}
+module	demo.src.jsdir.index	{"language":"javascript","path":"src/jsdir/index.js"}
+module	demo.src.main	{"language":"typescript","path":"src/main.ts"}
+module	demo.src.mjsdir.index	{"language":"javascript","path":"src/mjsdir/index.mjs"}
+module	demo.src.namedexpr	{"language":"typescript","path":"src/namedexpr.ts"}
+module	demo.src.namedfn	{"language":"typescript","path":"src/namedfn.ts"}
+module	demo.src.nested	{"language":"typescript","path":"src/nested.ts"}
+module	demo.src.nonnull	{"language":"typescript","path":"src/nonnull.ts"}
+module	demo.src.paren	{"language":"typescript","path":"src/paren.ts"}
+module	demo.src.plain	{"language":"typescript","path":"src/plain.ts"}
+module	demo.src.satisfied	{"language":"typescript","path":"src/satisfied.ts"}
+module	demo.src.tsxdir.index	{"language":"tsx","path":"src/tsxdir/index.tsx"}
+module	demo.src.worker.index	{"language":"typescript","path":"src/worker/index.ts"}
+simple_name	Fn	["demo.src.asserted.Fn","demo.src.cast.Fn","demo.src.satisfied.Fn"]
+simple_name	Named	["demo.src.classexpr.Named"]
+simple_name	anonymous_0_15	["demo.src.anonfn.anonymous_0_15","demo.src.arrow.anonymous_0_15","demo.src.both.anonymous_0_15","demo.src.both.index.anonymous_0_15","demo.src.dual.index.anonymous_0_15","demo.src.jsdir.index.anonymous_0_15","demo.src.mjsdir.index.anonymous_0_15","demo.src.tsxdir.index.anonymous_0_15","demo.src.worker.index.anonymous_0_15"]
+simple_name	anonymous_0_16	["demo.src.paren.anonymous_0_16"]
+simple_name	anonymous_0_17	["demo.src.cjs.anonymous_0_17","demo.src.cjsdir.index.anonymous_0_17","demo.src.nested.anonymous_0_17"]
+simple_name	anonymous_1_16	["demo.src.cast.anonymous_1_16","demo.src.satisfied.anonymous_1_16"]
+simple_name	anonymous_1_20	["demo.src.asserted.anonymous_1_20"]
+simple_name	f	["demo.src.nonnull.f"]
+simple_name	hex	["demo.src.ident.hex","demo.src.identcast.hex"]
+simple_name	main	["demo.src.main.main"]
+simple_name	named	["demo.src.namedexpr.named","demo.src.namedfn.named"]
+simple_name	other	["demo.src.dual.default.other","demo.src.plain.other"]
+simple_name	pad	["demo.src.aliased.pad"]
+simple_name	run	["demo.src.classexpr.Named.run"]
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.aliased.pad"	{"arg_count":1,"col":43,"end_col":52,"end_line":28,"kwarg_names":[],"line":28,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.anonfn.anonymous_0_15"	{"arg_count":1,"col":4,"end_col":11,"end_line":28,"kwarg_names":[],"line":28,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.arrow.anonymous_0_15"	{"arg_count":1,"col":23,"end_col":31,"end_line":28,"kwarg_names":[],"line":28,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.asserted.anonymous_1_20"	{"arg_count":0,"col":25,"end_col":35,"end_line":29,"kwarg_names":[],"line":29,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.both.anonymous_0_15"	{"arg_count":0,"col":43,"end_col":49,"end_line":30,"kwarg_names":[],"line":30,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.cast.anonymous_1_16"	{"arg_count":0,"col":4,"end_col":10,"end_line":29,"kwarg_names":[],"line":29,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.cjs.anonymous_0_17"	{"arg_count":1,"col":59,"end_col":65,"end_line":30,"kwarg_names":[],"line":30,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.cjsdir.index.anonymous_0_17"	{"arg_count":0,"col":67,"end_col":75,"end_line":30,"kwarg_names":[],"line":30,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.dual.index.anonymous_0_15"	{"arg_count":0,"col":51,"end_col":57,"end_line":30,"kwarg_names":[],"line":30,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.ident.hex"	{"arg_count":1,"col":33,"end_col":41,"end_line":28,"kwarg_names":[],"line":28,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.identcast.hex"	{"arg_count":1,"col":48,"end_col":60,"end_line":29,"kwarg_names":[],"line":29,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.jsdir.index.anonymous_0_15"	{"arg_count":0,"col":14,"end_col":21,"end_line":30,"kwarg_names":[],"line":30,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.mjsdir.index.anonymous_0_15"	{"arg_count":0,"col":23,"end_col":31,"end_line":30,"kwarg_names":[],"line":30,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.namedexpr.named"	{"arg_count":0,"col":62,"end_col":73,"end_line":29,"kwarg_names":[],"line":29,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.namedfn.named"	{"arg_count":1,"col":13,"end_col":21,"end_line":28,"kwarg_names":[],"line":28,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.nested.anonymous_0_17"	{"arg_count":0,"col":63,"end_col":71,"end_line":28,"kwarg_names":[],"line":28,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.nonnull.f"	{"arg_count":0,"col":37,"end_col":46,"end_line":29,"kwarg_names":[],"line":29,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.paren.anonymous_0_16"	{"arg_count":0,"col":54,"end_col":61,"end_line":28,"kwarg_names":[],"line":28,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.satisfied.anonymous_1_16"	{"arg_count":0,"col":12,"end_col":23,"end_line":29,"kwarg_names":[],"line":29,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.tsxdir.index.anonymous_0_15"	{"arg_count":0,"col":33,"end_col":41,"end_line":30,"kwarg_names":[],"line":30,"resolution":"exact"}
+E	CALLS	Function	"demo.src.main.main"	Function	"demo.src.worker.index.anonymous_0_15"	{"arg_count":0,"col":4,"end_col":12,"end_line":30,"kwarg_names":[],"line":30,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.aliased"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.anonfn"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.arrow"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.asserted"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.both"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.cast"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.cjs"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.classexpr"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.ident"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.identcast"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.main"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.namedexpr"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.namedfn"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.nested"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.nonnull"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.paren"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.plain"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.satisfied"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/both"	Module	"demo.src.both.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/cjsdir"	Module	"demo.src.cjsdir.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/dual"	Module	"demo.src.dual.default"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/dual"	Module	"demo.src.dual.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/jsdir"	Module	"demo.src.jsdir.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/mjsdir"	Module	"demo.src.mjsdir.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/tsxdir"	Module	"demo.src.tsxdir.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/worker"	Module	"demo.src.worker.index"	{}
+E	DEFINES	Module	"demo.src.aliased"	Function	"demo.src.aliased.pad"	{}
+E	DEFINES	Module	"demo.src.anonfn"	Function	"demo.src.anonfn.anonymous_0_15"	{}
+E	DEFINES	Module	"demo.src.arrow"	Function	"demo.src.arrow.anonymous_0_15"	{}
+E	DEFINES	Module	"demo.src.asserted"	Function	"demo.src.asserted.anonymous_1_20"	{}
+E	DEFINES	Module	"demo.src.asserted"	Type	"demo.src.asserted.Fn"	{}
+E	DEFINES	Module	"demo.src.both"	Function	"demo.src.both.anonymous_0_15"	{}
+E	DEFINES	Module	"demo.src.both.index"	Function	"demo.src.both.index.anonymous_0_15"	{}
+E	DEFINES	Module	"demo.src.cast"	Function	"demo.src.cast.anonymous_1_16"	{}
+E	DEFINES	Module	"demo.src.cast"	Type	"demo.src.cast.Fn"	{}
+E	DEFINES	Module	"demo.src.cjs"	Function	"demo.src.cjs.anonymous_0_17"	{}
+E	DEFINES	Module	"demo.src.cjsdir.index"	Function	"demo.src.cjsdir.index.anonymous_0_17"	{}
+E	DEFINES	Module	"demo.src.classexpr"	Class	"demo.src.classexpr.Named"	{}
+E	DEFINES	Module	"demo.src.dual.default"	Function	"demo.src.dual.default.other"	{}
+E	DEFINES	Module	"demo.src.dual.index"	Function	"demo.src.dual.index.anonymous_0_15"	{}
+E	DEFINES	Module	"demo.src.ident"	Function	"demo.src.ident.hex"	{}
+E	DEFINES	Module	"demo.src.identcast"	Function	"demo.src.identcast.hex"	{}
+E	DEFINES	Module	"demo.src.jsdir.index"	Function	"demo.src.jsdir.index.anonymous_0_15"	{}
+E	DEFINES	Module	"demo.src.main"	Function	"demo.src.main.main"	{}
+E	DEFINES	Module	"demo.src.mjsdir.index"	Function	"demo.src.mjsdir.index.anonymous_0_15"	{}
+E	DEFINES	Module	"demo.src.namedexpr"	Function	"demo.src.namedexpr.named"	{}
+E	DEFINES	Module	"demo.src.namedfn"	Function	"demo.src.namedfn.named"	{}
+E	DEFINES	Module	"demo.src.nested"	Function	"demo.src.nested.anonymous_0_17"	{}
+E	DEFINES	Module	"demo.src.nonnull"	Function	"demo.src.nonnull.f"	{}
+E	DEFINES	Module	"demo.src.paren"	Function	"demo.src.paren.anonymous_0_16"	{}
+E	DEFINES	Module	"demo.src.plain"	Function	"demo.src.plain.other"	{}
+E	DEFINES	Module	"demo.src.satisfied"	Function	"demo.src.satisfied.anonymous_1_16"	{}
+E	DEFINES	Module	"demo.src.satisfied"	Type	"demo.src.satisfied.Fn"	{}
+E	DEFINES	Module	"demo.src.tsxdir.index"	Function	"demo.src.tsxdir.index.anonymous_0_15"	{}
+E	DEFINES	Module	"demo.src.worker.index"	Function	"demo.src.worker.index.anonymous_0_15"	{}
+E	DEFINES_CONSTANT	Module	"demo.src.ident"	Constant	"demo.src.ident.hex"	{}
+E	DEFINES_CONSTANT	Module	"demo.src.identcast"	Constant	"demo.src.identcast.hex"	{}
+E	DEFINES_CONSTANT	Module	"demo.src.main"	Constant	"demo.src.main.cjs"	{}
+E	DEFINES_CONSTANT	Module	"demo.src.main"	Constant	"demo.src.main.cjsdir"	{}
+E	DEFINES_CONSTANT	Module	"demo.src.nonnull"	Constant	"demo.src.nonnull.f"	{}
+E	DEFINES_METHOD	Class	"demo.src.classexpr.Named"	Method	"demo.src.classexpr.Named.run"	{}
+E	HAS_PARAMETER	Function	"demo.src.aliased.pad"	Parameter	"demo.src.aliased.pad.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.anonfn.anonymous_0_15"	Parameter	"demo.src.anonfn.anonymous_0_15.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.arrow.anonymous_0_15"	Parameter	"demo.src.arrow.anonymous_0_15.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.ident.hex"	Parameter	"demo.src.ident.hex.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.identcast.hex"	Parameter	"demo.src.identcast.hex.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.namedfn.named"	Parameter	"demo.src.namedfn.named.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.plain.other"	Parameter	"demo.src.plain.other.0"	{"index":0}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.aliased"	{"alias":"padded","col":0,"end_col":31,"end_line":5,"imported_name":"default","line":5}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.anonfn"	{"alias":"anon","col":0,"end_col":28,"end_line":1,"imported_name":"default","line":1}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.arrow"	{"alias":"arrow","col":0,"end_col":28,"end_line":3,"imported_name":"default","line":3}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.asserted"	{"alias":"asserted","col":0,"end_col":34,"end_line":10,"imported_name":"default","line":10}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.both"	{"alias":"both","col":0,"end_col":26,"end_line":19,"imported_name":"default","line":19}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.cast"	{"alias":"cast","col":0,"end_col":26,"end_line":8,"imported_name":"default","line":8}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.cjs"	{"alias":"cjs","col":0,"end_col":29,"end_line":22,"line":22}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.cjsdir.index"	{"alias":"cjsdir","col":0,"end_col":35,"end_line":23,"line":23}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.classexpr"	{"alias":"Klass","col":0,"end_col":32,"end_line":14,"imported_name":"default","line":14}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.dual.index"	{"alias":"dual","col":0,"end_col":26,"end_line":20,"imported_name":"default","line":20}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.ident"	{"alias":"ident","col":0,"end_col":28,"end_line":4,"imported_name":"default","line":4}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.identcast"	{"alias":"identcast","col":0,"end_col":36,"end_line":12,"imported_name":"default","line":12}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.jsdir.index"	{"alias":"jsdir","col":0,"end_col":28,"end_line":16,"imported_name":"default","line":16}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.mjsdir.index"	{"alias":"mjsdir","col":0,"end_col":30,"end_line":17,"imported_name":"default","line":17}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.namedexpr"	{"alias":"namedexpr","col":0,"end_col":36,"end_line":13,"imported_name":"default","line":13}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.namedfn"	{"alias":"named","col":0,"end_col":30,"end_line":2,"imported_name":"default","line":2}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.nested"	{"alias":"nested","col":0,"end_col":30,"end_line":7,"imported_name":"default","line":7}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.nonnull"	{"alias":"nonnull","col":0,"end_col":32,"end_line":11,"imported_name":"default","line":11}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.paren"	{"alias":"paren","col":0,"end_col":28,"end_line":6,"imported_name":"default","line":6}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.plain"	{"alias":"nothing","col":0,"end_col":30,"end_line":21,"imported_name":"default","line":21}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.satisfied"	{"alias":"satisfied","col":0,"end_col":36,"end_line":9,"imported_name":"default","line":9}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.tsxdir.index"	{"alias":"tsxdir","col":0,"end_col":30,"end_line":18,"imported_name":"default","line":18}
+E	IMPORTS	Module	"demo.src.main"	Module	"demo.src.worker.index"	{"alias":"worker","col":0,"end_col":30,"end_line":15,"imported_name":"default","line":15}
+E	INSTANTIATES	Function	"demo.src.main.main"	Class	"demo.src.classexpr.Named"	{"arg_count":0,"col":2,"end_col":13,"end_line":26,"kwarg_names":[],"line":26,"resolution":"exact"}
+E	REFERENCES	Module	"demo.src.cjs"	Function	"demo.src.cjs.anonymous_0_17"	{"col":17,"end_col":1,"end_line":3,"line":1,"resolution":"exact"}
+E	REFERENCES	Module	"demo.src.cjsdir.index"	Function	"demo.src.cjsdir.index.anonymous_0_17"	{"col":17,"end_col":1,"end_line":3,"line":1,"resolution":"exact"}
+N	Class	"demo.src.classexpr.Named"	{"absolute_path":"<root>/src/classexpr.ts","anchor_hash":"ah1:6b5fc2fd9f9da81b96ade38df13cd9977127bb750978d73dd812fefda95bf845","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Named","path":"src/classexpr.ts","start_col":16,"start_line":1}
+N	Constant	"demo.src.ident.hex"	{"absolute_path":"<root>/src/ident.ts","name":"hex","path":"src/ident.ts","start_col":6,"start_line":1,"value":"(n: number): string => n.toString(16)"}
+N	Constant	"demo.src.identcast.hex"	{"absolute_path":"<root>/src/identcast.ts","name":"hex","path":"src/identcast.ts","start_col":6,"start_line":1,"value":"(n: number): string => n.toString(16)"}
+N	Constant	"demo.src.main.cjs"	{"absolute_path":"<root>/src/main.ts","name":"cjs","path":"src/main.ts","start_col":6,"start_line":22,"value":"require(\"./cjs\")"}
+N	Constant	"demo.src.main.cjsdir"	{"absolute_path":"<root>/src/main.ts","name":"cjsdir","path":"src/main.ts","start_col":6,"start_line":23,"value":"require(\"./cjsdir\")"}
+N	Constant	"demo.src.nonnull.f"	{"absolute_path":"<root>/src/nonnull.ts","name":"f","path":"src/nonnull.ts","start_col":6,"start_line":1,"value":"() => 42"}
+N	Function	"demo.src.aliased.pad"	{"absolute_path":"<root>/src/aliased.ts","anchor_hash":"ah1:c9a1901a1af6ed4d97c24928a5e91d28b601efbb2794b66b778ae6c84136e233","ast_branch_fingerprints":["d052dc4b72dfda46"],"ast_fingerprint":"6e9103cb604aba62","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"pad","name_start_col":9,"name_start_line":1,"param_types":["number"],"path":"src/aliased.ts","positional_params":["n"],"return_type":"string","start_col":0,"start_line":1}
+N	Function	"demo.src.anonfn.anonymous_0_15"	{"absolute_path":"<root>/src/anonfn.ts","anchor_hash":"ah1:a9e85639c2cc76b4c2f4ae4db6274dd0aadf3b6a60f1f0ca347d48592fd92439","ast_branch_fingerprints":["254c65008aab5200"],"ast_fingerprint":"08f1bf35fa796d99","ast_fingerprint_nodes":9,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","default"],"name":"anonymous_0_15","name_start_col":15,"name_start_line":1,"param_types":["number"],"path":"src/anonfn.ts","positional_params":["n"],"return_type":"string","start_col":15,"start_line":1}
+N	Function	"demo.src.arrow.anonymous_0_15"	{"absolute_path":"<root>/src/arrow.ts","anchor_hash":"ah1:e9834e4672c779aa42f4fef955fbc1a80d5b6c9540f51e9469c438ec5fe0cf20","ast_branch_fingerprints":[],"ast_fingerprint":"b9063bbf1ac548bb","ast_fingerprint_nodes":6,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export","default"],"name":"anonymous_0_15","name_start_col":15,"name_start_line":1,"param_types":["number"],"path":"src/arrow.ts","positional_params":["n"],"return_type":"string","start_col":15,"start_line":1}
+N	Function	"demo.src.asserted.anonymous_1_20"	{"absolute_path":"<root>/src/asserted.ts","anchor_hash":"ah1:2a232462c8e414fd65b38a0f3fbed7023b9f0c56f124ce5227558e3b95eb1d13","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"anonymous_1_20","name_start_col":20,"name_start_line":2,"param_types":[],"path":"src/asserted.ts","positional_params":[],"start_col":20,"start_line":2}
+N	Function	"demo.src.both.anonymous_0_15"	{"absolute_path":"<root>/src/both.ts","anchor_hash":"ah1:d41b883af9e2b35332831495190553c467d31527e7839b5c858188fafd350506","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","default"],"name":"anonymous_0_15","name_start_col":15,"name_start_line":1,"param_types":[],"path":"src/both.ts","positional_params":[],"start_col":15,"start_line":1}
+N	Function	"demo.src.both.index.anonymous_0_15"	{"absolute_path":"<root>/src/both/index.ts","anchor_hash":"ah1:d41b883af9e2b35332831495190553c467d31527e7839b5c858188fafd350506","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","default"],"name":"anonymous_0_15","name_start_col":15,"name_start_line":1,"param_types":[],"path":"src/both/index.ts","positional_params":[],"start_col":15,"start_line":1}
+N	Function	"demo.src.cast.anonymous_1_16"	{"absolute_path":"<root>/src/cast.ts","anchor_hash":"ah1:2a232462c8e414fd65b38a0f3fbed7023b9f0c56f124ce5227558e3b95eb1d13","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"anonymous_1_16","name_start_col":16,"name_start_line":2,"param_types":[],"path":"src/cast.ts","positional_params":[],"start_col":16,"start_line":2}
+N	Function	"demo.src.cjs.anonymous_0_17"	{"absolute_path":"<root>/src/cjs.js","anchor_hash":"ah1:257d8268ddf1af63366d2f270023be297b614982a553cad21a9f920af37f17c2","ast_branch_fingerprints":["05a7882258bdf1d3"],"ast_fingerprint":"11dbdfb6b6ea4c7f","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"anonymous_0_17","name_start_col":17,"name_start_line":1,"path":"src/cjs.js","positional_params":["n"],"start_col":17,"start_line":1}
+N	Function	"demo.src.cjsdir.index.anonymous_0_17"	{"absolute_path":"<root>/src/cjsdir/index.js","anchor_hash":"ah1:d41b883af9e2b35332831495190553c467d31527e7839b5c858188fafd350506","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"anonymous_0_17","name_start_col":17,"name_start_line":1,"path":"src/cjsdir/index.js","positional_params":[],"start_col":17,"start_line":1}
+N	Function	"demo.src.dual.default.other"	{"absolute_path":"<root>/src/dual/default.ts","anchor_hash":"ah1:40a70b03200c6806353b259067731574098f2694dfc40230c31fe21caaaa6b1c","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"other","name_start_col":16,"name_start_line":1,"param_types":[],"path":"src/dual/default.ts","positional_params":[],"return_type":"number","start_col":7,"start_line":1}
+N	Function	"demo.src.dual.index.anonymous_0_15"	{"absolute_path":"<root>/src/dual/index.ts","anchor_hash":"ah1:d41b883af9e2b35332831495190553c467d31527e7839b5c858188fafd350506","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","default"],"name":"anonymous_0_15","name_start_col":15,"name_start_line":1,"param_types":[],"path":"src/dual/index.ts","positional_params":[],"start_col":15,"start_line":1}
+N	Function	"demo.src.ident.hex"	{"absolute_path":"<root>/src/ident.ts","anchor_hash":"ah1:e9834e4672c779aa42f4fef955fbc1a80d5b6c9540f51e9469c438ec5fe0cf20","ast_branch_fingerprints":[],"ast_fingerprint":"b9063bbf1ac548bb","ast_fingerprint_nodes":6,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"hex","name_start_col":12,"name_start_line":1,"param_types":["number"],"path":"src/ident.ts","positional_params":["n"],"return_type":"string","start_col":12,"start_line":1}
+N	Function	"demo.src.identcast.hex"	{"absolute_path":"<root>/src/identcast.ts","anchor_hash":"ah1:e9834e4672c779aa42f4fef955fbc1a80d5b6c9540f51e9469c438ec5fe0cf20","ast_branch_fingerprints":[],"ast_fingerprint":"b9063bbf1ac548bb","ast_fingerprint_nodes":6,"decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"hex","name_start_col":12,"name_start_line":1,"param_types":["number"],"path":"src/identcast.ts","positional_params":["n"],"return_type":"string","start_col":12,"start_line":1}
+N	Function	"demo.src.jsdir.index.anonymous_0_15"	{"absolute_path":"<root>/src/jsdir/index.js","anchor_hash":"ah1:d41b883af9e2b35332831495190553c467d31527e7839b5c858188fafd350506","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","default"],"name":"anonymous_0_15","name_start_col":15,"name_start_line":1,"param_types":[],"path":"src/jsdir/index.js","positional_params":[],"start_col":15,"start_line":1}
+N	Function	"demo.src.main.main"	{"absolute_path":"<root>/src/main.ts","anchor_hash":"ah1:e9a70ec248e5e198a67974d354b8768d84d208a95fff869a6a5e7b583ad7c831","ast_branch_fingerprints":["aa83398d6856b47a","cbb5fb926afeeeab"],"ast_fingerprint":"13c3ac51b560b2fa","ast_fingerprint_nodes":83,"decorators":[],"end_line":33,"is_exported":true,"modifiers":["export"],"name":"main","name_start_col":16,"name_start_line":25,"param_types":[],"path":"src/main.ts","positional_params":[],"return_type":"unknown[]","start_col":7,"start_line":25}
+N	Function	"demo.src.mjsdir.index.anonymous_0_15"	{"absolute_path":"<root>/src/mjsdir/index.mjs","anchor_hash":"ah1:d41b883af9e2b35332831495190553c467d31527e7839b5c858188fafd350506","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","default"],"name":"anonymous_0_15","name_start_col":15,"name_start_line":1,"param_types":[],"path":"src/mjsdir/index.mjs","positional_params":[],"start_col":15,"start_line":1}
+N	Function	"demo.src.namedexpr.named"	{"absolute_path":"<root>/src/namedexpr.ts","anchor_hash":"ah1:69b8e9cad2c408ff8d4cecce546d3d1253b75d1e978d63b618d43318c649e45b","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"named","name_start_col":25,"name_start_line":1,"param_types":[],"path":"src/namedexpr.ts","positional_params":[],"start_col":16,"start_line":1}
+N	Function	"demo.src.namedfn.named"	{"absolute_path":"<root>/src/namedfn.ts","anchor_hash":"ah1:9bdd59a9ba77031f6f932015116dc49408abf6b4dc72e0b8a723722d8dc55274","ast_branch_fingerprints":["d052dc4b72dfda46"],"ast_fingerprint":"6e9103cb604aba62","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","default"],"name":"named","name_start_col":24,"name_start_line":1,"param_types":["number"],"path":"src/namedfn.ts","positional_params":["n"],"return_type":"string","start_col":15,"start_line":1}
+N	Function	"demo.src.nested.anonymous_0_17"	{"absolute_path":"<root>/src/nested.ts","anchor_hash":"ah1:2a232462c8e414fd65b38a0f3fbed7023b9f0c56f124ce5227558e3b95eb1d13","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"anonymous_0_17","name_start_col":17,"name_start_line":1,"param_types":[],"path":"src/nested.ts","positional_params":[],"start_col":17,"start_line":1}
+N	Function	"demo.src.nonnull.f"	{"absolute_path":"<root>/src/nonnull.ts","anchor_hash":"ah1:2a232462c8e414fd65b38a0f3fbed7023b9f0c56f124ce5227558e3b95eb1d13","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"f","name_start_col":10,"name_start_line":1,"param_types":[],"path":"src/nonnull.ts","positional_params":[],"start_col":10,"start_line":1}
+N	Function	"demo.src.paren.anonymous_0_16"	{"absolute_path":"<root>/src/paren.ts","anchor_hash":"ah1:2a232462c8e414fd65b38a0f3fbed7023b9f0c56f124ce5227558e3b95eb1d13","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"anonymous_0_16","name_start_col":16,"name_start_line":1,"param_types":[],"path":"src/paren.ts","positional_params":[],"start_col":16,"start_line":1}
+N	Function	"demo.src.plain.other"	{"absolute_path":"<root>/src/plain.ts","anchor_hash":"ah1:11beb0d8f238535197dad69b48053dc0501582aadf806ba7b0dee7faf8edec0c","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"other","name_start_col":16,"name_start_line":1,"param_types":["number"],"path":"src/plain.ts","positional_params":["n"],"return_type":"number","start_col":7,"start_line":1}
+N	Function	"demo.src.satisfied.anonymous_1_16"	{"absolute_path":"<root>/src/satisfied.ts","anchor_hash":"ah1:2a232462c8e414fd65b38a0f3fbed7023b9f0c56f124ce5227558e3b95eb1d13","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"anonymous_1_16","name_start_col":16,"name_start_line":2,"param_types":[],"path":"src/satisfied.ts","positional_params":[],"start_col":16,"start_line":2}
+N	Function	"demo.src.tsxdir.index.anonymous_0_15"	{"absolute_path":"<root>/src/tsxdir/index.tsx","anchor_hash":"ah1:d41b883af9e2b35332831495190553c467d31527e7839b5c858188fafd350506","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","default"],"name":"anonymous_0_15","name_start_col":15,"name_start_line":1,"param_types":[],"path":"src/tsxdir/index.tsx","positional_params":[],"start_col":15,"start_line":1}
+N	Function	"demo.src.worker.index.anonymous_0_15"	{"absolute_path":"<root>/src/worker/index.ts","anchor_hash":"ah1:2a232462c8e414fd65b38a0f3fbed7023b9f0c56f124ce5227558e3b95eb1d13","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export","default"],"name":"anonymous_0_15","name_start_col":15,"name_start_line":1,"param_types":[],"path":"src/worker/index.ts","positional_params":[],"start_col":15,"start_line":1}
+N	Method	"demo.src.classexpr.Named.run"	{"absolute_path":"<root>/src/classexpr.ts","anchor_hash":"ah1:e97d2fcd7106a3ffbb449f73ae9cb0aa5cdd9bb178a1573cea4eb4abca46e50f","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"run","name_start_col":2,"name_start_line":2,"param_types":[],"path":"src/classexpr.ts","positional_params":[],"start_col":2,"start_line":2}
+N	Module	"demo.src.aliased"	{"absolute_path":"<root>/src/aliased.ts","flow_covered":true,"interface_fingerprint":"adc27bbb17ce182eaf0ab7384b36fcf45d6f5dad934245ca8d2e7127c098572d","name":"aliased.ts","path":"src/aliased.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.anonfn"	{"absolute_path":"<root>/src/anonfn.ts","flow_covered":true,"interface_fingerprint":"98a80cd679f9ba3eb0da3c27c474b4e2da6e1d79e2a2967d6183b02b2900dab9","name":"anonfn.ts","path":"src/anonfn.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.arrow"	{"absolute_path":"<root>/src/arrow.ts","flow_covered":true,"interface_fingerprint":"fc332d5f390de4bf579c8a4103e85b596c0e957bb957154ebd5dfd8b64127408","name":"arrow.ts","path":"src/arrow.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.asserted"	{"absolute_path":"<root>/src/asserted.ts","flow_covered":true,"interface_fingerprint":"68bc6d7ca57b2683204c66d737f48d472de3982f6f4fa94f859a9ea2d9280779","name":"asserted.ts","path":"src/asserted.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.both"	{"absolute_path":"<root>/src/both.ts","flow_covered":true,"interface_fingerprint":"3c39dead8eccb274bff19752cd4d596c2e385603d7e6430795c6f32b80b9271f","name":"both.ts","path":"src/both.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.both.index"	{"absolute_path":"<root>/src/both/index.ts","flow_covered":true,"interface_fingerprint":"3c39dead8eccb274bff19752cd4d596c2e385603d7e6430795c6f32b80b9271f","name":"index.ts","path":"src/both/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.cast"	{"absolute_path":"<root>/src/cast.ts","flow_covered":true,"interface_fingerprint":"fe8231e3d77bbb12f92dac3252081d6285d5193ddf28ac4782a43b398ea88b1e","name":"cast.ts","path":"src/cast.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.cjs"	{"absolute_path":"<root>/src/cjs.js","flow_covered":true,"interface_fingerprint":"c33e50d3357b1a779a71a0fa9d4247a10ed581c21e9be1c88c8fc2ce511bf26d","name":"cjs.js","path":"src/cjs.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.cjsdir.index"	{"absolute_path":"<root>/src/cjsdir/index.js","flow_covered":true,"interface_fingerprint":"d4792bac9a657f7e54282b4cd3acca9d351dec70d228c0804c565edf0d789f86","name":"index.js","path":"src/cjsdir/index.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.classexpr"	{"absolute_path":"<root>/src/classexpr.ts","flow_covered":true,"interface_fingerprint":"ba205cfa29437093733f13bcea6300089f1140a7a4279db49f324e61cd6e4b58","name":"classexpr.ts","path":"src/classexpr.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.dual.default"	{"absolute_path":"<root>/src/dual/default.ts","flow_covered":true,"interface_fingerprint":"c9602e08bfabb00ffb1e711978e599c060b57485543be29ed25559e25b543bf1","name":"default.ts","path":"src/dual/default.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.dual.index"	{"absolute_path":"<root>/src/dual/index.ts","flow_covered":true,"interface_fingerprint":"3c39dead8eccb274bff19752cd4d596c2e385603d7e6430795c6f32b80b9271f","name":"index.ts","path":"src/dual/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.ident"	{"absolute_path":"<root>/src/ident.ts","flow_covered":true,"interface_fingerprint":"3d9ea0eef5382977cbe0b4427188b5f7137bfbba0809c2bd5dd084e3e6998f9b","name":"ident.ts","path":"src/ident.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.identcast"	{"absolute_path":"<root>/src/identcast.ts","flow_covered":true,"interface_fingerprint":"655e5c63115412f7a9f77b62e25a234e8f92367723e4c66fa1e5b5300043324d","name":"identcast.ts","path":"src/identcast.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.jsdir.index"	{"absolute_path":"<root>/src/jsdir/index.js","flow_covered":true,"interface_fingerprint":"3c39dead8eccb274bff19752cd4d596c2e385603d7e6430795c6f32b80b9271f","name":"index.js","path":"src/jsdir/index.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.main"	{"absolute_path":"<root>/src/main.ts","flow_covered":true,"interface_fingerprint":"ccba79e72c035e5e20b6b020d5c158c904a04a013d7242972d131df43da69e18","name":"main.ts","path":"src/main.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.mjsdir.index"	{"absolute_path":"<root>/src/mjsdir/index.mjs","flow_covered":true,"interface_fingerprint":"3c39dead8eccb274bff19752cd4d596c2e385603d7e6430795c6f32b80b9271f","name":"index.mjs","path":"src/mjsdir/index.mjs","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.namedexpr"	{"absolute_path":"<root>/src/namedexpr.ts","flow_covered":true,"interface_fingerprint":"71371ea9ec38392af16ba1f6103469b5d52b34a112ad5ec502d271d28b4ec063","name":"namedexpr.ts","path":"src/namedexpr.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.namedfn"	{"absolute_path":"<root>/src/namedfn.ts","flow_covered":true,"interface_fingerprint":"afd696b0516126351c638794b148f5e5a4c9e638745212ff4a604152fd6329b5","name":"namedfn.ts","path":"src/namedfn.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.nested"	{"absolute_path":"<root>/src/nested.ts","flow_covered":true,"interface_fingerprint":"ab87544ef873b16896bf0e68fea5dbedaf9b86cae27af6ed6567986dd507a04d","name":"nested.ts","path":"src/nested.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.nonnull"	{"absolute_path":"<root>/src/nonnull.ts","flow_covered":true,"interface_fingerprint":"f4e85722a344bb29348f7e905765a0781f0db390fb3f1c6868c59e7635954bee","name":"nonnull.ts","path":"src/nonnull.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.paren"	{"absolute_path":"<root>/src/paren.ts","flow_covered":true,"interface_fingerprint":"deb9edd2f10ee4feecbd73a74e9a65896545461e0dc8bc36d4f1f1e7e6a7a40a","name":"paren.ts","path":"src/paren.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.plain"	{"absolute_path":"<root>/src/plain.ts","flow_covered":true,"interface_fingerprint":"4bb4c9312b80f84befafd0752d7e6ed37ce5ffc76ca499d6fcc17b6c4b5448ce","name":"plain.ts","path":"src/plain.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.satisfied"	{"absolute_path":"<root>/src/satisfied.ts","flow_covered":true,"interface_fingerprint":"cd0c5c6a40e52f45faa41b9e978c627b48eaad10a804a3ef647634ee487fa5cb","name":"satisfied.ts","path":"src/satisfied.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.tsxdir.index"	{"absolute_path":"<root>/src/tsxdir/index.tsx","flow_covered":true,"interface_fingerprint":"3c39dead8eccb274bff19752cd4d596c2e385603d7e6430795c6f32b80b9271f","name":"index.tsx","path":"src/tsxdir/index.tsx","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.worker.index"	{"absolute_path":"<root>/src/worker/index.ts","flow_covered":true,"interface_fingerprint":"5138c89a9ea8d40f57a2e1e6b0a77d257def833052aeaa70825a0609ebc63fd6","name":"index.ts","path":"src/worker/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.src.aliased.pad.0"	{"absolute_path":"<root>/src/aliased.ts","has_default":false,"index":0,"is_variadic":false,"name":"n","path":"src/aliased.ts","start_col":13,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.anonfn.anonymous_0_15.0"	{"absolute_path":"<root>/src/anonfn.ts","has_default":false,"index":0,"is_variadic":false,"name":"n","path":"src/anonfn.ts","start_col":25,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.arrow.anonymous_0_15.0"	{"absolute_path":"<root>/src/arrow.ts","has_default":false,"index":0,"is_variadic":false,"name":"n","path":"src/arrow.ts","start_col":16,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.ident.hex.0"	{"absolute_path":"<root>/src/ident.ts","has_default":false,"index":0,"is_variadic":false,"name":"n","path":"src/ident.ts","start_col":13,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.identcast.hex.0"	{"absolute_path":"<root>/src/identcast.ts","has_default":false,"index":0,"is_variadic":false,"name":"n","path":"src/identcast.ts","start_col":13,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.namedfn.named.0"	{"absolute_path":"<root>/src/namedfn.ts","has_default":false,"index":0,"is_variadic":false,"name":"n","path":"src/namedfn.ts","start_col":30,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.plain.other.0"	{"absolute_path":"<root>/src/plain.ts","has_default":false,"index":0,"is_variadic":false,"name":"n","path":"src/plain.ts","start_col":22,"start_line":1,"type_name":"number"}
+N	Type	"demo.src.asserted.Fn"	{"absolute_path":"<root>/src/asserted.ts","anchor_hash":"ah1:1fbfefda6ecf4b369ea78cf1db70796c4cd55c19327772a5efec81403428bb56","decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"Fn","path":"src/asserted.ts","start_col":0,"start_line":1}
+N	Type	"demo.src.cast.Fn"	{"absolute_path":"<root>/src/cast.ts","anchor_hash":"ah1:1fbfefda6ecf4b369ea78cf1db70796c4cd55c19327772a5efec81403428bb56","decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"Fn","path":"src/cast.ts","start_col":0,"start_line":1}
+N	Type	"demo.src.satisfied.Fn"	{"absolute_path":"<root>/src/satisfied.ts","anchor_hash":"ah1:1fbfefda6ecf4b369ea78cf1db70796c4cd55c19327772a5efec81403428bb56","decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"Fn","path":"src/satisfied.ts","start_col":0,"start_line":1}

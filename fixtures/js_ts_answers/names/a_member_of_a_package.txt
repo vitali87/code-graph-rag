@@ -1,0 +1,43 @@
+definition	demo.a.f	{"label":"Function"}
+definition	demo.lib.in.z.three	{"label":"Function"}
+definition	demo.lib.one.one	{"label":"Function"}
+definition	demo.lib.x.two	{"label":"Function"}
+definition	demo.lib.y.two	{"label":"Function"}
+imports	demo.a	{"kit":"kit","lib":"demo.lib"}
+js_export	demo.lib.in.z	{"binding":"demo.lib.in.z.three","kind":"local","name":"three"}
+js_export	demo.lib.one	{"binding":"demo.lib.one.one","kind":"local","name":"one"}
+js_export	demo.lib.x	{"binding":"demo.lib.x.two","kind":"local","name":"two"}
+js_export	demo.lib.y	{"binding":"demo.lib.y.two","kind":"local","name":"two"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.lib.in.z	{"language":"typescript","path":"lib/in/z.ts"}
+module	demo.lib.one	{"language":"typescript","path":"lib/one.ts"}
+module	demo.lib.x	{"language":"typescript","path":"lib/x.ts"}
+module	demo.lib.y	{"language":"typescript","path":"lib/y.ts"}
+simple_name	f	["demo.a.f"]
+simple_name	one	["demo.lib.one.one"]
+simple_name	three	["demo.lib.in.z.three"]
+simple_name	two	["demo.lib.x.two","demo.lib.y.two"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.lib.one.one"	{"arg_count":0,"col":19,"end_col":24,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.lib.x.two"	{"arg_count":0,"candidates":2,"col":30,"end_col":35,"end_line":3,"heuristic_kind":"ranked","kwarg_names":[],"line":3,"resolution":"heuristic"}
+E	CONTAINS_MODULE	Folder	"<root>/lib"	Module	"demo.lib.one"	{}
+E	CONTAINS_MODULE	Folder	"<root>/lib"	Module	"demo.lib.x"	{}
+E	CONTAINS_MODULE	Folder	"<root>/lib"	Module	"demo.lib.y"	{}
+E	CONTAINS_MODULE	Folder	"<root>/lib/in"	Module	"demo.lib.in.z"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.lib.in.z"	Function	"demo.lib.in.z.three"	{}
+E	DEFINES	Module	"demo.lib.one"	Function	"demo.lib.one.one"	{}
+E	DEFINES	Module	"demo.lib.x"	Function	"demo.lib.x.two"	{}
+E	DEFINES	Module	"demo.lib.y"	Function	"demo.lib.y.two"	{}
+E	IMPORTS	Module	"demo.a"	ExternalModule	"kit"	{"alias":"kit","col":0,"end_col":27,"end_line":2,"imported_name":"*","line":2}
+N	ExternalModule	"kit"	{"name":"kit","path":"kit"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:6754d40908b39ed7f5e10a3fb86b960147e96a32942044f275d9850ec58db857","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"d2f6e734e6ffb06c","ast_fingerprint_nodes":25,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.lib.in.z.three"	{"absolute_path":"<root>/lib/in/z.ts","anchor_hash":"ah1:e90c175d9102ce1a1430b118a62290bbc3cb96405b31dc3c06f56f72518ea714","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"three","name_start_col":16,"name_start_line":1,"param_types":[],"path":"lib/in/z.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.lib.one.one"	{"absolute_path":"<root>/lib/one.ts","anchor_hash":"ah1:e0be1f54a54d16397d60ecd593e8f1a91ff29b417a855632347dbdda69cf4da7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"one","name_start_col":16,"name_start_line":1,"param_types":[],"path":"lib/one.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.lib.x.two"	{"absolute_path":"<root>/lib/x.ts","anchor_hash":"ah1:0ee7fd89e76069659ce35b3322e835691b4444f6991e03119eb9a3bc05904d01","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"two","name_start_col":16,"name_start_line":1,"param_types":[],"path":"lib/x.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.lib.y.two"	{"absolute_path":"<root>/lib/y.ts","anchor_hash":"ah1:0ee7fd89e76069659ce35b3322e835691b4444f6991e03119eb9a3bc05904d01","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"two","name_start_col":16,"name_start_line":1,"param_types":[],"path":"lib/y.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"12d5032744a8d15882ce2d75498244fba0e5f71d825711a366ac36c7a9430c2c","name":"a.ts","path":"a.ts","unresolved_references":["demo.lib"],"unresolved_specifiers":["./lib"]}
+N	Module	"demo.lib.in.z"	{"absolute_path":"<root>/lib/in/z.ts","flow_covered":true,"interface_fingerprint":"3d8f2311b533cb95c8f2b36878db75dafe9e56992cd8723237f8dce77c4310a7","name":"z.ts","path":"lib/in/z.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lib.one"	{"absolute_path":"<root>/lib/one.ts","flow_covered":true,"interface_fingerprint":"fd54ebdca288c83f80ac8de4e4a8211c3ae6d5a4ad6983241c9203606c681704","name":"one.ts","path":"lib/one.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lib.x"	{"absolute_path":"<root>/lib/x.ts","flow_covered":true,"interface_fingerprint":"8d603e24d12415371614c1ed5a573aa50bb402db61f1ee5f998b03f66b67dadd","name":"x.ts","path":"lib/x.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lib.y"	{"absolute_path":"<root>/lib/y.ts","flow_covered":true,"interface_fingerprint":"8d603e24d12415371614c1ed5a573aa50bb402db61f1ee5f998b03f66b67dadd","name":"y.ts","path":"lib/y.ts","unresolved_references":[],"unresolved_specifiers":[]}

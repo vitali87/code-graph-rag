@@ -10,6 +10,7 @@ from pathlib import Path
 from tree_sitter import Node
 
 from .. import constants as cs
+from ..engine_frame import require_engine
 from ..parser_loader import load_parsers
 
 JS_FUNCTION_TYPES: frozenset[str] = frozenset(cs.JS_TS_FUNCTION_NODES)
@@ -110,6 +111,15 @@ def parse_js_ts(
         return None
     root = parser.parse(text.encode(cs.ENCODING_UTF8)).root_node
     return None if (not allow_errors and root.has_error) else root
+
+
+def is_commonjs(text: str, language: cs.SupportedLanguage) -> bool:
+    """Whether a JS/TS module publishes its values through CommonJS alone.
+
+    An `import` or a type-only export beside `module.exports` leaves it
+    CommonJS; any value export statement makes its ES exports its whole API.
+    """
+    return require_engine().js_ts_is_commonjs(text.encode(cs.ENCODING_UTF8), language)
 
 
 def has_type_token(node: Node) -> bool:

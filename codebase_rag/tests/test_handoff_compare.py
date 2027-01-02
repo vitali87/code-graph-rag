@@ -163,13 +163,14 @@ def test_compare_agreement_planted_diffs_and_preview(
 def test_compare_parted_languages_and_cli_validation(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Every selection puts Go on Rust, so no two part on it.
+    # Every selection puts these on Rust, so no two part on them.
     family = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
     for first, second, expected in [
+        ("python", "python;java=rust", {L.JAVA}),
         ("python", "java=rust", {L.JAVA}),
         ("java=python", "java=rust", {L.JAVA}),
-        ("python", "rust", set(L) - {L.GO}),
-        ("python", family, set(cs.JS_TS_LANGUAGES)),
+        ("python", "rust", set(L) - cs.RUST_ONLY_LANGUAGES),
+        ("python", family, set()),
         ("auto", "python", set()),
         ("auto", "go=rust", set()),
         ("go=python", "go=rust", set()),
@@ -177,7 +178,7 @@ def test_compare_parted_languages_and_cli_validation(
     ]:
         assert handoff.parted_languages(first, second) == expected
 
-    compared = handoff.compared_repos(load_manifest(), "python", "java=rust")
+    compared = handoff.compared_repos(load_manifest(), "java=python", "java=rust")
     assert all(r["language"] == L.JAVA for r in compared)
     java_repos = [r["name"] for r in load_manifest() if r["language"] == L.JAVA]
     assert [r["name"] for r in compared] == java_repos
@@ -191,7 +192,7 @@ def test_compare_parted_languages_and_cli_validation(
             calls.append(([r["name"] for r in repos], engines, preview)) or 0
         ),
     )
-    assert handoff.main(["compare", "--engines", "python,java=rust"]) == 0
+    assert handoff.main(["compare", "--engines", "java=python,java=rust"]) == 0
     assert (
         handoff.main(
             [
@@ -206,7 +207,7 @@ def test_compare_parted_languages_and_cli_validation(
         == 0
     )
     assert calls == [
-        (java_repos, ("python", "java=rust"), None),
+        (java_repos, ("java=python", "java=rust"), None),
         (["javapoet"], ("java=python", "java=rust"), "java"),
     ]
 

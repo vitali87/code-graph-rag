@@ -1,0 +1,127 @@
+definition	demo.a.Pen	{"label":"Class"}
+definition	demo.a.Pen.log	{"label":"Method"}
+definition	demo.a.Pen.mark	{"label":"Method"}
+definition	demo.a.Pen.now	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.g	{"label":"Function"}
+definition	demo.a.h	{"label":"Function"}
+definition	demo.a.k	{"label":"Function"}
+definition	demo.a.k.anonymous_4_47	{"label":"Function"}
+definition	demo.b.Pen	{"label":"Class"}
+definition	demo.b.Pen.log	{"label":"Method"}
+definition	demo.b.f	{"label":"Function"}
+definition	demo.c.f	{"label":"Function"}
+definition	demo.d.Cap	{"label":"Class"}
+definition	demo.d.Cap.mark	{"label":"Method"}
+definition	demo.d.Cap.now	{"label":"Method"}
+definition	demo.d.Cap.only	{"label":"Method"}
+definition	demo.d.Pen	{"label":"Class"}
+definition	demo.d.Pen.now	{"label":"Method"}
+definition	demo.e.f	{"label":"Function"}
+imports	demo.c	{"Date":"demo.d.Pen","JSON":"demo.d.gone","Math":"demo.d.cap"}
+js_export	demo.d	{"binding":"demo.d.Cap","kind":"local","name":"Cap"}
+js_export	demo.d	{"binding":"demo.d.Pen","kind":"local","name":"Pen"}
+js_export	demo.d	{"binding":"demo.d.cap","kind":"local","name":"cap"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+module	demo.b	{"language":"javascript","path":"b.js"}
+module	demo.c	{"language":"javascript","path":"c.js"}
+module	demo.d	{"language":"javascript","path":"d.js"}
+module	demo.e	{"language":"typescript","path":"e.ts"}
+simple_name	Cap	["demo.d.Cap"]
+simple_name	Pen	["demo.a.Pen","demo.b.Pen","demo.d.Pen"]
+simple_name	anonymous_4_47	["demo.a.k.anonymous_4_47"]
+simple_name	f	["demo.a.f","demo.b.f","demo.c.f","demo.e.f"]
+simple_name	g	["demo.a.g"]
+simple_name	h	["demo.a.h"]
+simple_name	k	["demo.a.k"]
+simple_name	log	["demo.a.Pen.log","demo.b.Pen.log"]
+simple_name	mark	["demo.a.Pen.mark","demo.d.Cap.mark"]
+simple_name	now	["demo.a.Pen.now","demo.d.Cap.now","demo.d.Pen.now"]
+simple_name	only	["demo.d.Cap.only"]
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Pen.log"	{"arg_count":0,"candidates":1,"col":30,"end_col":35,"end_line":2,"heuristic_kind":"unique_name","kwarg_names":[],"line":2,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.g"	Method	"demo.a.Pen.log"	{"arg_count":0,"candidates":1,"col":140,"end_col":145,"end_line":3,"heuristic_kind":"unique_name","kwarg_names":[],"line":3,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.g"	Method	"demo.a.Pen.mark"	{"arg_count":0,"candidates":1,"col":83,"end_col":89,"end_line":3,"heuristic_kind":"unique_name","kwarg_names":[],"line":3,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.g"	Method	"demo.a.Pen.mark"	{"arg_count":0,"candidates":1,"col":96,"end_col":102,"end_line":3,"heuristic_kind":"unique_name","kwarg_names":[],"line":3,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.h"	Method	"demo.a.Pen.log"	{"arg_count":0,"candidates":1,"col":44,"end_col":49,"end_line":4,"heuristic_kind":"unique_name","kwarg_names":[],"line":4,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.k"	Method	"demo.a.Pen.log"	{"arg_count":0,"candidates":1,"col":33,"end_col":38,"end_line":5,"heuristic_kind":"unique_name","kwarg_names":[],"line":5,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.k"	Method	"demo.a.Pen.log"	{"arg_count":0,"candidates":1,"col":58,"end_col":63,"end_line":5,"heuristic_kind":"unique_name","kwarg_names":[],"line":5,"resolution":"heuristic"}
+E	CALLS	Function	"demo.b.f"	Method	"demo.b.Pen.log"	{"arg_count":0,"col":23,"end_col":28,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.c.f"	Method	"demo.d.Cap.mark"	{"arg_count":0,"col":32,"end_col":38,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.c.f"	Method	"demo.d.Pen.now"	{"arg_count":0,"col":20,"end_col":25,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.b"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.c"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.d"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.e"	{}
+E	DEFINES	Function	"demo.a.k"	Function	"demo.a.k.anonymous_4_47"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Pen"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.g"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.h"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.k"	{}
+E	DEFINES	Module	"demo.b"	Class	"demo.b.Pen"	{}
+E	DEFINES	Module	"demo.b"	Function	"demo.b.f"	{}
+E	DEFINES	Module	"demo.c"	Function	"demo.c.f"	{}
+E	DEFINES	Module	"demo.d"	Class	"demo.d.Cap"	{}
+E	DEFINES	Module	"demo.d"	Class	"demo.d.Pen"	{}
+E	DEFINES	Module	"demo.e"	Function	"demo.e.f"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.k"	{}
+E	DEFINES_CONSTANT	Module	"demo.b"	Constant	"demo.b.console"	{}
+E	DEFINES_CONSTANT	Module	"demo.d"	Constant	"demo.d.cap"	{}
+E	DEFINES_METHOD	Class	"demo.a.Pen"	Method	"demo.a.Pen.log"	{}
+E	DEFINES_METHOD	Class	"demo.a.Pen"	Method	"demo.a.Pen.mark"	{}
+E	DEFINES_METHOD	Class	"demo.a.Pen"	Method	"demo.a.Pen.now"	{}
+E	DEFINES_METHOD	Class	"demo.b.Pen"	Method	"demo.b.Pen.log"	{}
+E	DEFINES_METHOD	Class	"demo.d.Cap"	Method	"demo.d.Cap.mark"	{}
+E	DEFINES_METHOD	Class	"demo.d.Cap"	Method	"demo.d.Cap.now"	{}
+E	DEFINES_METHOD	Class	"demo.d.Cap"	Method	"demo.d.Cap.only"	{}
+E	DEFINES_METHOD	Class	"demo.d.Pen"	Method	"demo.d.Pen.now"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.h"	Parameter	"demo.a.h.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.e.f"	Parameter	"demo.e.f.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.a"	CodeSmell	"demo.a.2.22.console_log"	{}
+E	HAS_SMELL	Module	"demo.a"	CodeSmell	"demo.a.3.15.console_log"	{}
+E	HAS_SMELL	Module	"demo.b"	CodeSmell	"demo.b.3.15.console_log"	{}
+E	IMPORTS	Module	"demo.c"	Module	"demo.d"	{"alias":"Date","col":0,"end_col":34,"end_line":1,"imported_name":"Pen","line":1}
+E	IMPORTS	Module	"demo.c"	Module	"demo.d"	{"alias":"JSON","col":0,"end_col":48,"end_line":2,"imported_name":"gone","line":2}
+E	IMPORTS	Module	"demo.c"	Module	"demo.d"	{"alias":"Math","col":0,"end_col":48,"end_line":2,"imported_name":"cap","line":2}
+E	INSTANTIATES	Module	"demo.b"	Class	"demo.b.Pen"	{"arg_count":0,"col":16,"end_col":25,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	INSTANTIATES	Module	"demo.d"	Class	"demo.d.Cap"	{"arg_count":0,"col":19,"end_col":28,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.k"	Function	"demo.a.k.anonymous_4_47"	{"col":47,"end_col":63,"end_line":5,"line":5,"resolution":"exact"}
+E	WRITES_TO	Function	"demo.a.g"	Resource	"resource::STDOUT::<dynamic>"	{}
+E	WRITES_TO	Function	"demo.b.f"	Resource	"resource::STDOUT::<dynamic>"	{}
+N	Class	"demo.a.Pen"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:83ebc39f1d899504c52c6253d563aca045a5bd6fc83e14c7a99c44d22fb78172","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Pen","path":"a.js","start_col":0,"start_line":1}
+N	Class	"demo.b.Pen"	{"absolute_path":"<root>/b.js","anchor_hash":"ah1:3f5ad83e9b2eeded77c3dc8503ce3271060a00788d92ef7583ee5409208209f6","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Pen","path":"b.js","start_col":0,"start_line":1}
+N	Class	"demo.d.Cap"	{"absolute_path":"<root>/d.js","anchor_hash":"ah1:4847b6827aa5c155d25f7cdd36ef5f881af35864e84e413d8204ef6e9840f16d","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Cap","path":"d.js","start_col":7,"start_line":2}
+N	Class	"demo.d.Pen"	{"absolute_path":"<root>/d.js","anchor_hash":"ah1:8827739ae4b3aea0234456f9ebb97499b6f5daf9c1c960ade4ec238e7d897bee","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Pen","path":"d.js","start_col":7,"start_line":1}
+N	CodeSmell	"demo.a.2.22.console_log"	{"end_line":2,"message":"Leftover console.log","name":"console_log","path":"a.js","snippet":"console.log()","start_line":2}
+N	CodeSmell	"demo.a.3.15.console_log"	{"end_line":3,"message":"Leftover console.log","name":"console_log","path":"a.js","snippet":"console.log()","start_line":3}
+N	CodeSmell	"demo.b.3.15.console_log"	{"end_line":3,"message":"Leftover console.log","name":"console_log","path":"b.js","snippet":"console.log()","start_line":3}
+N	Constant	"demo.a.k"	{"absolute_path":"<root>/a.js","name":"k","path":"a.js","start_col":6,"start_line":5,"value":"function Date() { Date.log(); return () => Date.log(); }"}
+N	Constant	"demo.b.console"	{"absolute_path":"<root>/b.js","name":"console","path":"b.js","start_col":6,"start_line":2,"value":"new Pen()"}
+N	Constant	"demo.d.cap"	{"absolute_path":"<root>/d.js","name":"cap","path":"d.js","start_col":13,"start_line":3,"value":"new Cap()"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:de1b04c52604a6db628ab1126dfc5514322d7fbfa0f29e01cc65dad6f3d3b2c3","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"23264cc492caef2d","ast_fingerprint_nodes":13,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":[""],"path":"a.js","positional_params":["console"],"start_col":0,"start_line":2}
+N	Function	"demo.a.g"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:1df7de1423a7d670f20b42ecddb091abe1b635f4a9e6fb36fcb531a94da7feb0","ast_branch_fingerprints":["53f8a7c7d1dfe804","7b4b15104002b393"],"ast_fingerprint":"232ed82023fd6f3d","ast_fingerprint_nodes":51,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"g","name_start_col":9,"name_start_line":3,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.a.h"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:6b66e61f635c06f62eed6a0dcd9245410527785a94bae2b6484c60bfdc5ff894","ast_branch_fingerprints":["53f8a7c7d1dfe804"],"ast_fingerprint":"b114e0d63d15d1d9","ast_fingerprint_nodes":9,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"h","name_start_col":9,"name_start_line":4,"param_types":[""],"path":"a.js","positional_params":["globalThis"],"start_col":0,"start_line":4}
+N	Function	"demo.a.k"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:8f0d5361307a4b1656c23e235087b50321a180cf180ecb12cd3b331f8d992b1d","ast_branch_fingerprints":["7b4b15104002b393","edf9d50b35bb5803"],"ast_fingerprint":"6006eea75edfe2c3","ast_fingerprint_nodes":16,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"k","name_start_col":19,"name_start_line":5,"param_types":[],"path":"a.js","positional_params":[],"start_col":10,"start_line":5}
+N	Function	"demo.a.k.anonymous_4_47"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:ea8e10aee54380cf63ef934979356a94524abea7a31fec85c6dacfc25e650902","ast_branch_fingerprints":[],"ast_fingerprint":"bcede117dbabe9eb","ast_fingerprint_nodes":5,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"anonymous_4_47","name_start_col":47,"name_start_line":5,"param_types":[],"path":"a.js","positional_params":[],"start_col":47,"start_line":5}
+N	Function	"demo.b.f"	{"absolute_path":"<root>/b.js","anchor_hash":"ah1:373979dfa615cd236806a7a065f1d622dbb14de6d0b3a6cff7215a0f46831f0a","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"23264cc492caef2d","ast_fingerprint_nodes":13,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":[],"path":"b.js","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.c.f"	{"absolute_path":"<root>/c.js","anchor_hash":"ah1:51799cabac3d827da2c2301ad8602f69c10a60b12b0981e643a828d4401d962f","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"0df03f308fcd0414","ast_fingerprint_nodes":19,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":[],"path":"c.js","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.e.f"	{"absolute_path":"<root>/e.ts","anchor_hash":"ah1:7060e6c8de410044f1d79aefb3e8b5fe5978b6d54951bfb5006790daa9352e57","ast_branch_fingerprints":["53f8a7c7d1dfe804"],"ast_fingerprint":"b114e0d63d15d1d9","ast_fingerprint_nodes":9,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":1,"param_types":["Request"],"path":"e.ts","positional_params":["a"],"start_col":0,"start_line":1}
+N	Method	"demo.a.Pen.log"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:d76c6c9a0d67645d996eaacc1aae7a2e611fbc1b6a93995bb429e449cde15ed6","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"log","name_start_col":12,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":12,"start_line":1}
+N	Method	"demo.a.Pen.mark"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:e354a7043d4cc7c2d8370d384c6cfef7e62d45b7840751abebd14d8b849e2390","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"mark","name_start_col":30,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":30,"start_line":1}
+N	Method	"demo.a.Pen.now"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:0b271f666ad44d3bf4d5a1a8c9959bd480692e2177568a014c43df48a25c30c7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"now","name_start_col":21,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":21,"start_line":1}
+N	Method	"demo.b.Pen.log"	{"absolute_path":"<root>/b.js","anchor_hash":"ah1:d76c6c9a0d67645d996eaacc1aae7a2e611fbc1b6a93995bb429e449cde15ed6","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"log","name_start_col":12,"name_start_line":1,"param_types":[],"path":"b.js","positional_params":[],"start_col":12,"start_line":1}
+N	Method	"demo.d.Cap.mark"	{"absolute_path":"<root>/d.js","anchor_hash":"ah1:e354a7043d4cc7c2d8370d384c6cfef7e62d45b7840751abebd14d8b849e2390","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"mark","name_start_col":28,"name_start_line":2,"param_types":[],"path":"d.js","positional_params":[],"start_col":28,"start_line":2}
+N	Method	"demo.d.Cap.now"	{"absolute_path":"<root>/d.js","anchor_hash":"ah1:0b271f666ad44d3bf4d5a1a8c9959bd480692e2177568a014c43df48a25c30c7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"now","name_start_col":19,"name_start_line":2,"param_types":[],"path":"d.js","positional_params":[],"start_col":19,"start_line":2}
+N	Method	"demo.d.Cap.only"	{"absolute_path":"<root>/d.js","anchor_hash":"ah1:a27c51c4acbb80f793873be25932d7042e3d121fd567feede684399fadbfdc5a","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"only","name_start_col":38,"name_start_line":2,"param_types":[],"path":"d.js","positional_params":[],"start_col":38,"start_line":2}
+N	Method	"demo.d.Pen.now"	{"absolute_path":"<root>/d.js","anchor_hash":"ah1:25665e9edb4663f091cd6977aaad0a6376e1993cc845fa038732588dbd4a3926","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["static"],"name":"now","name_start_col":26,"name_start_line":1,"param_types":[],"path":"d.js","positional_params":[],"start_col":19,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"faa0d0d95112794ae972fba405bcd5d11bb3af1af6813d439bb9ec767e52dd74","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.b"	{"absolute_path":"<root>/b.js","flow_covered":true,"interface_fingerprint":"631894eb7d81da0645e360a8949e783247abd8a28628396ca53851948edbb023","name":"b.js","path":"b.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.c"	{"absolute_path":"<root>/c.js","flow_covered":true,"interface_fingerprint":"a29aee9e4ea8979fc06577440061efebfa360f72908e35defc1c6c143703ff70","name":"c.js","path":"c.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.d"	{"absolute_path":"<root>/d.js","flow_covered":true,"interface_fingerprint":"face9e02c7f9ba7e79c27463c84b7f6e53d127f8acea9d208cc96d9c743bcfd1","name":"d.js","path":"d.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.e"	{"absolute_path":"<root>/e.ts","flow_covered":true,"interface_fingerprint":"7759b48b20ba71052b2197a1ba338f25ec6fafb40ad97fe6e89ea665e582a502","name":"e.ts","path":"e.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"console","path":"a.js","start_col":11,"start_line":2}
+N	Parameter	"demo.a.h.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"globalThis","path":"a.js","start_col":11,"start_line":4}
+N	Parameter	"demo.e.f.0"	{"absolute_path":"<root>/e.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"e.ts","start_col":11,"start_line":1,"type_name":"Request"}
+N	Resource	"resource::STDOUT::<dynamic>"	{"kind":"STDOUT","name":"<dynamic>"}

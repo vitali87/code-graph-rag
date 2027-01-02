@@ -1,0 +1,48 @@
+definition	demo.a.Own	{"label":"Class"}
+definition	demo.a.Own.run	{"label":"Method"}
+definition	demo.a.go	{"label":"Function"}
+definition	demo.b.Panel	{"label":"Class"}
+definition	demo.b.Panel.open	{"label":"Method"}
+definition	demo.b.show	{"label":"Function"}
+definition	demo.c.show	{"label":"Function"}
+imports	demo.a	{"emit":"outside.emit"}
+js_export	demo.b	{"binding":"demo.b.Panel","kind":"local","name":"Panel"}
+js_export	demo.b	{"binding":"demo.b.show","kind":"local","name":"show"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+module	demo.b	{"language":"typescript","path":"b.ts"}
+module	demo.c	{"language":"python","path":"c.py"}
+py_runtime	demo.c	{"paths":[[["show",null]]]}
+simple_name	Own	["demo.a.Own"]
+simple_name	Panel	["demo.b.Panel"]
+simple_name	go	["demo.a.go"]
+simple_name	open	["demo.b.Panel.open"]
+simple_name	run	["demo.a.Own.run"]
+simple_name	show	["demo.b.show","demo.c.show"]
+E	CALLS	Function	"demo.a.go"	Function	"demo.b.show"	{"arg_count":1,"col":16,"end_col":28,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.go"	Function	"demo.c.show"	{"arg_count":1,"col":16,"end_col":28,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Own.run"	Function	"demo.b.show"	{"arg_count":2,"col":47,"end_col":62,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Own.run"	Function	"demo.c.show"	{"arg_count":2,"col":47,"end_col":62,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Own.run"	Method	"demo.b.Panel.open"	{"arg_count":2,"col":24,"end_col":39,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.b.show"	{"arg_count":1,"col":15,"end_col":29,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.b"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.c"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Own"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.go"	{}
+E	DEFINES	Module	"demo.b"	Class	"demo.b.Panel"	{}
+E	DEFINES	Module	"demo.b"	Function	"demo.b.show"	{}
+E	DEFINES	Module	"demo.c"	Function	"demo.c.show"	{}
+E	DEFINES_METHOD	Class	"demo.a.Own"	Method	"demo.a.Own.run"	{}
+E	DEFINES_METHOD	Class	"demo.b.Panel"	Method	"demo.b.Panel.open"	{}
+E	IMPORTS	Module	"demo.a"	ExternalModule	"outside"	{"alias":"emit","col":0,"end_col":31,"end_line":1,"imported_name":"emit","line":1}
+N	Class	"demo.a.Own"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:e19730484cdad533179d68214f972b2cebb8f723e3a277929062342eca725075","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"Own","path":"a.js","start_col":0,"start_line":3}
+N	Class	"demo.b.Panel"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:22aa190eeb975de2f205edb4a6dbcf4d762489835ae78d405c73c9681bd2023e","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Panel","path":"b.ts","start_col":7,"start_line":2}
+N	ExternalModule	"outside"	{"name":"outside","path":"outside"}
+N	Function	"demo.a.go"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:7a05f9724aab2eb2e70c26dd8333e9d2d90178f9d43a3f3005de85c329fc65b5","ast_branch_fingerprints":["21368ffc9a95da5d","de751a105495775e"],"ast_fingerprint":"49800410ac06593a","ast_fingerprint_nodes":16,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"go","name_start_col":9,"name_start_line":2,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":2}
+N	Function	"demo.b.show"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:accc16d7daefdc7547503b078d7b83e4a85d019b0bacdb6f50f0ff109f27c2e9","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"show","name_start_col":16,"name_start_line":1,"param_types":[],"path":"b.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.c.show"	{"absolute_path":"<root>/c.py","anchor_hash":"ah1:a11f92bcc081fadcff1f1492bbe80078b408ca7ce67a8b26f57d59abab537e6c","ast_branch_fingerprints":[],"ast_fingerprint":"4054af3fea37c81f","ast_fingerprint_nodes":3,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"show","name_start_col":4,"name_start_line":1,"param_types":[],"path":"c.py","positional_params":[],"start_col":0,"start_line":1}
+N	Method	"demo.a.Own.run"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:98ad5feead90512f94e9b6b1bbc36a9a25f0d193473d63e0fed1a05aa28a6a47","ast_branch_fingerprints":["9db8c1766cd3e69b"],"ast_fingerprint":"959cd469310cec9a","ast_fingerprint_nodes":17,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"run","name_start_col":12,"name_start_line":3,"param_types":[],"path":"a.js","positional_params":[],"start_col":12,"start_line":3}
+N	Method	"demo.b.Panel.open"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:fb6f488cced9543df546aa4c015aee638647595a687f19b96e2aee564a9b49f7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"open","name_start_col":21,"name_start_line":2,"param_types":[],"path":"b.ts","positional_params":[],"start_col":21,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"2e2a42585775194800e9d5f56f6d7ffc46d0f33aa4679daf5474379222a6b1c9","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.b"	{"absolute_path":"<root>/b.ts","flow_covered":true,"interface_fingerprint":"35f758af8d85dfdd8856c30f7643bebe5fad5436c1e35ab20afa25fe2adfd87e","name":"b.ts","path":"b.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.c"	{"absolute_path":"<root>/c.py","flow_covered":true,"interface_fingerprint":"857ae7b94055c95aa546a83df13645aabb4c35bec1f2bf95a14319908de7cf63","name":"c.py","path":"c.py","unresolved_references":[]}

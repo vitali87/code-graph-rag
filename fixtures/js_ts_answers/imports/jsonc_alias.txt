@@ -1,0 +1,21 @@
+definition	demo.app.page.Page	{"label":"Function"}
+definition	demo.components.ui.button.Button	{"label":"Function"}
+imports	demo.app.page	{"Button":"demo.components.ui.button.Button"}
+js_default_export	demo.app.page	{"binding":"demo.app.page.Page"}
+js_export	demo.app.page	{"binding":"demo.app.page.Page","kind":"local","name":"default"}
+js_export	demo.components.ui.button	{"binding":"demo.components.ui.button.Button","kind":"local","name":"Button"}
+js_tsconfig	tsconfig.json	{"base_url":null,"custom_conditions":[],"order":0,"paths":[["@/","./",true]]}
+module	demo.app.page	{"language":"tsx","path":"app/page.tsx"}
+module	demo.components.ui.button	{"language":"tsx","path":"components/ui/button.tsx"}
+simple_name	Button	["demo.components.ui.button.Button"]
+simple_name	Page	["demo.app.page.Page"]
+E	CONTAINS_MODULE	Folder	"<root>/app"	Module	"demo.app.page"	{}
+E	CONTAINS_MODULE	Folder	"<root>/components/ui"	Module	"demo.components.ui.button"	{}
+E	DEFINES	Module	"demo.app.page"	Function	"demo.app.page.Page"	{}
+E	DEFINES	Module	"demo.components.ui.button"	Function	"demo.components.ui.button.Button"	{}
+E	IMPORTS	Module	"demo.app.page"	Module	"demo.components.ui.button"	{"alias":"Button","col":0,"end_col":48,"end_line":1,"imported_name":"Button","line":1}
+E	REFERENCES	Function	"demo.app.page.Page"	Function	"demo.components.ui.button.Button"	{"col":9,"end_col":17,"end_line":3,"line":3,"resolution":"exact"}
+N	Function	"demo.app.page.Page"	{"absolute_path":"<root>/app/page.tsx","anchor_hash":"ah1:4e62ae2a9e00e07300fe237d64b69fbce27be38cefbd5a81bc55bc6b5c3a5ceb","ast_branch_fingerprints":["2e707a23da253d83"],"ast_fingerprint":"4513df11763b7b05","ast_fingerprint_nodes":13,"decorators":[],"end_line":4,"is_exported":true,"modifiers":["export","default"],"name":"Page","name_start_col":24,"name_start_line":2,"param_types":[],"path":"app/page.tsx","positional_params":[],"start_col":15,"start_line":2}
+N	Function	"demo.components.ui.button.Button"	{"absolute_path":"<root>/components/ui/button.tsx","anchor_hash":"ah1:246ed5600ab82466d715c97d035ae89fa90c94a6fe170fcd0f29fead3670c143","ast_branch_fingerprints":["725b1abb3c142184"],"ast_fingerprint":"83f490ef3b6d0ee9","ast_fingerprint_nodes":14,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"Button","name_start_col":16,"name_start_line":1,"param_types":["{ children?: unknown }"],"path":"components/ui/button.tsx","positional_params":["{ children }"],"start_col":7,"start_line":1}
+N	Module	"demo.app.page"	{"absolute_path":"<root>/app/page.tsx","flow_covered":true,"interface_fingerprint":"75f15a520ccde394598f386db633b3efc34af02f6086ed3d3dec2be957b5bb94","name":"page.tsx","path":"app/page.tsx","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.components.ui.button"	{"absolute_path":"<root>/components/ui/button.tsx","flow_covered":true,"interface_fingerprint":"1a0937e1d785e9b8bea3e3de0e86224511c61b3b20918806d0efbe13dca89bcc","name":"button.tsx","path":"components/ui/button.tsx","unresolved_references":[],"unresolved_specifiers":[]}

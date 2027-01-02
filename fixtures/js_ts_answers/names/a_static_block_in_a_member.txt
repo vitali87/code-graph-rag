@@ -1,0 +1,32 @@
+definition	demo.a.Outer	{"label":"Class"}
+definition	demo.a.Outer.go	{"label":"Method"}
+definition	demo.a.Outer.m	{"label":"Method"}
+definition	demo.a.Outer.m.In	{"label":"Class"}
+definition	demo.a.Outer.run	{"label":"Method"}
+definition	demo.a.Outer.s	{"label":"Method"}
+definition	demo.a.Outer.s.In	{"label":"Class"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	In	["demo.a.Outer.m.In","demo.a.Outer.s.In"]
+simple_name	Outer	["demo.a.Outer"]
+simple_name	go	["demo.a.Outer.go"]
+simple_name	m	["demo.a.Outer.m"]
+simple_name	run	["demo.a.Outer.run"]
+simple_name	s	["demo.a.Outer.s"]
+E	CALLS	Method	"demo.a.Outer.m"	Method	"demo.a.Outer.run"	{"arg_count":0,"col":69,"end_col":74,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Outer.s"	Method	"demo.a.Outer.run"	{"arg_count":0,"col":131,"end_col":136,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Method	"demo.a.Outer.m"	Class	"demo.a.Outer.m.In"	{}
+E	DEFINES	Method	"demo.a.Outer.s"	Class	"demo.a.Outer.s.In"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Outer"	{}
+E	DEFINES_METHOD	Class	"demo.a.Outer"	Method	"demo.a.Outer.go"	{}
+E	DEFINES_METHOD	Class	"demo.a.Outer"	Method	"demo.a.Outer.m"	{}
+E	DEFINES_METHOD	Class	"demo.a.Outer"	Method	"demo.a.Outer.run"	{}
+E	DEFINES_METHOD	Class	"demo.a.Outer"	Method	"demo.a.Outer.s"	{}
+N	Class	"demo.a.Outer"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:cfe2ade619c532acd1f3812a58d08eb77a0613f670c78017c1a59ea946d2e53a","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Outer","path":"a.js","start_col":0,"start_line":1}
+N	Class	"demo.a.Outer.m.In"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:ba9fbc9866f253ff46a4e9d2eaaa36320d9f869b673cdd7ed84af87437630bcf","decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"In","path":"a.js","start_col":44,"start_line":1}
+N	Class	"demo.a.Outer.s.In"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:ba9fbc9866f253ff46a4e9d2eaaa36320d9f869b673cdd7ed84af87437630bcf","decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"In","path":"a.js","start_col":106,"start_line":1}
+N	Method	"demo.a.Outer.go"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:2737259ca053058affc7b31a3bc541e6c0d02487619038881b5a81c2d007de87","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"go","name_start_col":30,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":30,"start_line":1}
+N	Method	"demo.a.Outer.m"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:f3eaf5959441fcf9cb66dbf85e1ba0b3513782eccfe6fb862425bc065f24a6ee","ast_branch_fingerprints":["0e8c18f598edd591","73b6df7b92e9ff2a","bd462fb38721d969","f86248fe66216cb3"],"ast_fingerprint":"0d7ede840a776c2e","ast_fingerprint_nodes":20,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"m","name_start_col":38,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":38,"start_line":1}
+N	Method	"demo.a.Outer.run"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:70d8cf56d42f55ec0fc53cefa7f70d7ef405f3bc80c53835748b65525c96199c","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["static"],"name":"run","name_start_col":21,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":14,"start_line":1}
+N	Method	"demo.a.Outer.s"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:ab6ef619ae69db468a251fc43dfdfd4edf654253a65124610352372f8004cf23","ast_branch_fingerprints":["0e8c18f598edd591","73b6df7b92e9ff2a","bd462fb38721d969","f86248fe66216cb3"],"ast_fingerprint":"0d7ede840a776c2e","ast_fingerprint_nodes":20,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["static"],"name":"s","name_start_col":100,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":93,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"f36607779db48e852f2b39253fcd4dbea26ded181d1d966a00c7e20924173e17","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}

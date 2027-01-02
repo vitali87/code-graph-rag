@@ -4,11 +4,10 @@ Phase 1 of the Rust rewrite (docs/reports/PHASE1_SEAMS.md, section 1). The
 value is parsed into an `IndexEngineSelection`, refused at start-up when it is
 invalid, and resolved to the engine each language runs on. The engine crate
 lists the languages it indexes (`Engine.languages()`): Go
-(docs/reports/PHASE3_GO.md), which Python no longer indexes
-(`RUST_ONLY_LANGUAGES`): a value asking for Go on Python is warned about and
-runs it on Rust; and JavaScript, TypeScript and TSX
-(docs/reports/PHASE4_JSTS.md), which run there when asked for. Every default
-but Go's is still Python.
+(docs/reports/PHASE3_GO.md), and JavaScript, TypeScript and TSX
+(docs/reports/PHASE4_JSTS.md). Python no longer indexes these
+(`RUST_ONLY_LANGUAGES`): a value asking for one of them on Python is warned
+about and runs it on Rust. Every other language's default is still Python.
 
 A preview (`PREVIEW`, docs/reports/PHASE3_GO.md, section 10) runs a language
 on the Rust engine while its port is under way, before the build lists it:

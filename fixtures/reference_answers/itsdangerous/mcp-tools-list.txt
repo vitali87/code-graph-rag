@@ -55,6 +55,14 @@
   },
   {
     "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    },
+    "name": "indexing_status"
+  },
+  {
+    "inputSchema": {
       "properties": {
         "deleted": {
           "items": {

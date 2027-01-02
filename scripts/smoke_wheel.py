@@ -204,11 +204,12 @@ JS_TS_PROGRAMS = {
 
 
 def check_js_and_ts_run_on_the_rust_engine() -> None:
-    """JavaScript, TypeScript and TSX must be there for `CGR_INDEX_ENGINE=rust`.
+    """JavaScript, TypeScript and TSX must index on Rust by default.
 
-    cgr-graph-rs lists them since docs/reports/PHASE4_JSTS.md's step 10, and
-    Python parses them with the grammars compiled into it. A wheel built
-    without them would index the three on Python, with a warning at most.
+    They do since docs/reports/PHASE4_JSTS.md's step 12, and Python parses
+    them with the grammars compiled into cgr-graph-rs. A wheel built without
+    them would index the three on Python, several times slower, and say
+    nothing.
     """
     from codebase_rag import constants as cs
     from codebase_rag.crate_grammars import crate_language
@@ -216,7 +217,7 @@ def check_js_and_ts_run_on_the_rust_engine() -> None:
     from codebase_rag.parser_loader import load_parsers
 
     crate_version = version("cgr-graph-rs")
-    engines = resolve_index_engines(parse_index_engine(cs.IndexEngine.RUST))
+    engines = resolve_index_engines(parse_index_engine(cs.IndexEngine.AUTO))
     parsers, queries = load_parsers()
     for name, program in JS_TS_PROGRAMS.items():
         lang = cs.SupportedLanguage(name)

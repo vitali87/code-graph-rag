@@ -1,0 +1,181 @@
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.g	{"label":"Function"}
+definition	demo.kit.Base	{"label":"Class"}
+definition	demo.kit.Base.fill	{"label":"Method"}
+definition	demo.kit.Base.open	{"label":"Method"}
+definition	demo.kit.Base.pour	{"label":"Method"}
+definition	demo.kit.Base.size	{"label":"Method"}
+definition	demo.kit.Base.stay	{"label":"Method"}
+definition	demo.kit.Both	{"label":"Class"}
+definition	demo.kit.Both.only	{"label":"Method"}
+definition	demo.kit.Both.slot	{"label":"Method"}
+definition	demo.kit.Both.turn	{"label":"Method"}
+definition	demo.kit.Both.turn@5	{"label":"Method"}
+definition	demo.kit.Box	{"label":"Class"}
+definition	demo.kit.Box.open	{"label":"Method"}
+definition	demo.kit.Box.pour	{"label":"Method"}
+definition	demo.kit.Box.size	{"label":"Method"}
+definition	demo.kit.Cup	{"label":"Interface"}
+definition	demo.kit.Cup.stay	{"label":"Method"}
+definition	demo.kit.Fn	{"label":"Function"}
+definition	demo.kit.Fn.help	{"label":"Function"}
+definition	demo.kit.Fn.run	{"label":"Function"}
+definition	demo.kit.Key	{"label":"Class"}
+definition	demo.kit.Key.'open'	{"label":"Method"}
+definition	demo.kit.Key.['size']	{"label":"Method"}
+definition	demo.kit.Tub	{"label":"Class"}
+definition	demo.kit.Tub.size	{"label":"Method"}
+imports	demo.a	{"Base":"demo.kit.Base","Both":"demo.kit.Both","Box":"demo.kit.Box","Cup":"demo.kit.Cup","Fn":"demo.kit.Fn","Key":"demo.kit.Key","Tub":"demo.kit.Tub"}
+inherits	demo.kit.Box	["demo.kit.Base"]
+inherits	demo.kit.Cup	["demo.kit.Base"]
+inherits	demo.kit.Key	["demo.kit.Base"]
+inherits	demo.kit.Tub	["demo.kit.Base"]
+js_export	demo.kit	{"binding":"demo.kit.Base","kind":"local","name":"Base"}
+js_export	demo.kit	{"binding":"demo.kit.Both","kind":"local","name":"Both"}
+js_export	demo.kit	{"binding":"demo.kit.Box","kind":"local","name":"Box"}
+js_export	demo.kit	{"binding":"demo.kit.Cup","kind":"local","name":"Cup"}
+js_export	demo.kit	{"binding":"demo.kit.Fn","kind":"local","name":"Fn"}
+js_export	demo.kit	{"binding":"demo.kit.Key","kind":"local","name":"Key"}
+js_export	demo.kit	{"binding":"demo.kit.Tub","kind":"local","name":"Tub"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.kit	{"language":"typescript","path":"kit.ts"}
+simple_name	'open'	["demo.kit.Key.'open'"]
+simple_name	Base	["demo.kit.Base"]
+simple_name	Both	["demo.kit.Both"]
+simple_name	Box	["demo.kit.Box"]
+simple_name	Cup	["demo.kit.Cup"]
+simple_name	Fn	["demo.kit.Fn"]
+simple_name	Key	["demo.kit.Key"]
+simple_name	Tub	["demo.kit.Tub"]
+simple_name	['size']	["demo.kit.Key.['size']"]
+simple_name	f	["demo.a.f"]
+simple_name	fill	["demo.kit.Base.fill"]
+simple_name	g	["demo.a.g"]
+simple_name	help	["demo.kit.Fn.help"]
+simple_name	only	["demo.kit.Both.only"]
+simple_name	open	["demo.kit.Base.open","demo.kit.Box.open"]
+simple_name	pour	["demo.kit.Base.pour","demo.kit.Box.pour"]
+simple_name	run	["demo.kit.Fn.run"]
+simple_name	size	["demo.kit.Base.size","demo.kit.Box.size","demo.kit.Tub.size"]
+simple_name	slot	["demo.kit.Both.slot"]
+simple_name	stay	["demo.kit.Base.stay","demo.kit.Cup.stay"]
+simple_name	turn	["demo.kit.Both.turn","demo.kit.Both.turn@5"]
+simple_name	turn@5	["demo.kit.Both.turn@5"]
+E	ACCEPTS	Function	"demo.a.f"	Class	"demo.kit.Both"	{"col":38,"end_col":42,"end_line":3,"line":3}
+E	ACCEPTS	Function	"demo.a.f"	Class	"demo.kit.Box"	{"col":14,"end_col":17,"end_line":3,"line":3}
+E	ACCEPTS	Function	"demo.a.f"	Class	"demo.kit.Tub"	{"col":22,"end_col":25,"end_line":3,"line":3}
+E	ACCEPTS	Function	"demo.a.f"	Interface	"demo.kit.Cup"	{"col":30,"end_col":33,"end_line":3,"line":3}
+E	ACCEPTS	Function	"demo.a.g"	Class	"demo.kit.Key"	{"col":14,"end_col":17,"end_line":2,"line":2}
+E	CALLS	Function	"demo.a.f"	Function	"demo.kit.Fn.help"	{"arg_count":0,"col":43,"end_col":49,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.kit.Fn.run"	{"arg_count":0,"col":34,"end_col":39,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Base.fill"	{"arg_count":0,"candidates":1,"col":24,"end_col":30,"end_line":4,"heuristic_kind":"unique_name","kwarg_names":[],"line":4,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Base.open"	{"arg_count":0,"col":14,"end_col":20,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Base.open"	{"arg_count":0,"col":74,"end_col":80,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Base.open"	{"arg_count":0,"col":94,"end_col":100,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Base.stay"	{"arg_count":0,"candidates":1,"col":64,"end_col":70,"end_line":4,"heuristic_kind":"unique_name","kwarg_names":[],"line":4,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Base.stay"	{"arg_count":0,"col":44,"end_col":50,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Both.only"	{"arg_count":0,"candidates":1,"col":14,"end_col":20,"end_line":5,"heuristic_kind":"unique_name","kwarg_names":[],"line":5,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Both.slot"	{"arg_count":0,"col":24,"end_col":30,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Both.turn@5"	{"arg_count":0,"col":4,"end_col":10,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Box.pour"	{"arg_count":0,"col":34,"end_col":40,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Box.size"	{"arg_count":0,"col":4,"end_col":10,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Cup.stay"	{"arg_count":0,"col":84,"end_col":90,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.kit.Tub.size"	{"arg_count":0,"col":54,"end_col":60,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.g"	Method	"demo.kit.Base.pour"	{"arg_count":0,"col":43,"end_col":49,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.kit"	{}
+E	DEFINES	Function	"demo.kit.Fn"	Function	"demo.kit.Fn.help"	{}
+E	DEFINES	Function	"demo.kit.Fn"	Function	"demo.kit.Fn.run"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.g"	{}
+E	DEFINES	Module	"demo.kit"	Class	"demo.kit.Base"	{}
+E	DEFINES	Module	"demo.kit"	Class	"demo.kit.Both"	{}
+E	DEFINES	Module	"demo.kit"	Class	"demo.kit.Box"	{}
+E	DEFINES	Module	"demo.kit"	Class	"demo.kit.Key"	{}
+E	DEFINES	Module	"demo.kit"	Class	"demo.kit.Tub"	{}
+E	DEFINES	Module	"demo.kit"	Function	"demo.kit.Fn"	{}
+E	DEFINES	Module	"demo.kit"	Interface	"demo.kit.Cup"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Base"	Method	"demo.kit.Base.fill"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Base"	Method	"demo.kit.Base.open"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Base"	Method	"demo.kit.Base.pour"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Base"	Method	"demo.kit.Base.size"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Base"	Method	"demo.kit.Base.stay"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Both"	Method	"demo.kit.Both.only"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Both"	Method	"demo.kit.Both.slot"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Both"	Method	"demo.kit.Both.turn"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Both"	Method	"demo.kit.Both.turn@5"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Box"	Method	"demo.kit.Box.open"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Box"	Method	"demo.kit.Box.pour"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Box"	Method	"demo.kit.Box.size"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Key"	Method	"demo.kit.Key.'open'"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Key"	Method	"demo.kit.Key.['size']"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Tub"	Method	"demo.kit.Tub.size"	{}
+E	DEFINES_METHOD	Interface	"demo.kit.Cup"	Method	"demo.kit.Cup.stay"	{}
+E	HAS_FIELD	Class	"demo.kit.Both"	Field	"demo.kit.Both.slot"	{}
+E	HAS_FIELD	Class	"demo.kit.Box"	Field	"demo.kit.Box.fill"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.2"	{"index":2}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.3"	{"index":3}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.4"	{"index":4}
+E	HAS_PARAMETER	Function	"demo.a.g"	Parameter	"demo.a.g.0"	{"index":0}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"Base","col":0,"end_col":59,"end_line":1,"imported_name":"Base","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"Both","col":0,"end_col":59,"end_line":1,"imported_name":"Both","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"Box","col":0,"end_col":59,"end_line":1,"imported_name":"Box","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"Cup","col":0,"end_col":59,"end_line":1,"imported_name":"Cup","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"Fn","col":0,"end_col":59,"end_line":1,"imported_name":"Fn","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"Key","col":0,"end_col":59,"end_line":1,"imported_name":"Key","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"Tub","col":0,"end_col":59,"end_line":1,"imported_name":"Tub","line":1}
+E	INHERITS	Class	"demo.kit.Box"	Class	"demo.kit.Base"	{"base_index":0,"col":25,"end_col":29,"end_line":2,"line":2}
+E	INHERITS	Class	"demo.kit.Key"	Class	"demo.kit.Base"	{"base_index":0,"col":25,"end_col":29,"end_line":6,"line":6}
+E	INHERITS	Class	"demo.kit.Tub"	Class	"demo.kit.Base"	{"base_index":0,"col":34,"end_col":38,"end_line":3,"line":3}
+E	INHERITS	Interface	"demo.kit.Cup"	Class	"demo.kit.Base"	{"base_index":0,"col":29,"end_col":33,"end_line":4,"line":4}
+E	OF_TYPE	Parameter	"demo.a.f.0"	Class	"demo.kit.Box"	{}
+E	OF_TYPE	Parameter	"demo.a.f.1"	Class	"demo.kit.Tub"	{}
+E	OF_TYPE	Parameter	"demo.a.f.2"	Interface	"demo.kit.Cup"	{}
+E	OF_TYPE	Parameter	"demo.a.f.3"	Class	"demo.kit.Both"	{}
+E	OF_TYPE	Parameter	"demo.a.g.0"	Class	"demo.kit.Key"	{}
+E	OVERRIDES	Method	"demo.kit.Box.open"	Method	"demo.kit.Base.open"	{}
+E	OVERRIDES	Method	"demo.kit.Box.pour"	Method	"demo.kit.Base.pour"	{}
+E	OVERRIDES	Method	"demo.kit.Box.size"	Method	"demo.kit.Base.size"	{}
+E	OVERRIDES	Method	"demo.kit.Cup.stay"	Method	"demo.kit.Base.stay"	{}
+E	OVERRIDES	Method	"demo.kit.Tub.size"	Method	"demo.kit.Base.size"	{}
+E	REFERENCES	Function	"demo.a.f"	Method	"demo.kit.Box.pour"	{"col":32,"end_col":38,"end_line":4,"line":4,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kit"	Function	"demo.kit.Fn.run"	{"col":19,"end_col":33,"end_line":8,"line":8,"resolution":"exact"}
+N	Class	"demo.kit.Base"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:1bd1083cfa72d609a5137097388d41bba68e4dafce1de89b6b151079c43f7a3f","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Base","path":"kit.ts","start_col":7,"start_line":1}
+N	Class	"demo.kit.Both"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:d757492abde262f189c613a3d53f795d85c219ea8cf1ed2ad47f1e3cf0c05b6f","decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"Both","path":"kit.ts","start_col":7,"start_line":5}
+N	Class	"demo.kit.Box"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:82d2f9cf1ffe029f86f8f25446e656505490a098b4e3132877080e37db22cbc8","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Box","path":"kit.ts","start_col":7,"start_line":2}
+N	Class	"demo.kit.Key"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:f04a9f7d28926bb04420b149af8b91c45f39b51cdd83294e77dc90f7d307d898","decorators":[],"end_line":6,"is_exported":true,"modifiers":["export"],"name":"Key","path":"kit.ts","start_col":7,"start_line":6}
+N	Class	"demo.kit.Tub"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:724fc2bcbb7989a36bf02ae6049aba2f00338f29f5111ac68175b7ed74e28522","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","abstract"],"name":"Tub","path":"kit.ts","start_col":7,"start_line":3}
+N	Field	"demo.kit.Both.slot"	{"absolute_path":"<root>/kit.ts","is_static":true,"modifiers":["static"],"name":"slot","path":"kit.ts","start_col":71,"start_line":5}
+N	Field	"demo.kit.Box.fill"	{"absolute_path":"<root>/kit.ts","is_static":false,"modifiers":[],"name":"fill","path":"kit.ts","start_col":59,"start_line":2}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:e2cb192e79371a9dec3bb504de9b5d0469dd6eebbf34f24e3a642ebf526d669a","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"4faf0d6cc5e0aa72","ast_fingerprint_nodes":91,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":["Box","Tub","Cup","Both","Fn"],"path":"a.ts","positional_params":["a","b","c","d","e"],"start_col":0,"start_line":3}
+N	Function	"demo.a.g"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:41ff941ea04816112599881bd110a9e0200158ac6a65da74712ea7b551a85b16","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"0df03f308fcd0414","ast_fingerprint_nodes":19,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"g","name_start_col":9,"name_start_line":2,"param_types":["Key"],"path":"a.ts","positional_params":["a"],"start_col":0,"start_line":2}
+N	Function	"demo.kit.Fn"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:aab504a016812633fea82625b63f38a146ccba955a5ba8f6f45c8b797e8fafc7","ast_branch_fingerprints":["d77c9bdc932103f5"],"ast_fingerprint":"94c4bf4a294581ba","ast_fingerprint_nodes":6,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["export"],"name":"Fn","name_start_col":16,"name_start_line":7,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":7,"start_line":7}
+N	Function	"demo.kit.Fn.help"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:2e2b373294c9d73a6d1ab9305f15d1c1bc4f499cd26ee27ac66d8eaa06c4b7b4","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"help","name_start_col":32,"name_start_line":7,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":23,"start_line":7}
+N	Function	"demo.kit.Fn.run"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:9ab5bb91e150b642e2c22d851ce5b86640d647437615da9e18d9f0f80ff6ded8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":8,"is_exported":false,"modifiers":[],"name":"run","name_start_col":19,"name_start_line":8,"path":"kit.ts","positional_params":[],"start_col":19,"start_line":8}
+N	Interface	"demo.kit.Cup"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:85f7fc50ea33a13af6e8a9eec4a6249e0e3616f31f0d8885c1cf30ab3463d6b4","decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"Cup","path":"kit.ts","start_col":7,"start_line":4}
+N	Method	"demo.kit.Base.fill"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:487f059524abea45d7bb1a8511749e9565bdbbc58e342b83a4450d001ae40bda","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"fill","name_start_col":40,"name_start_line":1,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":40,"start_line":1}
+N	Method	"demo.kit.Base.open"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:fb6f488cced9543df546aa4c015aee638647595a687f19b96e2aee564a9b49f7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"open","name_start_col":30,"name_start_line":1,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":30,"start_line":1}
+N	Method	"demo.kit.Base.pour"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:6b7740c460059a49c8aa2088766ed7d42d1c851ef86a645b5ef9501d4b3abceb","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"pour","name_start_col":50,"name_start_line":1,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":50,"start_line":1}
+N	Method	"demo.kit.Base.size"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:065385e3c61ad3cc71b5ebcdf82a5cbbd1199f86bcaabd1c56e53ddcba656b69","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"size","name_start_col":20,"name_start_line":1,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":20,"start_line":1}
+N	Method	"demo.kit.Base.stay"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:1a508dd558a3a1ebfc87b792bc68907f494eada94c841d4d12d8a09ed67de509","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"stay","name_start_col":60,"name_start_line":1,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":60,"start_line":1}
+N	Method	"demo.kit.Both.only"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:3d68e478444d428eaa3ab22eff4dac545cf788f6166397a4f1b32a942df70a81","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["static"],"name":"only","name_start_col":54,"name_start_line":5,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":47,"start_line":5}
+N	Method	"demo.kit.Both.slot"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:4246befc7ff9be6540a20e023619cfa4843e73ddb90de3e8771b1e71fe292127","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"slot","name_start_col":81,"name_start_line":5,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":81,"start_line":5}
+N	Method	"demo.kit.Both.turn"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:2e65a615d997e2c822af0f6cdf32245a90511c9cd09fc6e649a0ee516032e943","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["static"],"name":"turn","name_start_col":27,"name_start_line":5,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":20,"start_line":5}
+N	Method	"demo.kit.Both.turn@5"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:dfd28477e0c5958a7590daa32fa25261202f4776c71ed86a05f0fb189d2da784","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"turn","name_start_col":37,"name_start_line":5,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":37,"start_line":5}
+N	Method	"demo.kit.Box.open"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:6b0547a44281a9b131b639439f46f8466eafea14b5ef88dcdd0d4a017c6ac5f6","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["static"],"name":"open","name_start_col":49,"name_start_line":2,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":42,"start_line":2}
+N	Method	"demo.kit.Box.pour"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:4f48fb41c248c3499b73784dc82b7cc99b56d1580bef3a19e05f56ac27eec74d","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"is_property":true,"modifiers":["get"],"name":"pour","name_start_col":73,"name_start_line":2,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":69,"start_line":2}
+N	Method	"demo.kit.Box.size"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:065385e3c61ad3cc71b5ebcdf82a5cbbd1199f86bcaabd1c56e53ddcba656b69","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"size","name_start_col":32,"name_start_line":2,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":32,"start_line":2}
+N	Method	"demo.kit.Cup.stay"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:435fba2a7a51183e9aead8f2bd3611571938a390a76688bdf0af723b1f8a0877","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"stay","name_start_col":36,"name_start_line":4,"param_types":[],"path":"kit.ts","return_type":"void","start_col":36,"start_line":4}
+N	Method	"demo.kit.Key.'open'"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:f9c974bc32ab8081f636a96954493c85eff90a46aa33cce37024d583b87ec133","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"'open'","name_start_col":46,"name_start_line":6,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":46,"start_line":6}
+N	Method	"demo.kit.Key.['size']"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:ab0198eaf297927928c2866d65dfad6cddb51a0f7272aa4bac5bee0ee6ef9ee3","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"['size']","name_start_col":32,"name_start_line":6,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":32,"start_line":6}
+N	Method	"demo.kit.Tub.size"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:e754760a12f90056af9fa8a71a0819926a9652c46d123f6e0497e95df3c3bf35","decorators":[],"end_line":3,"is_exported":true,"modifiers":["abstract"],"name":"size","name_start_col":50,"name_start_line":3,"param_types":[],"path":"kit.ts","return_type":"void","start_col":41,"start_line":3}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"54ab11dffcd4a08d31cd8e0c0e4e771f08d4b1248d5f3a5053f9d89a60ea734b","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.kit"	{"absolute_path":"<root>/kit.ts","flow_covered":true,"interface_fingerprint":"fb9aa19e73a1037a6f64c880a80a8ab8cd7e8607bfa939d52ee413a27c2a0c9f","name":"kit.ts","path":"kit.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"a.ts","start_col":11,"start_line":3,"type_name":"Box"}
+N	Parameter	"demo.a.f.1"	{"absolute_path":"<root>/a.ts","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"a.ts","start_col":19,"start_line":3,"type_name":"Tub"}
+N	Parameter	"demo.a.f.2"	{"absolute_path":"<root>/a.ts","has_default":false,"index":2,"is_variadic":false,"name":"c","path":"a.ts","start_col":27,"start_line":3,"type_name":"Cup"}
+N	Parameter	"demo.a.f.3"	{"absolute_path":"<root>/a.ts","has_default":false,"index":3,"is_variadic":false,"name":"d","path":"a.ts","start_col":35,"start_line":3,"type_name":"Both"}
+N	Parameter	"demo.a.f.4"	{"absolute_path":"<root>/a.ts","has_default":false,"index":4,"is_variadic":false,"name":"e","path":"a.ts","start_col":44,"start_line":3,"type_name":"Fn"}
+N	Parameter	"demo.a.g.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"a.ts","start_col":11,"start_line":2,"type_name":"Key"}

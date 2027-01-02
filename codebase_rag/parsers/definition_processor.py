@@ -23,7 +23,6 @@ from ..types_defs import (
     GoBuildConstraint,
     GoInterfaceDecl,
     GoMethodSpec,
-    JsTsModuleTables,
     PendingTypeFact,
     PropertyDict,
     RustTraitImpl,
@@ -49,8 +48,6 @@ from .generated import generated_props
 from .handlers import get_handler
 from .interface_fingerprint import interface_fingerprint
 from .java_generated import generator_hint
-from .js_ts.ingest import JsTsIngestMixin
-from .js_ts.overloads import folded_overload_signatures, implementation_signatures
 from .jvm_manifests import ParsedBuildFiles
 from .lean.recovery import lost_lean_declarations
 from .module_docstring import extract_module_docstring
@@ -61,7 +58,6 @@ from .py.descriptors import property_decorator
 from .py.overloads import folded_overload_stubs
 from .sql_recovery import lost_sql_functions
 from .utils import (
-    get_function_captures,
     safe_decode_with_fallback,
     sorted_captures,
 )
@@ -76,40 +72,9 @@ if TYPE_CHECKING:
 from .io_access import FLOW_REGISTERED_LANGUAGES
 
 
-def _signature_docstring(node: ASTNode, language: cs.SupportedLanguage) -> str | None:
-    # A TypeScript overload set is documented on its signatures, the part a
-    # caller sees, and they fold into the implementation's node (issue
-    # #2457): with no doc of its own, the function keeps the first one.
-    if language not in (cs.SupportedLanguage.TS, cs.SupportedLanguage.TSX):
-        return None
-    return next(
-        (
-            doc
-            for signature in implementation_signatures(node)
-            if (doc := extract_definition_docstring(signature, language))
-        ),
-        None,
-    )
-
-
-def _ts_folded_overloads(
-    root_node: ASTNode,
-    language: cs.SupportedLanguage,
-    queries: Mapping[cs.SupportedLanguage, LanguageQueries],
-    combined_captures: dict[str, list] | None,
-) -> frozenset[int]:
-    # The signatures are function captures, so the passes that register them
-    # read the same nodes this folds.
-    if combined_captures is None:
-        found = get_function_captures(root_node, language, queries)
-        combined_captures = found.captures if found else {}
-    return folded_overload_signatures(combined_captures.get(cs.CAPTURE_FUNCTION, ()))
-
-
 class DefinitionProcessor(
     FunctionIngestMixin,
     ClassIngestMixin,
-    JsTsIngestMixin,
 ):
     _handler: LanguageHandler
 
@@ -407,9 +372,6 @@ class DefinitionProcessor(
         self._deferred_cpp_containment: list = []
         self._deferred_parent_links: list = []
         self._deferred_forward_decls: list = []
-        # Unnamed JS/TS function expressions held back until the named
-        # JS passes have claimed their spans (one node per source function).
-        self._deferred_js_anonymous: list = []
         self._deferred_rust_body_local: list = []
         # Macro-invocation-shaped C++ nodes held until every class (incl.
         # rehydrated ones) is known; resolve_deferred_cpp_artifacts decides
@@ -824,28 +786,6 @@ class DefinitionProcessor(
                 queries,
                 pre_captures=combined_captures,
             )
-            if language in cs.JS_TS_LANGUAGES:
-                self._ingest_missing_import_patterns(
-                    root_node, module_qn, language, queries
-                )
-                # Written AFTER parse_imports, which is what fills the set, and
-                # unconditionally rather than only when non-empty: the node
-                # already exists from the batch above, so the flush MERGEs and
-                # `SET n += props`, which updates a property but never removes
-                # one. Writing the empty list is therefore the only way a
-                # re-parse can CLEAR specifiers whose target now exists
-                # (issue #1714).
-                self.ingestor.ensure_node_batch(
-                    cs.NodeLabel.MODULE,
-                    {
-                        cs.KEY_QUALIFIED_NAME: module_qn,
-                        cs.KEY_UNRESOLVED_SPECIFIERS: sorted(
-                            self.import_processor.unresolved_specifiers.get(
-                                module_qn, ()
-                            )
-                        ),
-                    },
-                )
             if language == cs.SupportedLanguage.CPP:
                 self._ingest_cpp_module_declarations(root_node, module_qn, file_path)
                 CppTypeInferenceEngine().collect_type_aliases(
@@ -900,10 +840,6 @@ class DefinitionProcessor(
                 )
             if language == cs.SupportedLanguage.RUST:
                 self._finalise_rust_file(module_qn, root_node)
-            if language in cs.JS_TS_LANGUAGES:
-                self._ingest_js_ts_module_extras(
-                    root_node, module_qn, language, queries
-                )
 
             return (root_node, language)
 
@@ -1106,41 +1042,6 @@ class DefinitionProcessor(
         match language:
             case cs.SupportedLanguage.PYTHON:
                 self.folded_overloads[module_qn] = folded_overload_stubs(root_node)
-            case cs.SupportedLanguage.TS | cs.SupportedLanguage.TSX:
-                self.folded_overloads[module_qn] = _ts_folded_overloads(
-                    root_node, language, queries, combined_captures
-                )
-
-    def recover_js_ts_tables(
-        self,
-        root_node: ASTNode,
-        module_qn: str,
-        language: cs.SupportedLanguage,
-        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
-        tables: JsTsModuleTables,
-    ) -> None:
-        """Fill what `tables` lacks of a JS/TS module pass 2 records as it
-        parses the module: its default and CommonJS exports and its folded
-        overloads, read off its tree without registering or writing
-        anything, for a reader beside the run that needs them of a module
-        the run did not parse (an incremental run's hand-off)."""
-        if module_qn not in tables.default_exports and (
-            target := self.esm_default_export_target(root_node, module_qn)
-        ):
-            tables.default_exports[module_qn] = target
-        if module_qn not in tables.commonjs_exports and (
-            target := self.commonjs_direct_export_target(
-                root_node, module_qn, language, queries
-            )
-        ):
-            tables.commonjs_exports[module_qn] = target
-        if module_qn not in tables.overloads and language in (
-            cs.SupportedLanguage.TS,
-            cs.SupportedLanguage.TSX,
-        ):
-            tables.overloads[module_qn] = _ts_folded_overloads(
-                root_node, language, queries, None
-            )
 
     def _file_combined_captures(
         self,
@@ -1213,30 +1114,6 @@ class DefinitionProcessor(
         # arbitration decides key ownership across all files.
         self.import_processor.retract_rust_mod_scope_uses(module_qn)
 
-    def _ingest_js_ts_module_extras(
-        self,
-        root_node: ASTNode,
-        module_qn: str,
-        language: cs.SupportedLanguage,
-        queries: Mapping[cs.SupportedLanguage, LanguageQueries],
-    ) -> None:
-        self._ingest_object_literal_methods(root_node, module_qn, language, queries)
-        self._ingest_commonjs_exports(root_node, module_qn, language, queries)
-        self._ingest_es6_exports(root_node, module_qn, language, queries)
-        self._ingest_assignment_arrow_functions(root_node, module_qn, language, queries)
-        self._ingest_prototype_inheritance(root_node, module_qn, language, queries)
-        # Named passes above have claimed their function nodes;
-        # only genuinely anonymous spans (callbacks, IIFEs) still
-        # need their held-back registration.
-        self._flush_deferred_js_anonymous()
-        # Direct module.exports functions finalise by SPAN now that
-        # every node's minted qn is recorded.
-        self._finalise_direct_module_exports(
-            module_qn, self._pending_direct_module_exports
-        )
-        self._pending_direct_module_exports = []
-        self.record_esm_default_export(root_node, module_qn)
-
     def process_dependencies(self, filepath: Path) -> None:
         logger.debug(f"  Parsing dependency file: {filepath}")
 
@@ -1305,9 +1182,7 @@ class DefinitionProcessor(
         with nothing failing.
         """
         if language != cs.SupportedLanguage.PYTHON:
-            return extract_definition_docstring(node, language) or _signature_docstring(
-                node, language
-            )
+            return extract_definition_docstring(node, language)
         if node.type == cs.TS_PY_MODULE:
             # A module node has no `body` field: its statements are direct
             # children, one level shallower than a class or function body.

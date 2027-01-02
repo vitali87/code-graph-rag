@@ -18,6 +18,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::engine::checkout_read::read_checkout_bytes;
+
 use super::package::root_package_clause;
 
 const SLASH: char = '/';
@@ -110,10 +112,7 @@ fn has_importable_root_package(anchor: &Path) -> bool {
         if suffix_at.map(|at| &name[at..]) != Some(GO_SUFFIX) {
             return false;
         }
-        if !fs::metadata(&path).is_ok_and(|meta| meta.is_file()) {
-            return false;
-        }
-        let Ok(bytes) = fs::read(&path) else {
+        let Ok(bytes) = read_checkout_bytes(anchor, &path, true, usize::MAX) else {
             return false;
         };
         let Ok(text) = String::from_utf8(bytes) else {
