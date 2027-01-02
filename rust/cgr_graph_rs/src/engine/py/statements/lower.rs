@@ -90,7 +90,6 @@ const PATTERN_LISTS: [&str; 4] = [
 ];
 const FIELD_ALTERNATIVE: &str = "alternative";
 const FIELD_KEY: &str = "key";
-const DICT_PATTERN: &str = "dict_pattern";
 
 /// What stands around the node being made.
 #[derive(Debug, Clone, Copy, Default)]
@@ -1191,7 +1190,7 @@ impl<'t> Lowering<'t> {
                     binds.push(self.spelled(Some(*name)));
                 }
             }
-            (DICT_PATTERN, _) => return self.mapping(node, &parts, binds),
+            (py::DICT_PATTERN, _) => return self.mapping(node, &parts, binds),
             (py::KEYWORD_PATTERN, [_, values @ ..]) => self.patterns(values, binds),
             (py::CLASS_PATTERN, parts) => {
                 let named = parts.len().min(1);

@@ -48,6 +48,7 @@ names! {
         DECORATOR = "decorator",
         DEFAULT_PARAMETER = "default_parameter",
         DELETE_STATEMENT = "delete_statement",
+        DICT_PATTERN = "dict_pattern",
         DICTIONARY = "dictionary",
         DICTIONARY_COMPREHENSION = "dictionary_comprehension",
         DICTIONARY_SPLAT = "dictionary_splat",
