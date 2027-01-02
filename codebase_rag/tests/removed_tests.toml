@@ -97034,3 +97034,9 @@ test = "rust/cgr_graph_rs/src/engine/merge/tests.rs::a_suffixed_claim_overwrites
 replaced_by = ["rust/cgr_graph_rs/src/engine/merge/tests.rs::a_claim_takes_its_suffix_again_until_the_name_is_free"]
 reason = "Checked that a file told apart by its extension takes a name another file holds, as Python's map did. The renamed test checks that each keeps a name of its own."
 pull_request = 4471
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::colliding_module_names_report_dropped_claim_as_unreadable"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::files_whose_told_apart_names_collide_are_all_read"]
+reason = "Checked that a third file that would share a name is reported as unread. The renamed test checks that each of the three keeps a name of its own and is read."
+pull_request = 4471
