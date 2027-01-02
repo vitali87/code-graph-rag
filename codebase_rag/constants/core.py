@@ -523,6 +523,9 @@ PARSER_FINGERPRINT_SOURCE_FILES: tuple[str, ...] = (
     # in a declared-encoding file depends on it (issue #2445).
     "utils/source_encoding.py",
     "utils/component_source.py",
+    # Python's standard library: which imports name a module of it, and which
+    # methods override one of it.
+    "parsers/py_stdlib.txt",
 )
 # The bundled Roslyn C# frontend tool is parser code too, though .cs/.csproj
 # rather than Python: an edit changes the semantic edges it produces, so its

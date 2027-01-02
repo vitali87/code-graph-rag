@@ -117,15 +117,7 @@ from .scala import (
     scan_scala_packages,
 )
 from .scala_frontend.bindings import ScalaBindings
-from .stdlib_extractor import (
-    StdlibCacheStats,
-    StdlibExtractor,
-    clear_stdlib_cache,
-    flush_stdlib_cache,
-    get_stdlib_cache_stats,
-    load_persistent_cache,
-    save_persistent_cache,
-)
+from .stdlib_extractor import StdlibExtractor
 from .systemverilog.imports import Project as SystemVerilogProject
 from .ts_frontend.bindings import TsBindings
 from .utils import (
@@ -3180,8 +3172,6 @@ class ImportProcessor:
         self._is_local_java_import_cached = _is_local_java_import_cached
         self._java_source_root_prefix_cached = _java_source_root_prefix_cached
 
-        load_persistent_cache()
-
     def _resolve_java_source_root_prefix(self, import_path: str) -> str | None:
         # Probe full path + class-file ancestors (static/nested members) under each Java root (#1121, #3750).
         parts = import_path.split(cs.SEPARATOR_DOT)
@@ -3209,12 +3199,6 @@ class ImportProcessor:
             f"{import_path}{cs.SEPARATOR_DOT}{cs.IMPORTED_NAME_WILDCARD}"
         )
 
-    def __del__(self) -> None:
-        try:
-            save_persistent_cache()
-        except Exception:  # noqa: S110 - a destructor must not raise
-            pass
-
     def detached_copy(self) -> Self:
         """A copy whose import state can grow without this one's changing.
 
@@ -3239,18 +3223,6 @@ class ImportProcessor:
             )
         }
         return deepcopy(self, {**shared, **recorded})
-
-    @staticmethod
-    def flush_stdlib_cache() -> None:
-        flush_stdlib_cache()
-
-    @staticmethod
-    def clear_stdlib_cache() -> None:
-        clear_stdlib_cache()
-
-    @staticmethod
-    def get_stdlib_cache_stats() -> StdlibCacheStats:
-        return get_stdlib_cache_stats()
 
     def _clear_module_import_state(self, module_qn: str) -> None:
         """Drop everything a previous parse of this module recorded.

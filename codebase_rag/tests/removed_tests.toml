@@ -11384,7 +11384,7 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_comprehensive_stdlib_introspection.py::test_all_languages_stdlib_consistency"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_dunder_all_subpackages_diamond_and_empty_wildcards", "codebase_rag/tests/test_stdlib_extractor.py::test_extract_module_path_across_languages_and_registry"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_the_table_holds_every_module_of_the_running_python", "codebase_rag/tests/test_stdlib_extractor.py::test_extract_module_path_across_languages_and_registry"]
 reason = "Overlapping stdlib introspection suite covered by static stdlib extractor suite."
 pull_request = 3958
 
@@ -38996,37 +38996,37 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_import_parsing.py::TestImportProcessorCacheUtilities::test_cache_stats_after_clear"
-replaced_by = ["codebase_rag/tests/test_import_parsing.py::test_stdlib_cache_utilities_and_del_safety"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Consolidated 29 ImportProcessor tests into 5 tests covering Python aliases, stdlib cache safety, external module nodes, Rust/JS resolution, and local module caches."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_import_parsing.py::TestImportProcessorCacheUtilities::test_clear_stdlib_cache_does_not_raise"
-replaced_by = ["codebase_rag/tests/test_import_parsing.py::test_stdlib_cache_utilities_and_del_safety"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Consolidated 29 ImportProcessor tests into 5 tests covering Python aliases, stdlib cache safety, external module nodes, Rust/JS resolution, and local module caches."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_import_parsing.py::TestImportProcessorCacheUtilities::test_del_does_not_raise_when_the_cache_save_fails"
-replaced_by = ["codebase_rag/tests/test_import_parsing.py::test_stdlib_cache_utilities_and_del_safety"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Consolidated 29 ImportProcessor tests into 5 tests covering Python aliases, stdlib cache safety, external module nodes, Rust/JS resolution, and local module caches."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_import_parsing.py::TestImportProcessorCacheUtilities::test_flush_stdlib_cache_does_not_raise"
-replaced_by = ["codebase_rag/tests/test_import_parsing.py::test_stdlib_cache_utilities_and_del_safety"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Consolidated 29 ImportProcessor tests into 5 tests covering Python aliases, stdlib cache safety, external module nodes, Rust/JS resolution, and local module caches."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_import_parsing.py::TestImportProcessorCacheUtilities::test_get_stdlib_cache_stats_returns_dict"
-replaced_by = ["codebase_rag/tests/test_import_parsing.py::test_stdlib_cache_utilities_and_del_safety"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Consolidated 29 ImportProcessor tests into 5 tests covering Python aliases, stdlib cache safety, external module nodes, Rust/JS resolution, and local module caches."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_import_parsing.py::TestIsLocalModuleCache::test_is_local_java_import_cache_hits"
-replaced_by = ["codebase_rag/tests/test_import_parsing.py::test_local_module_and_java_import_caches", "codebase_rag/tests/test_import_parsing.py::test_stdlib_cache_utilities_and_del_safety"]
+replaced_by = ["codebase_rag/tests/test_import_parsing.py::test_local_module_and_java_import_caches", "codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Consolidated 29 ImportProcessor tests into 5 tests covering Python aliases, stdlib cache safety, external module nodes, Rust/JS resolution, and local module caches."
 pull_request = 3958
 
@@ -83996,67 +83996,67 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestCacheHelpers::test_cache_stdlib_result_creates_entry"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_cache_ttl_persistence_clear_and_stats", "codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run", "codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestCacheHelpers::test_cache_ttl_expiration"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_cache_ttl_persistence_clear_and_stats"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestCacheHelpers::test_get_cached_stdlib_result_returns_cached_value"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib", "codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading"]
+replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib", "codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestCacheHelpers::test_get_cached_stdlib_result_returns_none_for_missing"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib", "codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading"]
+replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib", "codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestCachePersistence::test_clear_stdlib_cache"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_cache_ttl_persistence_clear_and_stats", "codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run", "codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestCachePersistence::test_flush_stdlib_cache_calls_save"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_cache_ttl_persistence_clear_and_stats", "codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run", "codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestCachePersistence::test_save_and_load_persistent_cache"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_cache_ttl_persistence_clear_and_stats"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestCachePersistenceErrorHandling::test_clear_stdlib_cache_handles_unlink_error"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_cache_ttl_persistence_clear_and_stats", "codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run", "codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestCachePersistenceErrorHandling::test_load_persistent_cache_handles_json_decode_error"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_cache_ttl_persistence_clear_and_stats"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestCachePersistenceErrorHandling::test_load_persistent_cache_handles_missing_file"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_cache_ttl_persistence_clear_and_stats"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestCachePersistenceErrorHandling::test_save_persistent_cache_handles_os_error"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_cache_ttl_persistence_clear_and_stats"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
@@ -84068,7 +84068,7 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestEdgeCases::test_empty_string"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_dunder_all_subpackages_diamond_and_empty_wildcards"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_the_table_holds_every_module_of_the_running_python"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
@@ -84098,7 +84098,7 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestGetStdlibCacheStats::test_returns_correct_stats"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_cache_ttl_persistence_clear_and_stats"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
@@ -84122,7 +84122,7 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestGoExtractorWithMockedSubprocess::test_go_extractor_returns_package_on_successful_introspection"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_inaccessible_package_directory_treated_as_absent", "codebase_rag/tests/test_stdlib_extractor.py::test_installed_namespace_package_and_user_site_packages"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
@@ -84242,7 +84242,7 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorExtractModulePath::test_cpp_std_namespace_entity"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_installed_namespace_package_and_user_site_packages"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
@@ -84296,13 +84296,13 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorExtractModulePath::test_python_stdlib_lowercase_entity"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib", "codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading"]
+replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib", "codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorExtractModulePath::test_python_stdlib_uppercase_entity"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib", "codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading"]
+replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib", "codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
@@ -84326,13 +84326,13 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorExtractModulePath::test_rust_stdlib_all_uppercase"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading", "codebase_rag/tests/test_stdlib_extractor.py::test_dunder_all_subpackages_diamond_and_empty_wildcards"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python", "codebase_rag/tests/test_py_stdlib.py::test_the_table_holds_every_module_of_the_running_python"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorExtractModulePath::test_rust_stdlib_uppercase_entity"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib", "codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading"]
+replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib", "codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
@@ -84350,37 +84350,37 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorStaticSafety::test_companion_stub_package_classifies_native_extension_exports"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_inaccessible_package_directory_treated_as_absent", "codebase_rag/tests/test_stdlib_extractor.py::test_installed_namespace_package_and_user_site_packages"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorStaticSafety::test_deeper_wildcard_visit_does_not_block_shorter_path"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_extract_module_path_across_languages_and_registry", "codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading"]
+replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_extract_module_path_across_languages_and_registry", "codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorStaticSafety::test_dunder_all_namespace_subpackage_resolves_as_submodule"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_dunder_all_subpackages_diamond_and_empty_wildcards", "codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_the_table_holds_every_module_of_the_running_python", "codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorStaticSafety::test_dunder_all_only_subpackages_resolve_as_submodules"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_dunder_all_subpackages_diamond_and_empty_wildcards", "codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_the_table_holds_every_module_of_the_running_python", "codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorStaticSafety::test_enabled_user_site_packages_included_in_static_roots"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_installed_namespace_package_and_user_site_packages", "codebase_rag/tests/test_stdlib_extractor.py::test_a_module_in_a_folder_cgr_may_not_enter_is_no_project_module"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph", "codebase_rag/tests/test_stdlib_extractor.py::test_a_module_in_a_folder_cgr_may_not_enter_is_no_project_module"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorStaticSafety::test_explicit_empty_dunder_all_blocks_wildcard_exports"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_dunder_all_subpackages_diamond_and_empty_wildcards", "codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_the_table_holds_every_module_of_the_running_python", "codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
@@ -84392,19 +84392,19 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorStaticSafety::test_inaccessible_package_directory_treated_as_absent"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_inaccessible_package_directory_treated_as_absent", "codebase_rag/tests/test_stdlib_extractor.py::test_installed_namespace_package_and_user_site_packages"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorStaticSafety::test_installed_namespace_package_keeps_full_module_path"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_installed_namespace_package_and_user_site_packages", "codebase_rag/tests/test_stdlib_extractor.py::test_extract_module_path_across_languages_and_registry"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph", "codebase_rag/tests/test_stdlib_extractor.py::test_extract_module_path_across_languages_and_registry"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorStaticSafety::test_installed_third_party_packages_classify_statically_without_exec"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_installed_third_party_and_companion_stubs_classify_statically", "codebase_rag/tests/test_stdlib_extractor.py::test_installed_namespace_package_and_user_site_packages"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
@@ -84434,31 +84434,31 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorStaticSafety::test_real_installed_dependencies_classify_lowercase_exports"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_installed_third_party_and_companion_stubs_classify_statically", "codebase_rag/tests/test_stdlib_extractor.py::test_installed_namespace_package_and_user_site_packages"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorStaticSafety::test_stdlib_reexports_and_shadowed_bindings_resolve_without_loading"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading", "codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python", "codebase_rag/tests/test_stdlib_extractor.py::test_python_extraction_never_imports_repo_or_side_effect_stdlib"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorStaticSafety::test_wildcard_import_honors_source_module_dunder_all"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading", "codebase_rag/tests/test_stdlib_extractor.py::test_dunder_all_subpackages_diamond_and_empty_wildcards"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python", "codebase_rag/tests/test_py_stdlib.py::test_the_table_holds_every_module_of_the_running_python"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorWithMockedSubprocesses::test_js_stdlib_lowercase_entity_without_node"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading", "codebase_rag/tests/test_stdlib_extractor.py::test_js_lua_go_never_spawn_subprocesses_or_run_repo_code"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python", "codebase_rag/tests/test_stdlib_extractor.py::test_js_lua_go_never_spawn_subprocesses_or_run_repo_code"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::TestStdlibExtractorWithMockedSubprocesses::test_js_stdlib_uppercase_entity_without_node"
-replaced_by = ["codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading", "codebase_rag/tests/test_stdlib_extractor.py::test_js_lua_go_never_spawn_subprocesses_or_run_repo_code"]
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python", "codebase_rag/tests/test_stdlib_extractor.py::test_js_lua_go_never_spawn_subprocesses_or_run_repo_code"]
 reason = "Trimmed mocked cache/tool-check internals from 84 tests down to 11 core behavioral tests."
 pull_request = 3958
 
@@ -96962,3 +96962,57 @@ test = "codebase_rag/tests/test_ts_reexport_visibility.py::test_commonjs_module_
 replaced_by = ["codebase_rag/tests/test_ts_reexport_visibility.py::test_which_sources_the_edit_tools_read_as_commonjs", "rust/cgr_graph_rs/src/engine/js_ts/commonjs/tests.rs::an_es_module_or_one_publishing_nothing_is_not_commonjs", "rust/cgr_graph_rs/src/engine/js_ts/commonjs/tests.rs::each_form_of_publishing_names_the_modules_own_bindings"]
 reason = "Asked Python's reading of CommonJS modules, which is deleted. The replacements ask the engine the same of the same sources."
 pull_request = 4421
+
+[[removed]]
+test = "codebase_rag/tests/test_import_parsing.py::test_stdlib_cache_utilities_and_del_safety"
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
+reason = "Checked that the stdlib cache can be read, cleared and written, and that the destructor that wrote it survives a full disk. The cache and the destructor are gone; the replacement checks that nothing is written and nothing is left to run."
+pull_request = 4422
+
+[[removed]]
+test = "codebase_rag/tests/test_import_parsing.py::test_import_processor_del_inside_loguru_sink_does_not_reenter_logger"
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
+reason = "Checked that the destructor that wrote the stdlib cache logs nothing while the logger holds its lock. The replacement checks that there is no destructor and no cache file."
+pull_request = 4422
+
+[[removed]]
+test = "codebase_rag/tests/test_stdlib_extractor.py::test_cache_ttl_persistence_clear_and_stats"
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
+reason = "Checked how long the stdlib cache holds an answer, and its file. The answers come from a checked-in table, and the replacement checks that nothing is kept."
+pull_request = 4422
+
+[[removed]]
+test = "codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading"
+replaced_by = [
+    "codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python",
+    "codebase_rag/tests/test_py_stdlib.py::test_the_interpreter_is_not_asked",
+]
+reason = "Checked that names the standard library re-exports are found in its sources without importing them. The table holds the modules, so whatever else a path names is defined in one: the first replacement checks such names, the second that nothing is imported."
+pull_request = 4422
+
+[[removed]]
+test = "codebase_rag/tests/test_stdlib_extractor.py::test_installed_third_party_and_companion_stubs_classify_statically"
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph"]
+reason = "Checked that names of installed third-party packages are found in their sources. Those are read no more: the replacement checks that an installed package changes no graph."
+pull_request = 4422
+
+[[removed]]
+test = "codebase_rag/tests/test_stdlib_extractor.py::test_inaccessible_package_directory_treated_as_absent"
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph"]
+reason = "Checked that a folder of site-packages cgr may not read counts as absent. No folder there is read: the replacement checks that an installed package changes no graph."
+pull_request = 4422
+
+[[removed]]
+test = "codebase_rag/tests/test_stdlib_extractor.py::test_dunder_all_subpackages_diamond_and_empty_wildcards"
+replaced_by = [
+    "codebase_rag/tests/test_py_stdlib.py::test_the_table_holds_every_module_of_the_running_python",
+    "codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python",
+]
+reason = "Checked how __all__ and star imports in a package's source decide between a submodule and a name. The generator lists the modules themselves: the replacements check that the table has each one and what paths through packages name."
+pull_request = 4422
+
+[[removed]]
+test = "codebase_rag/tests/test_stdlib_extractor.py::test_installed_namespace_package_and_user_site_packages"
+replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph"]
+reason = "Checked that namespace packages and the user's site-packages are read. Neither is: the replacement checks that an installed package changes no graph."
+pull_request = 4422

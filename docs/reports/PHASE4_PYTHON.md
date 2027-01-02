@@ -516,16 +516,24 @@ depend on one anyway. The same repository gives a different graph:
 Step 0 changes Python's engine first, so the reference graphs and answers
 record the new behaviour before any Python code moves.
 
-- **The standard library becomes a table.** A script generates it from each
-  CPython release cgr supports and checks it in. Today that is 3.12, 3.13
-  and 3.14 (`requires-python >=3.12`). It holds:
-  - each module's top-level names and submodules, read statically as
-    `_collect_module_exports_recursive` reads them, C extensions included;
-  - each builtin and standard-library class's members (`dir()`).
+- **The standard library becomes a table.** A script
+  (`scripts/generate_python_stdlib.py`) generates it from each CPython
+  release cgr supports and it is checked in
+  (`codebase_rag/parsers/py_stdlib.txt`). Today that is 3.12, 3.13 and 3.14
+  (`requires-python >=3.12`). It holds:
+  - every module's name, C extensions and other platforms' modules
+    included, and the few names a package binds to something else than its
+    submodule (`unittest.main`). What a path names is its module when the
+    table has it, else something its parent defines, so a module's other
+    names need no line;
+  - each builtin class and each class of a public module, private ones like
+    `argparse._SubParsersAction` included: its bases, the names its body
+    binds, and the other paths it is imported by.
 
-  A module is in the table if any of those releases has it, with its names
-  from the newest that does. Both engines read the same table. Its size is
-  measured in step 0; it is compressed into the crate.
+  A module or class is in the table if any of those releases has it, a class
+  with the bases of the newest that does and the names of all of them. Both
+  engines read the same table. It is 367 KB, 82 KB compressed, and read in
+  10 ms.
 - **No `site-packages` is read.** A third-party import is classified by the
   rule an uninstalled one meets today: a name that starts upper-case is
   something its module defines; any other name is a submodule. That moves
@@ -1367,6 +1375,8 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      - no `site-packages` read;
      - the cache file and its TTL deleted;
      - a breaking-change note.
+
+     Done in #4422.
 
      *Tests:* one snippet importing a module only 3.12 has, one only 3.13
      has, and an installed third-party package. Each gives the same graph

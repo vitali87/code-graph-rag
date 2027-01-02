@@ -119,6 +119,7 @@ exclude = ["*.tests", "*.tests.*"]
 [tool.setuptools.package-data]
 codebase_rag = [
     "docker-compose.yaml",
+    "parsers/py_stdlib.txt",
     "parsers/csharp_frontend/roslyn/*.cs",
     "parsers/csharp_frontend/roslyn/*.csproj",
     "parsers/go_frontend/gotypes/*.go",
