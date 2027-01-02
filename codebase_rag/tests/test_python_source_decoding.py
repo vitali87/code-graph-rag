@@ -26,12 +26,11 @@ from codebase_rag import constants as cs
 from codebase_rag.language_spec import get_language_for_extension
 from codebase_rag.utils import source_encoding
 from codebase_rag.utils.source_encoding import encoded_source
+from scripts.generate_xml_charsets import NOT_THE_SAME_IN_EVERY_PYTHON
 
 _PATH = Path("m.py")
 _PYTHON = cs.SupportedLanguage.PYTHON
 _ENGINE = source_encoding._engine_python_source
-# Python 3.13 corrected one byte of it, so Python's own codec reads it.
-_OTHER_IN_OLDER_PYTHONS = {"palmos"}
 
 
 @pytest.fixture(autouse=True)
@@ -112,7 +111,7 @@ def test_the_codecs_are_told_apart() -> None:
 
 
 def test_every_byte_of_a_single_byte_codec_is_pythons() -> None:
-    for name, module in SINGLE_BYTE.items():
+    for name in SINGLE_BYTE:
         for byte in range(256):
             source = _declares(name, bytes([byte]))
             try:
@@ -120,7 +119,9 @@ def test_every_byte_of_a_single_byte_codec_is_pythons() -> None:
             except UnicodeDecodeError:
                 expected = None
             found = _ENGINE(source)
-            if module in _OTHER_IN_OLDER_PYTHONS:
+            # Left to Python's own codec, as another Python lacks the name or
+            # reads a byte of it otherwise.
+            if name in NOT_THE_SAME_IN_EVERY_PYTHON:
                 expected = None
             assert found == expected, (name, hex(byte))
 
