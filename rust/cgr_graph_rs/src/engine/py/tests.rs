@@ -35,8 +35,11 @@ impl Interpreter for Stub {
         (path == "asked.py").then(|| b"def told(): pass\n".to_vec())
     }
 
-    fn is_word(&self, character: char) -> bool {
-        character.is_alphanumeric()
+    fn holds(&self, test: Test, text: &str) -> bool {
+        match test {
+            Test::Alphanumeric | Test::Identifier => text.chars().all(char::is_alphanumeric),
+            Test::Decimal => text.chars().all(char::is_numeric),
+        }
     }
 }
 
@@ -56,11 +59,13 @@ fn read_with(source: &str, no_local_methods: bool) -> Vec<NodeRow> {
         interface: None,
         library: Library::default(),
         no_local_methods,
+        groups: Groups::default(),
     };
     let reading = Reading {
         path: "pkg/m.py",
         rules: &walk,
-        names: &Stub,
+        interpreter: &Stub,
+        mapping: &[],
     };
     let extracted = extract(parse(source).root_node(), source.as_bytes(), &reading);
     let file = PythonFile {
@@ -73,6 +78,8 @@ fn read_with(source: &str, no_local_methods: bool) -> Vec<NodeRow> {
         bindings: bindings::ImportTables::default(),
         runtime: None,
         parents: Vec::new(),
+        members: Vec::new(),
+        pending: Pending::default(),
     };
     Unnamed { file, extracted }
         .named(&mut Registry::default(), &Library::default(), true)
@@ -316,6 +323,7 @@ fn the_read_keeps_the_order_and_leaves_out_what_it_cannot_read() {
         interface: None,
         library: Library::default(),
         no_local_methods: false,
+        groups: Groups::default(),
     };
 
     let (files, layout) = (Files::new(&scratch.0), Layout::default());

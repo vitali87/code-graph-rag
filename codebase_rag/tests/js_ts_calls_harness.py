@@ -147,7 +147,7 @@ class FoldedBeside:
         modules = updater.factory.definition_processor.module_qn_to_file_path
         claims = updater._engine_claims(files)
         held = js_ts_engine.held_names(updater.function_registry, modules)
-        groups = updater._js_ts_member_groups()
+        groups = updater._engine_member_groups()
         self._sources = {
             key: path.read_bytes()
             for path, key in files

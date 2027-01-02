@@ -1670,10 +1670,21 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      and held pass 2's back in a gate until then, and the gate went two steps
      later, when pass 2 parsed no JS/TS any more. Python's rows are compared
      here and in 4c, and written from 4d on, so they need none.
-   - 4c, the type facts, IMPORTS entries, parameters, fields, enum members
-     and constants, as pass 2 queues and writes them. *Tests:* the lists and
-     the calls of a run, with
-     `CGR_CAPTURE=+parameters,+fields,+enum_variants,+constants` too.
+   - 4c (#QQQQ), what pass 2 holds and writes of each definition besides its
+     node (`py::facts`): the type facts of the functions and methods, each
+     annotation with the type parameters around it blanked in place, in quotes
+     too; the declared types of the parameters, fields and constants; the
+     IMPORTS edges; and, for the capture groups that are on, the Parameter,
+     Field, EnumVariant and Constant rows with the edges that declare them. The
+     rows are built by what builds JS/TS's (`js_ts::facts::Owner`). Whether a
+     class is an enum goes by the name pass 2 gives its bases, as in Python's.
+     *Tests:* `test_python_engine_facts.py` indexes written and generated
+     repositories with the four groups on and holds the engine's lists to the
+     run's as the passes after stage 6 read them, entry for entry and in
+     order, and each member and edge to the one pass 2 writes. @FREAL@ entries
+     and members of django, pandas, Superset, the standard library and this
+     repository, the files of django and Superset damaged at random too, and
+     @FGEN@ of generated files had no difference.
    - 4d, neither pass 2 nor stage 3 reads a Python file, and the run writes
      the engine's rows and facts. The engine reads
      before change detection's dependents and hands it the fingerprints.

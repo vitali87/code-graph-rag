@@ -74,7 +74,7 @@ use super::js_ts::{
     tables as js_ts_tables, Claim, Grammar, JsTsFile, WalkRules,
 };
 use super::merge::{self, FileSummary, Held, NamingInputs, Registry};
-use super::py::interpreter::{is_word, Running};
+use super::py::interpreter::{holds, Running};
 use super::py::stdlib::Library;
 use super::py::{self as python_engine, props as python_props, syntax as python_syntax};
 use super::read::{self, PythonSource};
@@ -929,6 +929,20 @@ impl PyEngine {
         python_engine::methods::PROPERTY_DECORATORS.to_vec()
     }
 
+    /// The names an enum's members are told by, and the node kinds masking an
+    /// annotation reads that no Python tree holds: the classes whose
+    /// subclasses are enums, the calls that make no member, and the kinds
+    /// (`engine::py::facts`).
+    #[classattr]
+    #[pyo3(name = "PYTHON_FACT_NAMES")]
+    fn python_fact_names() -> (Vec<&'static str>, Vec<&'static str>, Vec<&'static str>) {
+        (
+            python_engine::facts::ENUM_BASES.to_vec(),
+            python_engine::facts::NON_MEMBER_CALLEES.to_vec(),
+            python_engine::facts::OTHER_LANGUAGES_KINDS.to_vec(),
+        )
+    }
+
     /// Stage 4 for the Python files of a run (`engine::py`): each of `claims`,
     /// `(path from the root, module name, whether it is a notebook)`, read
     /// whole under `root` once on the pool and summarised as pass 2 registers
@@ -944,8 +958,11 @@ impl PyEngine {
     /// as written (`PythonImportTuple`) and what they bind
     /// (`PythonBindingsTuple`), and what its names hold once it has run
     /// (`PythonRuntimeTuple`; None where its statements nest too deep); None
-    /// for a file it could not read or parse. The interpreter lock is released
-    /// meanwhile.
+    /// for a file it could not read or parse. `groups` are the capture groups
+    /// whose members it reads (`PythonGroups`), and each file holds those and
+    /// what its pass 2 queues for after stage 6. The interpreter lock is
+    /// released meanwhile.
+    #[pyo3(signature = (root, claims, rules, decode, project, groups=(false, false, false, None)))]
     fn python_read<'py>(
         &self,
         py: Python<'py>,
@@ -954,6 +971,7 @@ impl PyEngine {
         rules: &Bound<'py, PyDict>,
         decode: Py<PyAny>,
         project: (String, PythonLayoutTuple),
+        groups: PythonGroups,
     ) -> PyResult<Vec<Option<PythonFileTuple<'py>>>> {
         let (name, (package, named, roots)) = project;
         let layout = python_engine::resolve::Layout {
@@ -976,6 +994,7 @@ impl PyEngine {
             interface: Some((&interface, &scopes)),
             library: Library::default(),
             no_local_methods: false,
+            groups: python_groups(groups),
         };
         let interpreter = Running::new(decode);
         let read = py.detach(|| {
@@ -1007,7 +1026,7 @@ impl PyEngine {
     /// as there, and `library` is the text of the standard library's table.
     /// `elements` is the run's structure map and `case_table` the paths'
     /// (`js_ts_index`), and with `no_local_methods` the methods of a class a
-    /// function declares are left out.
+    /// function declares are left out. `groups` are as in `python_read`.
     /// Returns each module and its file; each Python file read, in the walk's
     /// order, as `python_read` returns one but with its imports pointed at the
     /// modules Python loads, its methods that are properties or override the
@@ -1021,7 +1040,7 @@ impl PyEngine {
     /// where Python raises on a pattern. The interpreter lock is released
     /// meanwhile.
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, decode, layout, library, elements, case_table=None, no_local_methods=false))]
+    #[pyo3(signature = (root, project_name, naming, claims, dot_suffix, exclude, unignore, held, rules, decode, layout, library, elements, case_table=None, no_local_methods=false, groups=(false, false, false, None)))]
     fn python_index<'py>(
         &self,
         py: Python<'py>,
@@ -1040,6 +1059,7 @@ impl PyEngine {
         elements: Vec<(String, Option<String>)>,
         case_table: Option<Vec<(char, String)>>,
         no_local_methods: bool,
+        groups: PythonGroups,
     ) -> PyResult<PythonIndexTuple<'py>> {
         let (package, named, roots) = layout;
         let layout = python_engine::resolve::Layout {
@@ -1054,6 +1074,7 @@ impl PyEngine {
             interface: Some((&interface, &scopes)),
             library: Library::read(&library),
             no_local_methods,
+            groups: python_groups(groups),
         };
         let ignore_rules = ignore::IgnoreRules::new(strings(exclude)?, strings(unignore)?);
         let inputs = NamingInputs {
@@ -3382,8 +3403,10 @@ impl PyPythonLinked {
 /// One Python file the engine read, as it crosses to Python (see
 /// `python_read`): its path, its module's name, the md5 of the bytes read, its
 /// node rows, the names its `__all__` lists, its imports, what they bind, what
-/// its names hold once it has run, and its relationship rows, which only the
-/// fold builds.
+/// its names hold once it has run, its relationship rows, which only the fold
+/// builds, the node rows of what its definitions declare, and what its pass 2
+/// queues for after stage 6 but its IMPORTS entries, which are among what its
+/// imports bind: its type facts, its parameters' types and its fields'.
 type PythonFileTuple<'py> = (
     String,
     String,
@@ -3394,7 +3417,23 @@ type PythonFileTuple<'py> = (
     PythonBindingsTuple,
     Option<PythonRuntimeTuple>,
     Vec<RelationshipTuple<'py>>,
+    Vec<NodeRowTuple<'py>>,
+    Bound<'py, PyTuple>,
 );
+
+/// The capture groups whose members the engine reads of a Python file:
+/// `parameters`, `fields`, `enum_variants`, and, where `constants` is on, how
+/// many characters a value may have to be kept.
+type PythonGroups = (bool, bool, bool, Option<usize>);
+
+fn python_groups((parameters, fields, variants, constants): PythonGroups) -> js_ts_facts::Groups {
+    js_ts_facts::Groups {
+        parameters,
+        fields,
+        variants,
+        constants,
+    }
+}
 
 /// Where a repository keeps its Python packages (see `py::resolve::Layout`):
 /// whether the root is one, whether it holds a folder of the project's name,
@@ -3432,6 +3471,13 @@ fn python_file(
 ) -> PyResult<PythonFileTuple<'_>> {
     let rows = file.rows.iter().map(|row| node_row(py, row));
     let relationships = relationships.iter().map(|row| relationship_tuple(py, row));
+    let members = file.members.iter().map(|member| node_row(py, &member.row));
+    let pending = (
+        pending_facts(py, &file.pending.type_facts)?,
+        pending_types(&file.pending.parameter_types),
+        pending_types(&file.pending.field_types),
+    )
+        .into_pyobject(py)?;
     Ok((
         file.path,
         file.module_qn,
@@ -3442,6 +3488,8 @@ fn python_file(
         python_bindings(file.bindings),
         file.runtime.map(python_runtime),
         relationships.collect::<PyResult<_>>()?,
+        members.collect::<PyResult<_>>()?,
+        pending,
     ))
 }
 
@@ -4668,6 +4716,10 @@ fn python_source<'py>(source: &Bound<'py, PyBytes>) -> Option<Bound<'py, PyBytes
 /// has none.
 #[pyfunction]
 fn python_notebook<'py>(data: &Bound<'py, PyBytes>) -> Option<Bound<'py, PyBytes>> {
+    let is_word = |character: char| {
+        let word = python_engine::Test::Alphanumeric;
+        holds(word, character.encode_utf8(&mut [0; 4]))
+    };
     let source = python_engine::notebook::read(data.as_bytes(), &is_word);
     source.ok().map(|source| PyBytes::new(data.py(), &source))
 }

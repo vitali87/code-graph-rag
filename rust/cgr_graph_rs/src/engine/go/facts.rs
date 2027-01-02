@@ -25,6 +25,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 
 use tree_sitter::Node;
 
@@ -142,6 +143,19 @@ pub struct TypeFacts {
     pub param_types: Option<Vec<String>>,
     pub return_span: Option<Span>,
     pub param_spans: Option<Vec<Option<Span>>>,
+}
+
+impl TypeFacts {
+    /// The facts where `queue_type_facts` queues them: with a result or a
+    /// parameter's type.
+    pub fn queued(self) -> Option<Self> {
+        let queued = self.return_type.is_some()
+            || self
+                .param_types
+                .as_ref()
+                .is_some_and(|types| !types.is_empty());
+        queued.then_some(self)
+    }
 }
 
 /// One parameter as the source declares it (`DeclaredParameter`): Go has no
@@ -333,12 +347,7 @@ pub fn type_facts<'t>(node: Node<'t>, source: &[u8], lists: &Lists<'t>) -> Optio
         facts.param_types = Some(types);
         facts.param_spans = Some(spans);
     }
-    let queued = facts.return_type.is_some()
-        || facts
-            .param_types
-            .as_ref()
-            .is_some_and(|types| !types.is_empty());
-    queued.then_some(facts)
+    facts.queued()
 }
 
 /// `_node_span`: an annotation with text, masked, and its start.
@@ -388,10 +397,15 @@ pub fn masked<'t>(node: Node<'t>, source: &[u8], lists: &Lists<'t>) -> String {
 }
 
 /// `_blank_bytes`: each byte of `node` but a line feed made a space.
-fn blank(buf: &mut [u8], base: usize, node: Node<'_>) {
+pub fn blank(buf: &mut [u8], base: usize, node: Node<'_>) {
     let end = node.end_byte().saturating_sub(base).min(buf.len());
     let begin = node.start_byte().saturating_sub(base).min(end);
-    for byte in &mut buf[begin..end] {
+    blank_range(buf, begin..end);
+}
+
+/// The same of a range of `buf`'s own (`_blank_byte_range`).
+pub fn blank_range(buf: &mut [u8], range: Range<usize>) {
+    for byte in &mut buf[range] {
         if *byte != LINE_FEED {
             *byte = BLANK_BYTE;
         }

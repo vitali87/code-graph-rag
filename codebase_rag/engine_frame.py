@@ -477,6 +477,14 @@ type RawPythonPath = list[tuple[str, RawPythonValue]]
 type RawPythonRuntime = tuple[
     list[RawPythonPath], list[tuple[RawPythonPath, str, str | None]]
 ]
+# What a file's pass 2 queues for after stage 6 besides its IMPORTS edges: the
+# type facts, the parameters' types and the fields'.
+type RawPythonPending = tuple[
+    list[RawGoTypeFact], list[RawGoMemberType], list[RawGoMemberType]
+]
+# The capture groups whose members are read: `parameters`, `fields`,
+# `enum_variants`, and with `constants` on the most characters a value may have.
+type RawPythonGroups = tuple[bool, bool, bool, int | None]
 type RawPythonFile = tuple[
     str,
     str,
@@ -487,6 +495,8 @@ type RawPythonFile = tuple[
     RawPythonBindings,
     RawPythonRuntime | None,
     list[RawGoDefinitionLink],
+    list[RawGoDefinitionRow],
+    RawPythonPending,
 ]
 # A class's base: the class, the base's place among its bases, the name pass 2
 # gives it, what stage 6 names it and whether that is outside the project, None
@@ -998,6 +1008,10 @@ class Engine(Protocol):
     PYTHON_NODE_KINDS: list[str]
     PYTHON_TOKENS: list[str]
     PYTHON_PROPERTY_DECORATORS: list[str]
+    # The classes whose subclasses are enums, the calls that make no member of
+    # one, and the node kinds masking an annotation reads that no Python tree
+    # holds.
+    PYTHON_FACT_NAMES: tuple[list[str], list[str], list[str]]
     PYTHON_FIELDS: list[str]
 
     def python_read(
@@ -1007,6 +1021,7 @@ class Engine(Protocol):
         rules: TreeRules,
         decode: Callable[[str, bytes], bytes],
         project: tuple[str, RawPythonLayout],
+        groups: RawPythonGroups = (False, False, False, None),
     ) -> list[RawPythonFile | None]: ...
 
     # The same of every Python file of a run's walk, each under the module name
@@ -1029,6 +1044,7 @@ class Engine(Protocol):
         elements: Sequence[tuple[str, str | None]],
         case_table: Sequence[tuple[str, str]] | None = None,
         no_local_methods: bool = False,
+        groups: RawPythonGroups = (False, False, False, None),
     ) -> RawPythonIndex: ...
 
     # The same JS/TS files read before pass 2 (step 4d), from the bytes the run read

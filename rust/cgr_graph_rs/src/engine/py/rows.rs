@@ -23,7 +23,7 @@ use crate::engine::go::props::{NodeRow, MODULE};
 use crate::engine::go::rows::{
     Containers, Endpoint, Relationship, CONTAINS_MODULE, DEFINES, DEFINES_METHOD,
 };
-use crate::engine::js_ts::rows::RowInputs;
+use crate::engine::js_ts::rows::{member_relationship, RowInputs};
 use crate::engine::merge::registry::last_part;
 use crate::engine::merge::{Label, Registry};
 
@@ -88,7 +88,7 @@ pub fn located(
 }
 
 /// Each of `files`' relationship rows: its Module's, then its definitions', in
-/// the order of its node rows. `registry` holds every definition of the run's
+/// the order of its node rows, then what declares each of its members. `registry` holds every definition of the run's
 /// Python files, and `inputs.held` the labels of other languages' names.
 pub fn relationships(
     registry: &Registry,
@@ -137,7 +137,9 @@ pub fn relationships(
                 properties: None,
             }
         });
-        std::iter::once(contained).chain(defined).collect()
+        let declared = file.members.iter().map(member_relationship);
+        let contained = std::iter::once(contained).chain(defined);
+        contained.chain(declared).collect()
     };
     files.iter().map(of_file).collect()
 }

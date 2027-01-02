@@ -4249,6 +4249,7 @@ class GraphUpdater:
                 for folder, qn in self.factory.structure_processor.structural_elements.items()
             ),
             settings.CAPTURE_FUNCTION_LOCAL_DEFINITIONS,
+            self._engine_member_groups(),
         )
 
     def _hand_back_go_index(self) -> None:
@@ -4409,7 +4410,7 @@ class GraphUpdater:
             self.exclude_paths,
             self.unignore_paths,
             sources,
-            self._js_ts_member_groups(),
+            self._engine_member_groups(),
         )
 
     def _register_js_ts_slot(
@@ -4490,7 +4491,7 @@ class GraphUpdater:
                 (folder.as_posix(), qn)
                 for folder, qn in self.factory.structure_processor.structural_elements.items()
             ),
-            groups=self._js_ts_member_groups(),
+            groups=self._engine_member_groups(),
             calls=True,
             compiler=self.factory.import_processor.ts_bindings.links(),
             read=self._js_ts_read,
@@ -4751,10 +4752,11 @@ class GraphUpdater:
             return
         self._persist_js_excluded_config_hashes(self._js_excluded_config_hashes())
 
-    def _js_ts_member_groups(self) -> JsTsMemberGroups:
-        """The capture groups the run writes JS/TS's members for, which the
-        engine then reads (js_ts_engine.py): the ones whose edges pass 2's
-        emitters check before they write a member."""
+    def _engine_member_groups(self) -> JsTsMemberGroups:
+        """The capture groups the run writes JS/TS's and Python's members for,
+        which the engine then reads (js_ts_engine.py, python_engine.py): the
+        ones whose edges pass 2's emitters check before they write a
+        member."""
         return JsTsMemberGroups(
             parameters=self.capture.rel_enabled(cs.RelationshipType.HAS_PARAMETER),
             fields=self.capture.rel_enabled(cs.RelationshipType.HAS_FIELD),

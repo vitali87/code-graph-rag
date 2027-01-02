@@ -432,6 +432,134 @@ def generated_definition_sources(rng: random.Random, count: int) -> list[str]:
     return sources
 
 
+# What a definition holds besides its node: the names annotations mention,
+# with type parameters among them, the targets and values of the assignments
+# a class or a module declares something by, and the bases an enum has.
+_TYPE_LISTS = ("", "", "[T]", "[T: int, *Ts, **P]", "[T = int, U: 'T']", "[été]")
+_ANNOTATIONS = (
+    "T",
+    "'T'",
+    "list[T]",
+    "a.T",
+    "'a.T | U'",
+    "dict[T, 'U']",
+    "Callable[[T], P]",
+    "Final",
+    "Final[T]",
+    "t.Final[ 'U' ]",
+    "Literal['T', ' T .x']",
+    "été",
+    "'été | T'",
+    "*Ts",
+    "(T)",
+    "x.Final | T",
+)
+_ASSIGNED = (
+    "x",
+    "MAX",
+    "_A1",
+    "__slots__",
+    "_ignore_",
+    "_order_",
+    "__p",
+    "a, b",
+    "(c, X)",
+    "[d, E]",
+    "self.x",
+    "self.y, self.z",
+    "cls.w",
+    "this.v",
+    "other.u",
+    "x[0]",
+    "f, *g",
+    "é",
+)
+_VALUES = (
+    "1",
+    "'x'",
+    "('x', 'y')",
+    "['x', z, 'a b']",
+    "'x, MAX y'",
+    "1, 2",
+    "[1, 2]",
+    "property(run)",
+    "nonmember(1)",
+    "en.nonmember(1)",
+    "cp(run)",
+    "functools.cached_property(run)",
+    "lambda: 1",
+    "auto()",
+    "MIN = 2",
+    "{\n    1: 2,\n}",
+    "'" + "x" * 198 + "'",
+    "'" + "x" * 199 + "'",
+    "",
+)
+_ENUM_HEADS = (
+    "class C:\n",
+    "class C(Enum):\n",
+    "class C(en.Flag):\n",
+    "class C(int, F):\n",
+    "class C(TextChoices):\n",
+    "class C(Base[int]):\n",
+)
+_FACT_HEADER = (
+    "import enum as en\nimport functools\nfrom enum import Enum, IntFlag as F, nonmember\n"
+    "from functools import cached_property as cp\n"
+    "from django.db.models import TextChoices\n"
+)
+
+
+def _assignment(rng: random.Random) -> str:
+    target, value = _pick(rng, _ASSIGNED), _pick(rng, _VALUES)
+    annotation = f": {_pick(rng, _ANNOTATIONS)}" if rng.random() < 0.4 else ""
+    return f"{target}{annotation} = {value}\n" if value else f"{target}{annotation}\n"
+
+
+def _annotated_function(rng: random.Random, depth: int) -> str:
+    receiver = _pick(rng, ("", "self", "self, ", "cls, ", "this, ", "*self, "))
+    parameters = ", ".join(
+        f"{name}: {_pick(rng, _ANNOTATIONS)}{_pick(rng, ('', ' = 1'))}"
+        for name in ("p", "q", "*r")[: rng.randrange(4)]
+    )
+    returned = f" -> {_pick(rng, _ANNOTATIONS)}" if rng.random() < 0.5 else ""
+    decorator = _pick(rng, ("", "", "@staticmethod\n", "@abc.staticmethod()\n", "@x\n"))
+    body = "".join(
+        _member(rng, depth - 1, rng.random() < 0.3)
+        if depth
+        else f"{_pick(rng, ('', 'if x: '))}{_assignment(rng)}"
+        for _ in range(rng.randrange(1, 4))
+    )
+    head = f"{decorator}def {_pick(rng, NAMES)}{_pick(rng, _TYPE_LISTS)}"
+    return f"{head}({receiver}{parameters}){returned}:\n{_indented(body)}"
+
+
+def _member(rng: random.Random, depth: int, nested: bool) -> str:
+    if not nested or depth < 1:
+        return _assignment(rng)
+    if rng.random() < 0.5:
+        return _annotated_function(rng, depth)
+    body = "".join(
+        _member(rng, depth - 1, rng.random() < 0.3) for _ in range(rng.randrange(1, 6))
+    )
+    return _pick(rng, _ENUM_HEADS) + _indented(body)
+
+
+def generated_fact_sources(rng: random.Random, count: int) -> list[str]:
+    """Modules of annotated functions, classes, enums and constants, one in
+    eight damaged."""
+    sources = []
+    for _ in range(count):
+        text = _FACT_HEADER + "".join(
+            _member(rng, 4, rng.random() < 0.7) for _ in range(rng.randrange(2, 8))
+        )
+        if rng.random() < 0.125:
+            start = rng.randrange(len(text))
+            text = text[:start] + text[start + rng.randrange(1, 20) :]
+        sources.append(text)
+    return sources
+
+
 def _filled(rng: random.Random, piece: str) -> str:
     return piece.format(
         n=_pick(rng, LISTS),

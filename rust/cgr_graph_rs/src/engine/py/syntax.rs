@@ -42,6 +42,7 @@ names! {
         COMPARISON_OPERATOR = "comparison_operator",
         CONCATENATED_STRING = "concatenated_string",
         CONDITIONAL_EXPRESSION = "conditional_expression",
+        CONSTRAINED_TYPE = "constrained_type",
         CONTINUE_STATEMENT = "continue_statement",
         DECORATED_DEFINITION = "decorated_definition",
         DECORATOR = "decorator",

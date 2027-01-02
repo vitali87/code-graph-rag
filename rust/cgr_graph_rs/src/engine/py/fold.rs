@@ -28,6 +28,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::bases::{Deferred, InFile, Parent, Stage};
 use super::extract::{Containment, Extracted, Registration};
+use super::facts::is_enum;
 use super::methods::{self, library_names, Descriptors};
 use super::props::OVERRIDES_EXTERNAL;
 use super::reexports::Tables;
@@ -38,6 +39,7 @@ use super::{Claim, Interpreter, PythonFile, WalkRules, PYTHON_LANGUAGE};
 use crate::engine::base_search::Others;
 use crate::engine::go::interfaces::Ordered;
 use crate::engine::go::props::{NodeRow, Value as Property, MODULE};
+use crate::engine::js_ts::facts::{constant_members, Owner};
 use crate::engine::merge::{FileSummary, Held, Label, NamingInputs, ProjectIndex, Registry};
 use crate::engine::own_language::{Family, Names, OwnLanguage};
 use crate::engine::py::resolve::Project;
@@ -88,6 +90,7 @@ impl Unnamed {
         let mut places = HashMap::new();
         let in_file = InFile::new(module_qn, &file.bindings.mapping, is_module);
         let mut bases = Vec::new();
+        file.members = constant_members(module_qn, extracted.constants);
         // The names the library's classes that a class extends have, by the
         // class's place among the registrations.
         let mut overridden: HashMap<usize, HashSet<&str>> = HashMap::new();
@@ -100,6 +103,7 @@ impl Unnamed {
                 start,
                 mut properties,
                 bases: written,
+                mut members,
             } = registration;
             let parent = match containment {
                 Containment::Module => Container::Module,
@@ -123,15 +127,25 @@ impl Unnamed {
             if label != Label::Class {
                 places.insert(start, rows.len() - 1);
             }
-            if written.is_empty() {
-                continue;
+            if !written.is_empty() {
+                let named = in_file.named(registry, &qualified_name, written);
+                let names = library_names(library, registry, &named);
+                if !names.is_empty() {
+                    overridden.insert(place, names);
+                }
+                if !is_enum(&named) {
+                    members.variants.clear();
+                }
+                bases.extend(named);
             }
-            let named = in_file.named(registry, &qualified_name, written);
-            let names = library_names(library, registry, &named);
-            if !names.is_empty() {
-                overridden.insert(place, names);
-            }
-            bases.extend(named);
+            let owner = Owner {
+                label: label.name(),
+                registered: label,
+                qualified_name: &qualified_name,
+                module_qn,
+                path: &file.path,
+            };
+            owner.add(members, &mut file.members, &mut file.pending);
         }
         registry.reserve(HashMap::new());
         for (parent, row) in parents.iter_mut().zip(&rows[1..]) {

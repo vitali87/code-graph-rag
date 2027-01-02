@@ -17,9 +17,11 @@
 //! definitions, and the first its own names. Last, each name a module imports
 //! is followed through the others to where it leads, which one that is defined
 //! never leaves by the imports alone, each base of a class is another class
-//! of the project or outside it, and something contains each definition: its
-//! module, its class or another function. The input is up to 4,096 bytes of
-//! source, raw or a run of the fragments Python's definitions are made of.
+//! of the project or outside it, something contains each definition: its
+//! module, its class or another function, and one of its file's definitions
+//! declares each parameter, field, enum member and constant. The input is up
+//! to 4,096 bytes of source, raw or a run of the fragments Python's
+//! definitions are made of.
 #![no_main]
 
 use std::collections::{HashMap, HashSet};
@@ -27,6 +29,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cgr_graph_rs::engine::ignore::IgnoreRules;
+use cgr_graph_rs::engine::js_ts::facts::{Edge, Groups};
 use cgr_graph_rs::engine::js_ts::resolve::files::Files;
 use cgr_graph_rs::engine::js_ts::rows::RowInputs;
 use cgr_graph_rs::engine::merge::{Label, NamingInputs, NamingRules};
@@ -37,7 +40,7 @@ use cgr_graph_rs::engine::py::reexports::Rules as Follow;
 use cgr_graph_rs::engine::py::resolve::{Layout, Project};
 use cgr_graph_rs::engine::py::rows::relationships;
 use cgr_graph_rs::engine::py::stdlib::Library;
-use cgr_graph_rs::engine::py::{Claim, Interpreter, PythonFile, WalkRules};
+use cgr_graph_rs::engine::py::{Claim, Interpreter, PythonFile, Test, WalkRules};
 use cgr_graph_rs::engine::Engine;
 use cgr_graph_rs::trees::{NodeTypes, Rules};
 use cgr_graph_rs_fuzz::{require, Input};
@@ -45,6 +48,8 @@ use libfuzzer_sys::fuzz_target;
 
 const MAX_SOURCE_BYTES: usize = 4096;
 const MAX_FRAGMENTS: usize = 256;
+/// The longest value a constant keeps.
+const CONSTANT_CHARACTERS: usize = 8;
 /// The package and the module `a` share a name, and what the one holds is
 /// named as the modules below the other are.
 const FILES: [&str; 5] = [
@@ -166,6 +171,21 @@ const FRAGMENTS: &[&str] = &[
     "f = property(_g)",
     "f: int",
     "def f(self, a, /, b: int = 1, *c, **d) -> str: pass\n",
+    "def f[T, *U](self, a: T, b: 'a.T | U') -> list[T]: pass\n",
+    "class C[T]:",
+    "'T'",
+    "import enum\n",
+    "from enum import Enum, nonmember as _g\n",
+    "class C(enum.Flag):",
+    "class C(Enum): f = a, b = 1, 2\n",
+    "_ignore_ = 'f, g'\n",
+    "__slots__ = ('f', 'g')\n",
+    "self.f = ",
+    "self.g, f = ",
+    "    def g(self): self.f: int = 1\n",
+    "lambda: 1",
+    "A1 = ",
+    "f: typing.Final[int] = ",
 ];
 
 /// The fuzzed files, written under a folder of this process.
@@ -194,8 +214,11 @@ impl Interpreter for Stub {
         Some(String::from_utf8_lossy(source).into_owned().into_bytes())
     }
 
-    fn is_word(&self, character: char) -> bool {
-        character.is_alphanumeric()
+    fn holds(&self, test: Test, text: &str) -> bool {
+        match test {
+            Test::Alphanumeric | Test::Identifier => text.chars().all(char::is_alphanumeric),
+            Test::Decimal => text.chars().all(char::is_numeric),
+        }
     }
 }
 
@@ -266,6 +289,12 @@ fn run(
         interface: None,
         library: Library::read(LIBRARY),
         no_local_methods: false,
+        groups: Groups {
+            parameters: true,
+            fields: true,
+            variants: true,
+            constants: Some(CONSTANT_CHARACTERS),
+        },
     };
     let project = Project {
         name: "proj",
@@ -339,7 +368,8 @@ fn bases_are_classes(fold: &PythonIndex) -> bool {
 
 /// Whether each row of the fold's files has what contains it, in order: the
 /// project for a Module, and for a definition its file's Module or another
-/// definition, under the label that one is registered with.
+/// definition, under the label that one is registered with. What declares its
+/// members follows, in their order.
 fn all_contained(fold: &PythonIndex) -> bool {
     let registry = &fold.index.registry;
     let inputs = RowInputs {
@@ -351,8 +381,10 @@ fn all_contained(fold: &PythonIndex) -> bool {
     };
     let found = relationships(registry, &fold.files, &inputs);
     fold.files.iter().zip(&found).all(|(file, links)| {
-        let in_order = links.len() == file.rows.len()
-            && links.iter().zip(&file.rows).all(|(link, row)| {
+        let members = file.members.iter().map(|member| &member.row);
+        let rows: Vec<_> = file.rows.iter().chain(members).collect();
+        let in_order = links.len() == rows.len()
+            && links.iter().zip(rows).all(|(link, row)| {
                 link.end.label == row.label && link.end.value == *row.qualified_name
             });
         in_order
@@ -364,6 +396,52 @@ fn all_contained(fold: &PythonIndex) -> bool {
                 (is_module || held == Some(link.start.label.as_str())) && link.start != link.end
             })
     })
+}
+
+/// Whether a definition of the file declares each of its members, each once,
+/// an owner's parameters and enum members counted from 0 in order, and each
+/// queued type is one a member or a definition has.
+fn all_declared(file: &PythonFile) -> bool {
+    let rows = file.rows.iter();
+    let owners: HashSet<(&str, &str)> = rows
+        .map(|row| (row.label, row.qualified_name.as_str()))
+        .collect();
+    let mut seen = HashSet::new();
+    let mut counted: HashMap<(&str, &str), usize> = HashMap::new();
+    let members = file.members.iter().all(|member| {
+        let owner = (member.owner_label, member.owner_qn.as_str());
+        let in_order = match member.edge {
+            Edge::Parameter(index) | Edge::Variant(index) => {
+                let place = counted.entry((member.row.label, owner.1)).or_default();
+                *place += 1;
+                index + 1 == *place
+            }
+            Edge::Field | Edge::Constant => true,
+        };
+        in_order
+            && owners.contains(&owner)
+            && member.row.qualified_name.starts_with(owner.1)
+            && seen.insert((member.row.label, &member.row.qualified_name, owner.1))
+    });
+    let named = |label: &str, name: &str| {
+        let mut members = file.members.iter();
+        members.any(|member| member.row.label == label && member.row.qualified_name == name)
+    };
+    let pending = &file.pending;
+    members
+        && pending.type_facts.iter().all(|held| {
+            let spans = held.facts.param_spans.as_ref().map(Vec::len);
+            let types = held.facts.param_types.as_ref().map(Vec::len);
+            owners.contains(&(held.label.name(), held.qualified_name.as_str())) && spans == types
+        })
+        && pending
+            .parameter_types
+            .iter()
+            .all(|held| named("Parameter", &held.qualified_name))
+        && pending
+            .field_types
+            .iter()
+            .all(|held| named("Field", &held.qualified_name))
 }
 
 /// Whether a file's rows open with its Module and name each definition once.
@@ -422,6 +500,10 @@ fuzz_target!(|data: &[u8]| {
     require!(
         one.iter().flatten().all(well_named),
         "a file without its Module, or two definitions under one name"
+    );
+    require!(
+        one.iter().flatten().chain(&index.files).all(all_declared),
+        "a member no definition of its file declares, or one declared twice"
     );
     require!(
         index.bases == pooled_index.bases && bases_are_classes(&index),

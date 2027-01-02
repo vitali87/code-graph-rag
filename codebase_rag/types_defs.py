@@ -1284,9 +1284,15 @@ class PythonDefinitionFile(NamedTuple):
     # What its names hold once it has run; None where its statements nest
     # deeper than CPython reads.
     runtime: PythonRuntimeExports | None
-    # What contains each of `rows`, in their order; none from a file read
-    # outside a run's fold, as another file may hold a parent's name.
+    # What contains each of `rows`, in their order, then what declares each of
+    # `members`; none from a file read outside a run's fold, as another file
+    # may hold a parent's name.
     relationships: Sequence[GoDefinitionLink]
+    # Its constants, its parameters, its fields and its enums' members, of the
+    # capture groups the run turns on, as pass 2 writes them.
+    members: Sequence[GoDefinitionRow]
+    # What its pass 2 queues for the passes after stage 6.
+    pending: GoPendingFacts
 
 
 class PythonBase(NamedTuple):
@@ -1555,11 +1561,11 @@ class JsTsIndexOptions(TypedDict, total=False):
 
 
 class JsTsMemberGroups(NamedTuple):
-    """The capture groups a run writes JS/TS definitions' members for, as
-    the Rust engine's fold reads them: `parameters` each callable's
-    Parameter nodes, `fields` each class's and interface's Field nodes,
-    `variants` (`enum_variants`) each TypeScript enum's EnumVariant
-    nodes, `constants` each module's Constant nodes."""
+    """The capture groups a run writes JS/TS's and Python's definitions'
+    members for, as the Rust engine's folds read them: `parameters` each
+    callable's Parameter nodes, `fields` each class's and interface's Field
+    nodes, `variants` (`enum_variants`) each TypeScript and Python enum's
+    EnumVariant nodes, `constants` each module's Constant nodes."""
 
     parameters: bool = False
     fields: bool = False
