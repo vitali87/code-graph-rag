@@ -1,6 +1,5 @@
 """A C# local that sibling blocks declare again is typed by its own block."""
 
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -80,7 +79,7 @@ _TARGETS = {
 def calls(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, str]]:
     root = tmp_path_factory.mktemp("siblings") / "blocks"
     root.mkdir()
-    Path(root / "User.cs").write_text(_SOURCE, encoding="utf-8")
+    (root / "User.cs").write_text(_SOURCE, encoding="utf-8")
     updater = create_and_run_updater(root, MagicMock(), skip_if_missing="c_sharp")
     links: dict[str, dict[str, str]] = {}
     for call in get_relationships(updater.ingestor, cs.RelationshipType.CALLS):

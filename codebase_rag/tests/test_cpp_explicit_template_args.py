@@ -1,5 +1,6 @@
 """A C++ call that writes its template arguments links as the plain call does."""
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -356,11 +357,9 @@ int before_pack(Made& m) { return m.first<Other, Wrong>(Wrong{}).draw(); }
 """
 
 
-def test_a_parameter_after_a_pack_takes_no_written_argument(
-    tmp_path_factory: pytest.TempPathFactory,
-) -> None:
+def test_a_parameter_after_a_pack_takes_no_written_argument(tmp_path: Path) -> None:
     # The pack takes every argument the call writes, and C++ deduces the rest.
-    root = tmp_path_factory.mktemp("packs") / "args"
+    root = tmp_path / "args"
     root.mkdir()
     (root / "main.cpp").write_text(_PACKS, encoding="utf-8")
     links = _links(
