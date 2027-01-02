@@ -1624,7 +1624,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      differently. The `python_notebook` fuzz target holds each line of code to
      the line it is written on.
 
-     The eighth (#NNNN) is the classes' bases (`py::bases`), named twice as
+     The eighth (#4454) is the classes' bases (`py::bases`), named twice as
      Python names them: by what is registered so far, as pass 2 does
      (`_resolve_python_base_head`), and again once every file is read, as stage
      6 does (`resolve_deferred_inherits`), which gives the INHERITS edges. The
