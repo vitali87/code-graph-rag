@@ -1654,7 +1654,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      Still Python's: where the source roots are, which step 5 moves. The
      engine writes no `index.txt` of its own for Python: the tests above hold
      each of its sections to Python's one by one.
-   - 4b (#PPPP), what contains each Module and definition (`py::rows`):
+   - 4b (#4459), what contains each Module and definition (`py::rows`):
      CONTAINS_MODULE, DEFINES and DEFINES_METHOD. Stage 6 finds the function
      around a definition by the name that function asked for, which another
      `def` or another language may hold, so the engine builds them once every
