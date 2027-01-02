@@ -1963,7 +1963,14 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      runs, syncs and re-ingests, now with the calls on the engine; and the
      whole suite was run with `--engine-mode both --engine-preview python`.
      By hand, whole runs are the same line for line, graph, index and file
-     plans, on #REALRUNS.
+     plans, on attrs, itsdangerous, rtoml, open-location-code and, one run
+     each on a machine busy with other work:
+
+     | | lines of the graph | on Python | on the preview |
+     |---|---:|---:|---:|
+     | django, 2,789 files | 259,680 | 271 s | 77 s |
+     | Python 3.12's library, 570 files | 106,267 | 92 s | 25 s |
+     | Superset, 1,176 files | 43,215 | 61 s | 24 s |
 
    *Tests of the whole step:* itsdangerous's,
    attrs's and cJSON's graphs and answers on the preview equal the
