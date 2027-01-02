@@ -253,6 +253,7 @@ fn run(
             fields: true,
             variants: true,
             constants: Some(CONSTANT_CHARACTERS),
+            no_local_methods: false,
         },
     };
     let project = Project {
