@@ -31,6 +31,9 @@ JS_TS_IMPORT_NODES = (
 JS_TS_LANGUAGES = frozenset(
     {SupportedLanguage.JS, SupportedLanguage.TS, SupportedLanguage.TSX}
 )
+# How a log line names the files of a language family on the Rust engine.
+JS_TS_FAMILY_NAME = "JS/TS"
+PYTHON_FAMILY_NAME = "Python"
 # Languages where a bare call name never names a method: one is reached only
 # through a receiver (`this.`, `self.`, a value), which these spell in the
 # call name. PHP and C/C++ drop the receiver from a member call's name, so

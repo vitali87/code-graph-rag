@@ -1699,14 +1699,33 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      of django, pandas, Superset, the standard library and this repository,
      the files of django and Superset damaged at random too, and 336,000 of
      generated files had no difference. Filling django's takes 1.5 seconds.
-   - The second part of 4d: neither pass 2 nor stage 3 reads a Python file,
-     and the run writes the engine's rows and facts. The engine reads before
-     change detection's dependents and hands it the fingerprints.
-     The slot registration and the digest check come in, as #3975 does for
-     Go. *Tests:* with the `io` group off, no Python file is parsed by
-     Python before stage 7 under the preview; a file edited before the
-     engine's read is read again; django's fresh index is timed against
-     Python's.
+   - The second part of 4d (#4462): pass 2 parses no Python file under the
+     preview, and the run writes the engine's rows and facts. The engine reads
+     the files ahead of pass 2, those the run re-parses from the bytes it
+     hashed, and pass 2 registers each at its place in the walk from that
+     read, as #3975 does for Go, so a file of another language walked after it
+     takes the names it takes beside Python's. Stage 6 folds the read, fills
+     the run's tables and writes the rows; a run stopped before that writes
+     them on its way out. A file the engine could not read, or read other
+     bytes of than the run judged it by, is the next run's. The passes that
+     still walk a Python tree parse the file when they reach it, from the
+     bytes the run hashed. Comparing syncs found two places where filling the
+     tables for every module said more than pass 2 does for the ones a run
+     leaves alone: a name such a module re-exports looked written past its
+     IMPORTS edges, which the run does not write, and a module that is gone
+     from the graph came back into the run's.
+     *Tests:* `test_python_engine_reads.py` holds the file plan, the project
+     index and the graph to Python's line for line, on a fresh index of a
+     repository of every kind of file, and on a sync and a re-ingest after
+     each of 19 edits, with a new updater and a held one; it counts what pass
+     2 parses, holds what it registers to what parsing registers, and edits,
+     hides and interrupts between the reads. The suite's own tests of syncs
+     and notebooks, compared through `--engine-mode both --engine-preview
+     python`, show no other difference. By hand, the fresh graphs of itsdangerous,
+     attrs, Superset (43,215 lines) and django (259,690) are the same.
+   - What 4d leaves: change detection still parses the files a sync
+     re-parses for their interface fingerprint, as it does JS/TS's, and a
+     re-ingest is still Python's pass 2. Both move in step 8.
 5. **Module resolution.**
    - Adds: what step 4a left of section 4, which is the source roots' walk
      and what is asked once every file is read, the digest of every manifest
@@ -1738,9 +1757,10 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    recorded ones, with Jedi off; `compare` with Jedi on; the preview count
    posted.
 8. **Incremental runs and the watcher.**
-   - Adds: no read-back for Python; the `reingest` entry; the callable-flow
-     scan of Python files on the engine; `both`'s incremental comparison
-     for Python.
+   - Adds: no read-back for Python; the `reingest` entry; the interface
+     fingerprints change detection asks for, from the engine; the
+     callable-flow scan of Python files on the engine; `both`'s incremental
+     comparison for Python.
    - Tests: every test that syncs after an edit, on the preview, compared;
      a sync of django after the `functional.py` edit timed against
      Python's.

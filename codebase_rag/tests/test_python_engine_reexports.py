@@ -16,7 +16,6 @@ bind or define.
 from __future__ import annotations
 
 import random
-from collections.abc import Iterator
 from pathlib import Path
 from textwrap import indent
 
@@ -27,6 +26,7 @@ from codebase_rag import index_engine
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.utils import PythonStarRules, follow_reexports
+from codebase_rag.tests.python_engine_beside import fold_beside_pass_2
 from codebase_rag.tests.python_engine_corpus import notebook
 from codebase_rag.types_defs import PythonIndexParts
 from evals.cgr_graph import _StatefulIngestor
@@ -332,11 +332,11 @@ def leads_apart(updater: GraphUpdater, runtime: bool) -> tuple[list[str], int]:
 
 @pytest.fixture(autouse=True)
 def _previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
+    fold_beside_pass_2(monkeypatch)
 
 
 @pytest.fixture(scope="module")
-def generated(tmp_path_factory: pytest.TempPathFactory) -> Iterator[GraphUpdater]:
+def generated(tmp_path_factory: pytest.TempPathFactory) -> GraphUpdater:
     """Generated packages, each a folder of one repository: a run each would
     cost a run each."""
     rng = random.Random(_SEED)
@@ -345,8 +345,8 @@ def generated(tmp_path_factory: pytest.TempPathFactory) -> Iterator[GraphUpdater
         files.update(generated_package(rng, f"p{number}"))
     root = tmp_path_factory.mktemp("python_reexports")
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
-        yield indexed(root / "repo", root / "state", files)
+        fold_beside_pass_2(patch)
+        return indexed(root / "repo", root / "state", files)
 
 
 @pytest.mark.parametrize("corner", CORNERS)

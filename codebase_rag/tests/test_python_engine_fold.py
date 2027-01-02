@@ -17,7 +17,7 @@ from __future__ import annotations
 import random
 import shutil
 from collections import defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from textwrap import indent
 from typing import NamedTuple
@@ -29,6 +29,7 @@ from codebase_rag import engine_frame, index_engine, python_engine
 from codebase_rag import exceptions as ex
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.python_engine_beside import fold_beside_pass_2
 from codebase_rag.tests.python_engine_corpus import (
     generated_definition_sources,
     notebook,
@@ -213,7 +214,7 @@ def _assert_same(run: _Run) -> PythonIndexParts:
 
 @pytest.fixture(autouse=True)
 def _previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
+    fold_beside_pass_2(monkeypatch)
 
 
 # The names a crowded repository's files, packages, classes and functions all
@@ -269,7 +270,7 @@ def _crowded_repository(rng: random.Random) -> dict[str, str | bytes]:
 
 
 @pytest.fixture(scope="module")
-def crowded(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Run]:
+def crowded(tmp_path_factory: pytest.TempPathFactory) -> _Run:
     """Generated repositories, each a folder of one, indexed in one run: two
     runs of files of their own names would cost a run each."""
     rng = random.Random(_SEED)
@@ -283,8 +284,8 @@ def crowded(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_Run]:
     files.update((f"s{n}/run.py", text) for n, text in enumerate(reversed(sources)))
     root = tmp_path_factory.mktemp("python_fold")
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
-        yield _run(root / "repo", root / "state", files)
+        fold_beside_pass_2(patch)
+        return _run(root / "repo", root / "state", files)
 
 
 def _claims(*paths: str) -> list[engine_frame.ModuleClaim]:
@@ -404,7 +405,11 @@ class TestTheRunsThatFold:
         index = _assert_same(synced)
         assert len(index.files) > 2 * len(synced.updater._reparsed_file_keys)
 
-    def test_a_re_ingest_leaves_no_fold(self, tmp_path: Path) -> None:
+    def test_a_re_ingest_leaves_no_fold(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.undo()
+        monkeypatch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
         run = _run(tmp_path / "repo", tmp_path / "state", {"a.py": "def f(): pass\n"})
 
         run.updater.reingest([tmp_path / "repo" / "a.py"])

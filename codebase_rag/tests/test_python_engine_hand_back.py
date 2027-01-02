@@ -20,17 +20,18 @@ from typing import NamedTuple
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag import index_engine, python_hand_back
+from codebase_rag import python_hand_back
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
+from codebase_rag.tests.python_engine_beside import fold_beside_pass_2
 from codebase_rag.tests.python_engine_corpus import (
     generated_definition_sources,
     generated_fact_sources,
     notebook,
     written_snippets,
 )
-from codebase_rag.tests.test_python_engine_fold import PYTHON, _indexed
+from codebase_rag.tests.test_python_engine_fold import _indexed
 from codebase_rag.types_defs import PythonIndexParts
 from evals.cgr_graph import _StatefulIngestor
 
@@ -284,7 +285,7 @@ def _index(root: Path, files: _Files) -> tuple[GraphUpdater, _Tables]:
 def _keep_what_pass_2_fills(
     patch: pytest.MonkeyPatch, python: _Tables, folded: list[GraphUpdater]
 ) -> None:
-    fold: Callable[[GraphUpdater], None] = GraphUpdater._fold_python_on_the_engine
+    fold: Callable[[GraphUpdater], None] = GraphUpdater._hand_back_python_index
     resolve = DefinitionProcessor.resolve_python_properties
 
     def keep(self: GraphUpdater) -> None:
@@ -296,7 +297,7 @@ def _keep_what_pass_2_fills(
         resolve(self)
         python.update(_attributes(folded[0]))
 
-    patch.setattr(GraphUpdater, "_fold_python_on_the_engine", keep)
+    patch.setattr(GraphUpdater, "_hand_back_python_index", keep)
     patch.setattr(DefinitionProcessor, "resolve_python_properties", decide)
 
 
@@ -340,7 +341,7 @@ def _assert_same(run: _Run) -> None:
 
 @pytest.fixture(autouse=True)
 def _previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
+    fold_beside_pass_2(monkeypatch)
 
 
 @pytest.mark.parametrize("corner", CORNERS)

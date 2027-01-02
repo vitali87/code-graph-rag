@@ -32,6 +32,7 @@ use super::exports::{Exports, Place};
 use super::props::{self, Reader, Subject};
 use super::syntax as py;
 use super::{facts, overloads, Interpreter, WalkRules, PYTHON_LANGUAGE};
+use crate::engine::cut_names::CutNames;
 use crate::engine::go::extract::text;
 use crate::engine::go::facts::TypeFacts;
 use crate::engine::go::props::Properties;
@@ -328,6 +329,9 @@ pub struct Extracted {
     /// The `@overload` stubs left out for the definition they describe, by
     /// the byte each starts at, in order.
     pub folded: Vec<usize>,
+    /// The names an invalid byte cut short (`cut_names`), which the run
+    /// warns of.
+    pub cut_names: Vec<String>,
 }
 
 /// What pass 2 registers from one file, in its order.
@@ -352,6 +356,17 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
     };
     let definitions = Definitions::of(root, source);
     let folded = overloads::folded(root, source);
+    let cuts = CutNames::of(root, source);
+    let mut cut_names = Vec::new();
+    let mut check_name = |definition: &Definition<'_>| {
+        let (Some(cuts), Some(name)) = (&cuts, definition.named()) else {
+            return;
+        };
+        let token = definition.node.child_by_field_name(py::FIELD_NAME);
+        if cuts.cut(name, token) {
+            cut_names.push(name.to_owned());
+        }
+    };
     let groups = rules.groups;
     let constants = groups
         .constants
@@ -387,6 +402,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
         let name = function
             .named()
             .map_or_else(|| function.anonymous(), str::to_owned);
+        check_name(function);
         let facts = annotations(function);
         registrations.push(Registration {
             label: Label::Function,
@@ -407,6 +423,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
         };
         let body = class.node.child_by_field_name(py::FIELD_BODY);
         let binds = body.map_or_else(ClassBody::default, |body| aliases::scan(body, source));
+        check_name(class);
         let registered = registrations.len();
         let bases = bases::written(class.node, source);
         let members = Members {
@@ -447,6 +464,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
             if rules.no_local_methods && method.in_body {
                 continue;
             }
+            check_name(method);
             let facts = annotations(method);
             let properties = props::method(subject_of(method, name), &facts, &binds, &reader);
             let has_receiver = !facts::is_static(props::decorators(&properties));
@@ -471,6 +489,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
         constants: constants.unwrap_or_default(),
         registrations,
         reserved: definitions.reserved(),
+        cut_names,
     }
 }
 

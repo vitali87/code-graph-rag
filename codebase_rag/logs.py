@@ -585,6 +585,11 @@ JS_TS_ENGINE_DEFINITIONS_REPLACED = (
     "The Rust engine named JS/TS's definitions otherwise than their files' "
     "places in pass 2 did: {gone} names went and {new} came"
 )
+PYTHON_ENGINE_FOLD_MISSING = (
+    "A preview puts Python on the Rust engine, but this cgr-graph-rs does not "
+    "read its files ahead: this update indexes them on Python. Rebuild the "
+    "extension from this checkout."
+)
 PYTHON_ENGINE_HANDED_BACK = (
     "The Rust engine filled the run's tables for {modules} Python modules"
 )
@@ -592,8 +597,8 @@ PYTHON_ENGINE_DEFINITIONS_REPLACED = (
     "The Rust engine named Python's definitions otherwise than their files' "
     "places in pass 2 did: {gone} names went and {new} came"
 )
-JS_TS_ENGINE_READ_APART = (
-    "The Rust engine read {count} JS/TS file(s) other than the last update that "
+ENGINE_READ_APART = (
+    "The Rust engine read {count} {family} file(s) other than the last update that "
     "read them did, or could not read them (changed or unreadable in "
     "between): the next update reads them again, with the files this one read"
 )

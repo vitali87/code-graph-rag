@@ -18,7 +18,7 @@ files alone.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, MutableMapping
 from itertools import groupby
 from operator import attrgetter
 from pathlib import Path
@@ -34,6 +34,7 @@ from .types_defs import (
     DeferredInherit,
     EngineDefinition,
     FunctionLocation,
+    FunctionLocations,
     GoDefinitionRow,
     HeldName,
     NodeType,
@@ -41,12 +42,74 @@ from .types_defs import (
     PythonBase,
     PythonDefinitionFile,
     PythonIndexParts,
+    PythonSlotFile,
+    SimpleNameLookup,
 )
 
 if TYPE_CHECKING:
     from .function_registry import FunctionRegistryTrie
     from .parsers.definition_processor import DefinitionProcessor
     from .parsers.import_processor import ImportProcessor
+
+
+# What a file the engine reads as Python ends in, but a script.
+_PYTHON_SUFFIXES = frozenset((*cs.PY_EXTENSIONS, cs.EXT_IPYNB))
+
+
+class PythonSlotTables(NamedTuple):
+    """What a Python file's place in pass 2 records of its definitions: the
+    run's registry and its simple names, where each function and method
+    starts, and the module each class was declared in."""
+
+    registry: FunctionRegistryTrie
+    simple_names: SimpleNameLookup
+    locations: FunctionLocations
+    class_owners: MutableMapping[str, str]
+
+
+def register_slot(module_qn: str, file: PythonSlotFile, into: PythonSlotTables) -> None:
+    """Register a Python file's definitions as pass 2 does at its place in the
+    walk, without parsing it: each by `register_unique_qn`'s rules, in pass
+    2's order, under the name its class took there for a method, found by its
+    name, with where each function and method starts and the module each class
+    was declared in. So a file of another language walked after it takes the
+    names it takes beside pass 2's."""
+    into.locations.drop_module(module_qn)
+    into.registry.reserve_qns(
+        {
+            f"{module_qn}{cs.SEPARATOR_DOT}{below}": start
+            for below, start in file.reserved.items()
+        }
+    )
+    names: list[str] = []
+    for definition in file.definitions:
+        owner = module_qn if definition.owner is None else names[definition.owner]
+        natural = f"{owner}{cs.SEPARATOR_DOT}{definition.below}"
+        line, column = definition.line, definition.column
+        qn = into.registry.register_unique_qn(natural, line, column)
+        names.append(qn)
+        into.registry[qn] = definition.label
+        into.simple_names[definition.name].add(qn)
+        if definition.label == NodeType.CLASS:
+            into.class_owners[qn] = module_qn
+            continue
+        into.locations[(module_qn, line, column)] = _location(
+            definition.label, qn, natural, definition.name, line, column
+        )
+
+
+def _location(
+    label: NodeType, qn: str, natural: str, name: str, line: int, column: int
+) -> FunctionLocation:
+    """Where pass 2 holds that a function or a method, which asked for the name
+    `natural`, starts: a method's container is the class it asks below."""
+    container = (
+        natural.removesuffix(f"{cs.SEPARATOR_DOT}{name}")
+        if label == NodeType.METHOD
+        else None
+    )
+    generated = f"{cs.PREFIX_ANONYMOUS}{line - 1}_{column}"
+    return FunctionLocation(label.value, qn, container, is_named=name != generated)
 
 
 class PythonTables(NamedTuple):
@@ -67,6 +130,22 @@ class _Definition(NamedTuple):
 
     placed: EngineDefinition
     row: GoDefinitionRow
+
+
+def forget_modules_of_no_file(
+    modules: MutableMapping[str, Path], read: Collection[Path]
+) -> None:
+    """Drop from the run's `modules` each that stands for a Python file the
+    run's walk no longer holds, as every one in `read` is held. Pass 2 leaves
+    that to the prune before stage 6, which learns from the graph what is
+    gone; the graph holds no Python module by then on a run that re-parsed
+    them all, as their rows are written at stage 6."""
+    for qn in [
+        qn
+        for qn, path in modules.items()
+        if path.suffix in _PYTHON_SUFFIXES and path not in read
+    ]:
+        del modules[qn]
 
 
 def hand_back(
@@ -95,6 +174,7 @@ def hand_back(
         if file.path in reparsed:
             _hand_back_bases(module_qn, defined, bases, definitions)
             _queue_handlers(module_qn, defined, definitions)
+            into.imports.await_python_runtime_exports(module_qn)
     logger.debug(ls.PYTHON_ENGINE_HANDED_BACK.format(modules=len(parts.files)))
 
 
@@ -177,21 +257,15 @@ def _hand_back_locations(
     held = definitions.function_locations
     held.drop_module(module_qn)
     for placed, _ in defined:
-        if placed.label == NodeType.CLASS:
-            continue
-        # A method asks for its name below its class's.
-        container = (
-            placed.natural.removesuffix(f"{cs.SEPARATOR_DOT}{placed.name}")
-            if placed.label == NodeType.METHOD
-            else None
-        )
-        generated = f"{cs.PREFIX_ANONYMOUS}{placed.line - 1}_{placed.column}"
-        held[(module_qn, placed.line, placed.column)] = FunctionLocation(
-            placed.label.value,
-            placed.qualified_name,
-            container,
-            is_named=placed.name != generated,
-        )
+        if placed.label != NodeType.CLASS:
+            held[(module_qn, placed.line, placed.column)] = _location(
+                placed.label,
+                placed.qualified_name,
+                placed.natural,
+                placed.name,
+                placed.line,
+                placed.column,
+            )
 
 
 def _strings(value: PropertyValue) -> list[str]:

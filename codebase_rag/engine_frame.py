@@ -520,6 +520,18 @@ type RawPythonIndex = tuple[
     list[str],
     PythonLinkedHandle,
 ]
+# A file `Engine.python_read_ahead` read: its path from the root, the md5 of the
+# bytes read, its module, its definitions `(name asked for, name, label, line,
+# column, place of its class)`, the names kept for a class with where it starts,
+# and the names an invalid byte cut short.
+type RawPythonSlots = tuple[
+    str,
+    str,
+    str,
+    list[tuple[str, str, str, int, int, int | None]],
+    list[tuple[str, tuple[int, int]]],
+    list[str],
+]
 # Where a repository keeps its Python packages (`PythonLayout`): whether the
 # root is one, whether it holds a folder of the project's name, and the source
 # roots by the first part of the names they answer for.
@@ -762,6 +774,12 @@ class PythonLinkedHandle(Protocol):
     # (`follow_reexports`): by `python_runtime_star_rules` when `runtime` is
     # set, else by `python_star_rules`.
     def follow(self, names: list[str], runtime: bool) -> list[str]: ...
+
+
+class PythonReadHandle(Protocol):
+    """A run's Python files `Engine.python_read_ahead` read before pass 2, with
+    the bytes the run read itself, held for `Engine.python_index` to fold at
+    stage 6."""
 
 
 class JsTsReadHandle(Protocol):
@@ -1049,7 +1067,28 @@ class Engine(Protocol):
         case_table: Sequence[tuple[str, str]] | None = None,
         no_local_methods: bool = False,
         groups: RawPythonGroups = (False, False, False, None),
+        read: PythonReadHandle | None = None,
     ) -> RawPythonIndex: ...
+
+    # The same Python files read before pass 2 (step 4d), from the bytes the
+    # run read itself (`sources`, by their path from the root) and else from
+    # the disk, held for the fold, and what each file of `sources` registers.
+    def python_read_ahead(
+        self,  # NOSONAR
+        root: Path,
+        project_name: str,
+        naming: ModuleNaming,
+        claims: Sequence[ModuleClaim],
+        dot_suffix: bool,
+        exclude: Iterable[str] | None,
+        unignore: Iterable[str] | None,
+        rules: TreeRules,
+        decode: Callable[[str, bytes], bytes],
+        layout: RawPythonLayout,
+        sources: Mapping[str, bytes],
+        no_local_methods: bool = False,
+        groups: RawPythonGroups = (False, False, False, None),
+    ) -> tuple[PythonReadHandle, list[RawPythonSlots]]: ...
 
     # The same JS/TS files read before pass 2 (step 4d), from the bytes the run read
     # itself (`sources`, by their path from the root) and else from the disk,

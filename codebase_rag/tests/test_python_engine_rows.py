@@ -24,6 +24,7 @@ from codebase_rag import index_engine
 from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.tests.python_engine_beside import fold_beside_pass_2
 from codebase_rag.tests.python_engine_corpus import (
     generated_definition_sources,
     notebook,
@@ -249,7 +250,7 @@ def _parents(run: _Run, path: str) -> dict[str, str]:
 
 @pytest.fixture(autouse=True)
 def _previewed(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
+    fold_beside_pass_2(monkeypatch)
 
 
 @pytest.mark.parametrize("corner", CORNERS)

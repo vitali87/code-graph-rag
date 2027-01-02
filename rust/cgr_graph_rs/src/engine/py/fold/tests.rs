@@ -5,6 +5,8 @@
 //! Python's registry on generated repositories.
 
 use std::fs;
+use std::path::Path;
+use std::sync::Arc;
 
 use super::*;
 use crate::engine::ignore::IgnoreRules;
@@ -13,6 +15,7 @@ use crate::engine::js_ts::resolve::files::Files;
 use crate::engine::merge::NamingRules;
 use crate::engine::py::resolve::Layout;
 use crate::engine::py::tests::Stub;
+use crate::engine::read::HeldBytes;
 use crate::engine::tests::Scratch;
 use crate::trees::tests::rules;
 
@@ -68,48 +71,76 @@ pub fn python<'f>(path: &'f str, text: &'f str) -> File<'f> {
     (path, PYTHON_LANGUAGE, Some(text))
 }
 
-/// The fold of `files`, in their order, around the names `held`.
-fn folded_by(name: &str, files: &[File<'_>], held: Vec<Foreign>, engine: &Engine) -> PythonIndex {
-    let scratch = Scratch::new(&format!("py-fold-{name}"));
+/// `text` written at each path of `files` under `root`, but for a file that is
+/// not there.
+fn written(root: &Path, files: &[File<'_>]) {
     for (path, _, text) in files {
-        let path = scratch.0.join(path);
+        let path = root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        text.into_iter()
-            .for_each(|text| fs::write(&path, text).unwrap());
+        text.iter().for_each(|text| fs::write(&path, text).unwrap());
     }
-    let claims: Vec<(usize, String, String)> = files
+}
+
+fn claims_of(files: &[File<'_>]) -> Vec<(usize, String, String)> {
+    files
         .iter()
         .enumerate()
         .map(|(place, (path, language, _))| (place, (*path).to_owned(), (*language).to_owned()))
-        .collect();
-    let (ignored, tables) = (no_rules(), naming());
-    let trees = rules();
-    engine
-        .python_index(
-            &claims,
-            &NamingInputs {
-                root: &scratch.0,
-                project_name: "p",
-                rules: &ignored,
-                naming: &tables,
-                dot_suffix: false,
-            },
-            held,
-            &Project {
-                name: "p",
-                layout: &Layout::default(),
-                files: &Files::new(&scratch.0),
-            },
-            &WalkRules {
-                trees: &trees,
-                interface: None,
-                library: Library::read(LIBRARY),
-                no_local_methods: false,
-                groups: Groups::default(),
-            },
-            &Stub,
-        )
-        .unwrap()
+        .collect()
+}
+
+/// `run` given how the modules under `root` are named and how its files are
+/// read, those of `sources` from there.
+fn reading<R>(
+    root: &Path,
+    sources: &Sources,
+    run: impl FnOnce(&NamingInputs<'_>, &Reads<'_>) -> R,
+) -> R {
+    let (ignored, tables, trees) = (no_rules(), naming(), rules());
+    let naming = NamingInputs {
+        root,
+        project_name: "p",
+        rules: &ignored,
+        naming: &tables,
+        dot_suffix: false,
+    };
+    let rules = WalkRules {
+        trees: &trees,
+        interface: None,
+        library: Library::read(LIBRARY),
+        no_local_methods: false,
+        groups: Groups::default(),
+    };
+    let project = Project {
+        name: "p",
+        layout: &Layout::default(),
+        files: &Files::new(root),
+    };
+    let reads = Reads {
+        project: &project,
+        sources,
+        rules: &rules,
+        interpreter: &Stub,
+    };
+    run(&naming, &reads)
+}
+
+/// The fold of `files`, in their order, around the names `held`.
+fn folded_by(name: &str, files: &[File<'_>], held: Vec<Foreign>, engine: &Engine) -> PythonIndex {
+    let scratch = Scratch::new(&format!("py-fold-{name}"));
+    written(&scratch.0, files);
+    reading(&scratch.0, &Sources::new(), |naming, reads| {
+        engine
+            .python_index(
+                &claims_of(files),
+                naming,
+                held,
+                reads.project,
+                reads.rules,
+                reads.interpreter,
+            )
+            .unwrap()
+    })
 }
 
 pub fn folded(name: &str, files: &[File<'_>], held: Vec<Foreign>) -> PythonIndex {
@@ -221,6 +252,120 @@ fn a_file_that_cannot_be_read_leaves_its_module_s_name_to_the_next() {
         Vec::new(),
     );
     assert_eq!(bound, &alone.files[0].bindings);
+}
+
+/// The fold of `after`'s claims from what was read ahead of it by `ahead`'s:
+/// `sources` from there and the rest of `before` from the disk, which holds
+/// `after` by the time of the fold.
+fn read_ahead(
+    name: &str,
+    (before, sources): (&[File<'_>], &[(&str, &str)]),
+    after: &[File<'_>],
+) -> PythonIndex {
+    let scratch = Scratch::new(&format!("py-ahead-{name}"));
+    let root = &scratch.0;
+    let sources: Sources = sources
+        .iter()
+        .map(|(path, text)| {
+            let held: HeldBytes = Arc::new(text.as_bytes().to_vec());
+            ((*path).to_owned(), held)
+        })
+        .collect();
+    let engine = Engine::new(1).unwrap();
+    written(root, before);
+    reading(root, &sources, |naming, reads| {
+        let ahead = engine
+            .python_prepare(&claims_of(before), naming, reads, None)
+            .unwrap();
+        before
+            .iter()
+            .filter(|(_, _, text)| text.is_some())
+            .for_each(|(path, _, _)| fs::remove_file(root.join(path)).unwrap());
+        written(root, after);
+        let prepared = engine
+            .python_prepare(&claims_of(after), naming, reads, Some(ahead))
+            .unwrap();
+        engine.python_fold(prepared, naming, Vec::new(), &reads.rules.library)
+    })
+}
+
+#[test]
+fn what_was_read_ahead_is_folded_without_another_read() {
+    let index = read_ahead(
+        "once",
+        (
+            &[
+                python("a.py", "def on_disk(): pass\n"),
+                python("b.py", "def first(): pass\n"),
+                python("gone.py", "def f(): pass\n"),
+            ],
+            &[("a.py", "def the_run_s(): pass\n")],
+        ),
+        &[
+            python("a.py", "def later(): pass\n"),
+            python("b.py", "def later(): pass\n"),
+        ],
+    );
+
+    assert_eq!(
+        names(&index),
+        [
+            ("a.py", vec!["p.a", "p.a.the_run_s"]),
+            ("b.py", vec!["p.b", "p.b.first"]),
+        ]
+    );
+}
+
+#[test]
+fn a_name_an_invalid_byte_cuts_short_is_told() {
+    let scratch = Scratch::new("py-cut-names");
+    let text = b"def calc\xffulate(): pass\nclass Whole:\n  def me\xffthod(self): pass\n";
+    let held: HeldBytes = Arc::new(text.to_vec());
+    let sources = Sources::from([("a.py".to_owned(), held)]);
+    let claims = claims_of(&[python("a.py", "")]);
+
+    let prepared = reading(&scratch.0, &sources, |naming, reads| {
+        let engine = Engine::new(1).unwrap();
+        engine.python_prepare(&claims, naming, reads, None).unwrap()
+    });
+
+    // The grammar takes up again after the byte.
+    assert_eq!(prepared.files[0].extracted.cut_names, ["ulate", "thod"]);
+}
+
+#[test]
+fn a_file_not_read_ahead_is_not_read_by_the_fold() {
+    // Pass 2 met nothing of it, so nothing waits for its rows.
+    let index = read_ahead(
+        "unread",
+        (
+            &[
+                ("a.py", PYTHON_LANGUAGE, None),
+                python("a/__init__.py", "def f(): pass\n"),
+            ],
+            &[],
+        ),
+        &[
+            python("a.py", "def late(): pass\n"),
+            python("a/__init__.py", "def f(): pass\n"),
+        ],
+    );
+
+    assert_eq!(names(&index), [("a/__init__.py", vec!["p.a", "p.a.f"])]);
+    assert_eq!(index.unreadable, ["a.py"]);
+}
+
+#[test]
+fn a_module_the_claims_name_otherwise_by_the_fold_is_read_again() {
+    let both = [
+        python("a.py", "def f(): pass\n"),
+        python("a/__init__.py", "from . import c\ndef g(): pass\n"),
+    ];
+    let index = read_ahead("renamed", (&both, &[]), &both[1..]);
+
+    assert_eq!(names(&index), [("a/__init__.py", vec!["p.a", "p.a.g"])]);
+    let alone = folded("alone", &both[1..], Vec::new());
+    assert_eq!(index.files[0].bindings, alone.files[0].bindings);
 }
 
 #[test]

@@ -43,6 +43,7 @@ from . import (
     js_ts_engine,
     js_ts_hand_back,
     python_engine,
+    python_hand_back,
 )
 from . import constants as cs
 from . import cypher_queries as cq
@@ -307,6 +308,7 @@ from .types_defs import (
     PyModuleTables,
     PyProjectIndex,
     PythonIndexParts,
+    PythonSlotFile,
     ReingestReport,
     ResultRow,
     ResultValue,
@@ -2038,6 +2040,27 @@ def _log_skipped_entries(template: str, rel_paths: Sequence[str]) -> None:
     logger.warning(template.format(count=len(names), paths=", ".join(names)))
 
 
+class _EngineReads(NamedTuple):
+    """What the Rust engine read of one language family's files for a run:
+    those pass 2 reached that it held no read of, those it could not read, and
+    the md5 of the bytes it read of each other, all by path from the root."""
+
+    family: str
+    unread: Collection[str]
+    unreadable: Collection[str]
+    digests: Mapping[str, str]
+
+
+def _run_each(*steps: Callable[[], None]) -> None:
+    """Run each of `steps` whatever the one before it raised, a Ctrl+C too."""
+    if not steps:
+        return
+    try:
+        steps[0]()
+    finally:
+        _run_each(*steps[1:])
+
+
 class _FlowMoves(NamedTuple):
     # The call sites whose callbacks a sync may move (issue #3781, #3835): the
     # edited files, those among them whose calls changed, the deleted ones,
@@ -2780,13 +2803,30 @@ class GraphUpdater:
         # before pass 2 (by the re-ingest, for a call that touches JS/TS) and
         # taken once the run's tables are filled from the fold.
         self._js_ts_engine_walk: list[tuple[Path, str]] | None = None
-        # The engine's fold of the run's Python files at stage 6, under a
-        # preview that puts Python on Rust (python_engine.py, step 4a of
-        # docs/reports/PHASE4_PYTHON.md), and the walk it is made from: kept
-        # beside pass 2's own registrations, in place of which it writes
-        # nothing yet. None on any other run.
+        # The engine's fold of the run's Python files at stage 6, where a
+        # preview puts Python on Rust (python_engine.py), which the run's
+        # tables are filled from (python_hand_back.py), and the walk it is
+        # made from, held until they are. None on any other run.
         self.python_engine_index: PythonIndexParts | None = None
         self._python_engine_walk: list[tuple[Path, str]] | None = None
+        # Whether the run reads its Python files on the engine, decided before
+        # its first write (`_python_engine_ready`). Pass 2 then parses none of
+        # them: the engine's read of them ahead of it, held for the fold, and
+        # what each file the run re-parses registers at its place in the walk
+        # (`_read_python_ahead`).
+        self._python_read_by_engine = False
+        self._python_read: engine_frame.PythonReadHandle | None = None
+        self._python_slots: dict[str, PythonSlotFile] | None = None
+        # The re-parsed ones the engine holds no read of, by their path.
+        self._python_unread: set[str] = set()
+        # Those registered from it, in order, until their rows are written,
+        # and what the engine read of them for the passes after stage 6.
+        self._python_rows_files: list[Path] = []
+        self._python_facts: dict[str, go_engine.GoDefinitionFacts] = {}
+        # The bytes of each, as the run hashed them, for the passes after pass
+        # 2 that still walk its tree (`_load_ast_from_disk`): the disk may hold
+        # a later edit, whose calls are not of the definitions written.
+        self._python_sources: dict[Path, bytes] = {}
         # The run's JS/TS files as the engine read them before pass 2, which
         # parses none of them then (`_read_js_ts_ahead`), held for the fold;
         # and what pass 2 registers of each one the run re-parses, by its path
@@ -2840,7 +2880,7 @@ class GraphUpdater:
         self._go_index_unreadable: frozenset[str] = frozenset()
         # Whether an engine read of a Go or JS/TS file saw other bytes than
         # the run commits to its hash cache (`_note_go_reads_apart`,
-        # `_note_js_ts_reads_apart`).
+        # `_note_reads_apart`).
         self._engine_read_apart = False
         # The md5 of the bytes the engine's index was read from, of each Go
         # file it folded, by path from the root, where pass 2 parsed no Go
@@ -2871,7 +2911,7 @@ class GraphUpdater:
         # The md5 each file stood at when the run judged it, by its path from
         # the root: a sync's scan, or a re-ingest's hash cache. The engine
         # reads a file the run leaves alone from the disk, which it is held
-        # against (`_note_js_ts_reads_apart`).
+        # against (`_note_reads_apart`).
         self._js_ts_judged: Mapping[str, str] = {}
         # What the engine read of those files for the passes after stage 6,
         # by path; released with Go's.
@@ -3995,9 +4035,9 @@ class GraphUpdater:
         # a re-export.
         self._hand_back_js_ts_index()
         self._write_js_ts_definition_rows()
-        # Beside pass 2's own Python registrations, which it replaces nothing
-        # of yet.
-        self._fold_python_on_the_engine()
+        # The same for Python on the engine.
+        self._hand_back_python_index()
+        self._write_python_definition_rows()
         # Before any stage that writes an edge into a Go definition, the
         # link's first.
         self._write_go_definition_rows()
@@ -4163,7 +4203,10 @@ class GraphUpdater:
             )
 
     def _engine_claims(
-        self, files: list[tuple[Path, str]], left: Collection[str] = frozenset()
+        self,
+        files: list[tuple[Path, str]],
+        left: Collection[str] = frozenset(),
+        asked: Collection[Path] = frozenset(),
     ) -> list[engine_frame.ModuleClaim]:
         """The module claims of a run's walk `files`, as the Rust engine
         names the run's modules: each file of the tree-sitter tier with its
@@ -4174,7 +4217,8 @@ class GraphUpdater:
         registers none (#3944 review). One a sync or a re-ingest leaves alone
         keeps the claim its last parse made: the run seeds its module from
         the graph (`_seed_module_qns_from_graph`), which holds one only for a
-        notebook read as Python (PR #3959 review).
+        notebook read as Python (PR #3959 review). Those of `asked` claim one
+        for the engine to say whether they hold Python (`_read_python_ahead`).
         """
         notebooks = {
             path for path, _language in self._parsed_files if is_notebook_path(path)
@@ -4194,7 +4238,7 @@ class GraphUpdater:
                 ):
                     claims.append(engine_frame.ModuleClaim(index, key, language))
                 case FileRoute(tier=cs.FileTier.NOTEBOOK) if (
-                    filepath in notebooks or key in kept
+                    filepath in notebooks or key in kept or filepath in asked
                 ):
                     claims.append(
                         engine_frame.ModuleClaim(
@@ -4203,54 +4247,244 @@ class GraphUpdater:
                     )
         return claims
 
-    def _python_folded_from(
-        self, files: list[tuple[Path, str]]
-    ) -> list[tuple[Path, str]] | None:
-        """The run's walk `files` when the engine folds its Python files: under
-        a preview that puts Python on Rust, on any run but a single file's,
-        whose walk holds its target alone. None on any other."""
-        on_the_engine = cs.SupportedLanguage.PYTHON in self.rust_languages
-        return files if on_the_engine and self._single_file is None else None
+    def _python_engine_ready(self) -> bool:
+        """Whether this run reads its Python files on the Rust engine
+        (python_engine.py): under a preview that puts Python on Rust, on any
+        run but a single file's, whose walk holds its target alone, with an
+        extension that reads them ahead of pass 2 and folds them. Without one
+        the run warns and pass 2 parses them. Asked before the first write, as
+        `_js_ts_engine_ready`."""
+        if (
+            cs.SupportedLanguage.PYTHON not in self.rust_languages
+            or self._single_file is not None
+        ):
+            return False
+        if python_engine.fold_available():
+            return True
+        logger.warning(ls.PYTHON_ENGINE_FOLD_MISSING)
+        return False
 
-    def _fold_python_on_the_engine(self) -> None:
-        """Under a preview that puts Python on Rust, have the engine read
-        every Python file of the run's walk, notebooks too, name its module
-        from the walk's claims and register its definitions as pass 2 does,
-        around the names the run's registry holds that are not its
-        (`python_engine_index`); nothing is written from it yet
-        (python_engine.py). Nothing on a run that is not one of those
-        (`_python_folded_from`), nor on a re-ingest."""
+    def _python_folds(self) -> bool:
+        """Whether this run fills its Python tables from the engine's fold, due
+        at stage 6 or made."""
+        return (
+            self._python_engine_walk is not None or self.python_engine_index is not None
+        )
+
+    def _python_project(self) -> python_engine.PythonProject:
+        return python_engine.PythonProject(
+            self.project_name, self.factory.import_processor.python_layout
+        )
+
+    def _read_python_ahead(
+        self,
+        walked: list[tuple[Path, str]] | None,
+        sources: Mapping[str, bytes],
+    ) -> None:
+        """Read the run's Python files on the engine before pass 2, notebooks
+        too, as `_read_js_ts_ahead` reads JS/TS's: one the run re-parses from
+        the bytes it holds of it (`sources`, by path from the root), every
+        other from the disk. Nothing where `walked` is None, a run whose pass
+        2 parses Python."""
+        self._python_read = None
+        self._python_slots = None
+        self._python_unread = set()
+        if walked is None:
+            return
+        self._python_read, self._python_slots = python_engine.python_read_ahead(
+            self.repo_path,
+            self._python_project(),
+            # A notebook the run re-parses claims a module if the engine finds
+            # Python in it, which pass 2 has not said yet.
+            self._engine_claims(
+                walked,
+                asked={
+                    path
+                    for path, key in walked
+                    if key in sources and is_notebook_path(path)
+                },
+            ),
+            self.exclude_paths,
+            self.unignore_paths,
+            sources,
+            settings.CAPTURE_FUNCTION_LOCAL_DEFINITIONS,
+            self._engine_member_groups(),
+        )
+
+    def _register_python_slot(
+        self, filepath: Path, key: str, file_bytes: bytes | None
+    ) -> bool:
+        """Register a Python file at its place in pass 2 from what the engine
+        read of it ahead (`_read_python_ahead`), as `_register_js_ts_slot` does
+        a JS/TS one: its module, and its definitions as pass 2 registers them
+        (`python_hand_back.register_slot`). False for one the engine holds no
+        read of. The file is due for its rows before anything of it is
+        registered, and its bytes are held for the passes that parse it."""
+        file = None if self._python_slots is None else self._python_slots.pop(key, None)
+        if file is None:
+            return False
+        self._python_rows_files.append(filepath)
+        if file_bytes is not None:
+            self._python_sources[filepath] = file_bytes
+        for name in file.cut_names:
+            warn_of_truncated_name(name, filepath)
+        dp = self.factory.definition_processor
+        module_qn = dp.file_module_qn(filepath)
+        dp.module_qn_to_file_path[module_qn] = filepath
+        self.factory.import_processor.start_module(module_qn)
+        with self.function_registry.in_language(cs.SupportedLanguage.PYTHON):
+            python_hand_back.register_slot(
+                module_qn,
+                file,
+                python_hand_back.PythonSlotTables(
+                    registry=self.function_registry,
+                    simple_names=self.simple_name_lookup,
+                    locations=dp.function_locations,
+                    class_owners=dp.class_owner_module,
+                ),
+            )
+        return True
+
+    def _python_claims(
+        self, files: list[tuple[Path, str]], reparsed: Collection[Path]
+    ) -> list[engine_frame.ModuleClaim]:
+        """The claims stage 6 folds the run's Python files by. A file the run
+        left alone claims none where the run holds no module of it, which the
+        graph then does not either (`_prune_stale_seeded_module_qns`): an edge
+        into it would lead to a node that is not there, as pass 2 knows."""
+        held = {
+            *self.factory.definition_processor.module_qn_to_file_path.values(),
+            *reparsed,
+            *(self.repo_path / key for key in self._python_unread),
+        }
+        return [
+            claim
+            for claim in self._engine_claims(files)
+            if claim.language != cs.SupportedLanguage.PYTHON
+            or self.repo_path / claim.rel_path in held
+        ]
+
+    def _hand_back_python_index(self) -> None:
+        """Where Python runs on Rust, fold every Python file of the run's walk,
+        notebooks too, as the engine read it ahead of pass 2
+        (`_read_python_ahead`): its module named by the walk's claims and its
+        definitions registered around the names the run's registry holds of
+        other languages. Then fill the run's tables from the fold, in place of
+        what each file's place in pass 2 registered (python_hand_back.py). The
+        rows of the re-parsed files are written next
+        (`_write_python_definition_rows`). On any other run, nothing."""
         files = self._python_engine_walk
         if files is None:
             return
-        self._python_engine_walk = None
-        claims = self._engine_claims(files)
+        dp = self.factory.definition_processor
+        modules = dp.module_qn_to_file_path
+        reparsed = set(self._python_rows_files)
+        claims = self._python_claims(files, reparsed)
         # By the language each was read as: a script has no suffix to tell.
         read = {
             self.repo_path / claim.rel_path
             for claim in claims
             if claim.language == cs.SupportedLanguage.PYTHON
         }
-        self.python_engine_index = python_engine.python_index(
+        python_hand_back.forget_modules_of_no_file(modules, read)
+        held = python_engine.held_names(read, self.function_registry, modules)
+        parts = python_engine.python_index(
             self.repo_path,
-            python_engine.PythonProject(
-                self.project_name, self.factory.import_processor.python_layout
-            ),
+            self._python_project(),
             claims,
             self.exclude_paths,
             self.unignore_paths,
-            python_engine.held_names(
-                read,
-                self.function_registry,
-                self.factory.definition_processor.module_qn_to_file_path,
-            ),
+            held,
             (
                 (folder.as_posix(), qn)
                 for folder, qn in self.factory.structure_processor.structural_elements.items()
             ),
             settings.CAPTURE_FUNCTION_LOCAL_DEFINITIONS,
             self._engine_member_groups(),
+            read=self._python_read,
         )
+        self.python_engine_index = parts
+        reparsed_keys = {
+            cached_relative_path(path, self.repo_path).as_posix() for path in reparsed
+        }
+        python_hand_back.hand_back(
+            parts,
+            reparsed_keys,
+            python_hand_back.PythonTables(
+                repo_path=self.repo_path,
+                registry=self.function_registry,
+                definitions=dp,
+                imports=self.factory.import_processor,
+                held=[
+                    HeldName(qn, natural, line, column, origin)
+                    for qn, natural, line, column, origin, _label, _is_type in held
+                ],
+            ),
+        )
+        # Filled: a run stopped before here folds again on its way out.
+        self._python_engine_walk = None
+        self._python_read = None
+        self._note_reads_apart(
+            _EngineReads(
+                family=cs.PYTHON_FAMILY_NAME,
+                unread=self._python_unread,
+                unreadable=parts.unreadable,
+                digests={file.path: file.digest for file in parts.files},
+            ),
+            reparsed_keys,
+        )
+
+    def _write_python_definition_rows(self) -> None:
+        """Write the Rust engine's rows for the Python files the run re-parsed,
+        as `_write_js_ts_definition_rows` writes JS/TS's, and keep what it read
+        of them for the passes after stage 6."""
+        parts = self.python_engine_index
+        if parts is None or not self._python_rows_files:
+            return
+        dp = self.factory.definition_processor
+        props: dict[str, GoFileProps] = {}
+        for path in self._python_rows_files:
+            key = cached_relative_path(path, self.repo_path).as_posix()
+            props[key] = GoFileProps(
+                definition={
+                    cs.KEY_PATH: key,
+                    cs.KEY_ABSOLUTE_PATH: cached_resolve_posix(path),
+                },
+                module=dp.module_file_props(path, cs.SupportedLanguage.PYTHON),
+            )
+        rows = python_engine.definition_rows(
+            file for file in parts.files if file.path in props
+        )
+        js_ts_engine.write_definition_rows(rows, props, self._sink)
+        self._python_rows_files = []
+        dp.pending_constant_types.extend(js_ts_engine.constant_types(rows))
+        self._python_facts = {
+            file.path: go_engine.GoDefinitionFacts(
+                file.path, file.pending, go_engine.GoPendingFacts([], [], [], [])
+            )
+            for file in rows
+            if file.pending is not None
+        }
+
+    def _write_python_rows_on_the_way_out(self) -> None:
+        """Write Python's rows for a run stopped before stage 6 wrote them, as
+        `_write_js_ts_rows_on_the_way_out` writes JS/TS's."""
+        if not self._python_rows_files:
+            return
+        try:
+            self._hand_back_python_index()
+        finally:
+            self._write_python_definition_rows()
+
+    def _forget_python_rows(self) -> None:
+        """Start a run or a re-ingest with nothing of Python's read, rows or
+        facts held."""
+        self._python_read = None
+        self._python_slots = None
+        self._python_unread = set()
+        self._python_rows_files = []
+        self._python_facts = {}
+        self._python_sources = {}
 
     def _hand_back_go_index(self) -> None:
         """Take the Rust engine's Go index in place of what each Go file's
@@ -4518,40 +4752,48 @@ class GraphUpdater:
         self._js_ts_read = None
         hashes, self._js_ts_walk_hashes = self._js_ts_walk_hashes, None
         self._check_js_ts_resolution_reads(parts, files, hashes)
-        self._note_js_ts_reads_apart(parts, reparsed)
+        self._note_reads_apart(
+            _EngineReads(
+                family=cs.JS_TS_FAMILY_NAME,
+                unread=self._js_ts_unread,
+                unreadable=parts.unreadable,
+                digests={
+                    folded.file.path: folded.file.digest for folded in parts.files
+                },
+            ),
+            reparsed,
+        )
 
-    def _note_js_ts_reads_apart(
-        self, parts: JsTsIndexParts, reparsed: Collection[str]
-    ) -> None:
-        """Have the next run read again each JS/TS file the engine could not
-        read, or read other bytes of than the run judged it by
-        (`_js_ts_judged`), edited in between, with every file of `reparsed`,
-        the JS/TS files this run re-parsed: they resolved against what the
-        graph does not hold, or without what it does. One that neither read
-        could and the graph does not hold is no difference: the run goes
-        without it, as pass 2 goes without a file it cannot read."""
+    def _note_reads_apart(self, reads: _EngineReads, reparsed: Collection[str]) -> None:
+        """Have the next run read again each file of a family on the engine
+        that the engine could not read, or read other bytes of than the run
+        judged it by (`_js_ts_judged`), edited in between, with every file of
+        `reparsed`, the family's files this run re-parsed: they resolved
+        against what the graph does not hold, or without what it does. One
+        that neither read could and the graph does not hold is no difference:
+        the run goes without it, as pass 2 goes without a file it cannot
+        read."""
         rows = frozenset(reparsed)
         in_graph = set(
             self.factory.definition_processor.module_qn_to_file_path.values()
         )
-        apart = self._js_ts_unread | {
+        apart = {*reads.unread} | {
             key
-            for key in parts.unreadable
+            for key in reads.unreadable
             if self._js_ts_judged.get(key) != cs.HASH_CACHE_UNREADABLE
             or self.repo_path / key in in_graph
         }
-        for folded in parts.files:
-            key = folded.file.path
+        for key, digest in reads.digests.items():
             judged = self._js_ts_judged.get(key)
             if key not in rows and judged not in (
                 None,
                 cs.HASH_CACHE_UNREADABLE,
-                folded.file.digest,
+                digest,
             ):
                 apart.add(key)
         if not apart:
             return
-        logger.warning(ls.JS_TS_ENGINE_READ_APART, count=len(apart))
+        logger.warning(ls.ENGINE_READ_APART, count=len(apart), family=reads.family)
         self._engine_read_apart = True
         self._mark_unreadable_for_retry(sorted(apart | rows))
 
@@ -4827,13 +5069,14 @@ class GraphUpdater:
     ) -> None:
         """Put back what pass 2 and the receiver methods queued for the
         passes after stage 6 and the gate held, in one release, each where
-        it stood, with the engine's at the places of the JS/TS files whose
-        rows it wrote (`_write_js_ts_definition_rows`) and of the Go files of
-        `go`. One release for both families, as two
-        would put a later file's entries before an earlier one's where they
-        held one place (go_engine.GoFactsGate)."""
+        it stood, with the engine's at the places of the JS/TS and Python
+        files whose rows it wrote (`_write_js_ts_definition_rows`,
+        `_write_python_definition_rows`) and of the Go files of `go`. One
+        release for all, as two would put a later file's entries before an
+        earlier one's where they held one place (go_engine.GoFactsGate)."""
         js_ts, self._js_ts_facts = self._js_ts_facts, {}
-        self._go_facts.release(self._go_pending(), {**js_ts, **(go or {})})
+        python, self._python_facts = self._python_facts, {}
+        self._go_facts.release(self._go_pending(), {**js_ts, **python, **(go or {})})
 
     def _write_go_definition_rows(self) -> None:
         """Write the Rust engine's rows for the Go files pass 2 re-parsed:
@@ -4964,19 +5207,17 @@ class GraphUpdater:
                 self._write_go_definition_rows()
 
     def _write_engine_rows_on_the_way_out(self) -> None:
-        """Write the rows a stopped run or re-ingest owes for the JS/TS and Go
-        files it registered from the engine's read, then what else it held
-        back or queued. Each step runs whatever the one before it raised."""
-        try:
-            self._write_js_ts_rows_on_the_way_out()
-        finally:
-            try:
-                self._write_go_rows_on_the_way_out()
-            finally:
-                try:
-                    self._go_rows.release()
-                finally:
-                    self._release_engine_facts()
+        """Write the rows a stopped run or re-ingest owes for the JS/TS,
+        Python and Go files it registered from the engine's read, then what
+        else it held back or queued. Each step runs whatever the one before it
+        raised."""
+        _run_each(
+            self._write_js_ts_rows_on_the_way_out,
+            self._write_python_rows_on_the_way_out,
+            self._write_go_rows_on_the_way_out,
+            self._go_rows.release,
+            self._release_engine_facts,
+        )
 
     def _forget_go_rows(self) -> None:
         """Start a run or a re-ingest with nothing of Go's rows or facts
@@ -5518,10 +5759,12 @@ class GraphUpdater:
         """Parse one unchanged module's imports; False when Pass 2 would not,
         and for a file whose map the engine's hand-back writes, Go's
         (go_engine.py) and, on a run that folds them, JS/TS's
-        (js_ts_hand_back.py)."""
+        (js_ts_hand_back.py) and Python's (python_hand_back.py)."""
         language = self._imports_language(path)
-        if language in (None, cs.SupportedLanguage.GO) or (
-            language in cs.JS_TS_LANGUAGES and self._js_ts_folds()
+        if (
+            language in (None, cs.SupportedLanguage.GO)
+            or (language in cs.JS_TS_LANGUAGES and self._js_ts_folds())
+            or (language == cs.SupportedLanguage.PYTHON and self._python_folds())
         ):
             return False
         entry = self.ast_cache.load(path)
@@ -5637,6 +5880,7 @@ class GraphUpdater:
         self._js_ts_engine_calls = None
         self._forget_go_rows()
         self._forget_js_ts_rows()
+        self._forget_python_rows()
         self._start_source_capture()
         self._unreadable_for_retry.clear()
         self._previous_call_failures.clear()
@@ -5645,6 +5889,7 @@ class GraphUpdater:
         self._engine_read_apart = False
         self._go_engine_digests = {}
         self._js_ts_read_by_engine = self._js_ts_engine_ready()
+        self._python_read_by_engine = self._python_engine_ready()
         self._clear_python_inference_caches()
         self._missing_grammar_files.clear()
         self.ast_grep_tier.reset_unparsed()
@@ -5953,6 +6198,8 @@ class GraphUpdater:
         self._generate_semantic_embeddings()
         self._prepare_pending_flow_state()
 
+        # Nothing parses a file of this run any more.
+        self._python_sources = {}
         self._retry_unread_js_configs()
         self._commit_run_state()
         if self._embeddings_interrupted:
@@ -12686,6 +12933,18 @@ class GraphUpdater:
             )
         return set()
 
+    def _read_js_ts_and_python_ahead(
+        self, walked: list[tuple[Path, str]], sources: Mapping[str, bytes]
+    ) -> tuple[list[tuple[Path, str]] | None, list[tuple[Path, str]] | None]:
+        """Read the run's JS/TS files and its Python files on the engine before
+        pass 2, and answer the walk each family was read by: None for one whose
+        files pass 2 parses."""
+        js_ts = walked if self._js_ts_read_by_engine else None
+        self._read_js_ts_ahead(js_ts, sources)
+        python = walked if self._python_read_by_engine else None
+        self._read_python_ahead(python, sources)
+        return js_ts, python
+
     def _remember_note_places(self, hashes: FileHashCache) -> None:
         if self._is_full_build or self._parser_changed:
             self._note_places = self._read_note_places(hashes)
@@ -12927,9 +13186,9 @@ class GraphUpdater:
             ),
         )
         reindexed_keys = self._leave_go_packages_read_apart_alone(scan, reindexed_keys)
-        js_ts_walk = eligible_files if self._js_ts_read_by_engine else None
-        self._read_js_ts_ahead(
-            js_ts_walk, {key: data for _fp, key, _new, data in scan.changed_entries}
+        sources = {key: data for _fp, key, _new, data in scan.changed_entries}
+        js_ts_walk, python_walk = self._read_js_ts_and_python_ahead(
+            eligible_files, sources
         )
         # Discovery and change detection are done: nothing below changes what
         # `scan` holds. The plan is written here, before the inbound edges are
@@ -13029,7 +13288,7 @@ class GraphUpdater:
         # of the Go and JS/TS files it registered on its way out, from these.
         self._go_engine_files = go_walk
         self._js_ts_engine_walk = js_ts_walk
-        self._python_engine_walk = self._python_folded_from(eligible_files)
+        self._python_engine_walk = python_walk
         changed_count = 0
         processed_since_flush = 0
         with (
@@ -13535,7 +13794,7 @@ class GraphUpdater:
         a file failed (`completed`) is not compared, nor one whose engine
         could not read a file ahead of pass 2, which names no module for it.
         """
-        if not completed or self._js_ts_unread:
+        if not completed or self._js_ts_unread or self._python_unread:
             return
         if plan is not None:
             claims, python = plan.claims, plan.python
@@ -15073,8 +15332,10 @@ class GraphUpdater:
 
     def _is_read_ahead(self, language: cs.SupportedLanguage) -> bool:
         """Whether the engine read the run's files of `language` before pass
-        2, which parses none of them then: Go's always, JS/TS's where the
-        family runs on Rust."""
+        2, which parses none of them then: Go's always, JS/TS's and Python's
+        where the family runs on Rust."""
+        if language == cs.SupportedLanguage.PYTHON:
+            return self._python_slots is not None
         return language == cs.SupportedLanguage.GO or (
             language in cs.JS_TS_LANGUAGES and self._js_ts_slots is not None
         )
@@ -15187,8 +15448,8 @@ class GraphUpdater:
         pre_parsed: tuple[Node, dict[str, list] | None] | None,
     ) -> None:
         """Pass 2 of a file a loaded grammar reads, or, for a Go file, or a
-        JS/TS file where the family runs on Rust, which the engine read ahead,
-        its registration at its place in the walk."""
+        JS/TS or Python file where the family runs on Rust, which the engine
+        read ahead, its registration at its place in the walk."""
         go_slot = language == cs.SupportedLanguage.GO
         if not self._is_read_ahead(language):
             if self._parse_definitions(filepath, language, file_bytes, pre_parsed):
@@ -15199,7 +15460,8 @@ class GraphUpdater:
         # same (`_write_go_definition_rows`).
         file_bytes = _held_or_read(file_bytes, filepath)
         digest = _md5_hex(file_bytes)
-        # Its rows are the engine's (go_engine.py, js_ts_engine.py): what a Go
+        # Its rows are the engine's (go_engine.py, js_ts_engine.py,
+        # python_engine.py): what a Go
         # file's place writes here waits until the engine's are written, and
         # the facts gate keeps either's place in each list of what is queued
         # for after stage 6, where the engine's go.
@@ -15207,11 +15469,14 @@ class GraphUpdater:
             self._go_rows.holding(go_slot, key),
             self._go_facts.holding(self._go_pending, key),
         ):
-            registered = (
-                self._register_go_slot(filepath, key, digest)
-                if go_slot
-                else self._register_js_ts_slot(filepath, key, language)
-            )
+            if go_slot:
+                registered = self._register_go_slot(filepath, key, digest)
+            elif language == cs.SupportedLanguage.PYTHON:
+                registered = self._register_python_slot(filepath, key, file_bytes)
+                if not registered:
+                    self._python_unread.add(key)
+            else:
+                registered = self._register_js_ts_slot(filepath, key, language)
         if registered:
             self._parsed_files.append((filepath, language))
             self._note_slot_call_sites(filepath, language, key, file_bytes)
@@ -15286,11 +15551,11 @@ class GraphUpdater:
         return True
 
     def _unread_ahead(self) -> set[str]:
-        """The Go and JS/TS files the run was to re-parse that the engine
-        holds no read of from ahead of pass 2, by their path from the root:
-        left alone, or reached by pass 2 with nothing to register, the engine
-        wrote no rows for them."""
-        return self._go_left_alone | self._js_ts_unread
+        """The Go, JS/TS and Python files the run was to re-parse that the
+        engine holds no read of from ahead of pass 2, by their path from the
+        root: left alone, or reached by pass 2 with nothing to register, the
+        engine wrote no rows for them."""
+        return self._go_left_alone | self._js_ts_unread | self._python_unread
 
     def _register_go_slot(
         self, filepath: Path, key: str | None, digest: str | None
@@ -15681,6 +15946,9 @@ class GraphUpdater:
         """
         if cs.SupportedLanguage.PYTHON not in self.parsers:
             return
+        if self._register_notebook_slot(filepath, file_bytes):
+            self._parsed_files.append((filepath, cs.SupportedLanguage.PYTHON))
+            return
         data = _read_bytes(filepath) if file_bytes is None else file_bytes
         # Read already, on a run whose module-name plan had to know whether
         # it claims a module (`_notebook_claims_module`).
@@ -15703,6 +15971,9 @@ class GraphUpdater:
                     reason=notebook.reason,
                 )
             return
+        if self._is_read_ahead(cs.SupportedLanguage.PYTHON):
+            self._python_unread.add(rel)
+            return
         result = self.factory.definition_processor.process_file(
             filepath,
             cs.SupportedLanguage.PYTHON,
@@ -15717,6 +15988,18 @@ class GraphUpdater:
                 "Indexed {cells} code cells of notebook {path}",
                 path=rel,
                 cells=len(notebook.cells),
+            )
+
+    def _register_notebook_slot(self, filepath: Path, file_bytes: bytes | None) -> bool:
+        """`_register_python_slot` of a notebook the engine read ahead as
+        Python; False for one it found none in, which pass 2's reader says
+        why of, and where pass 2 parses them."""
+        if not self._is_read_ahead(cs.SupportedLanguage.PYTHON):
+            return False
+        key = cached_relative_path(filepath, self.repo_path).as_posix()
+        with self._go_facts.holding(self._go_pending, key):
+            return self._register_python_slot(
+                filepath, key, _held_or_read(file_bytes, filepath)
             )
 
     def _ast_for(self, file_path: Path) -> Node | None:
@@ -15741,7 +16024,9 @@ class GraphUpdater:
         if parser is None:
             return None
         try:
-            file_bytes = _read_regular_bytes(file_path)
+            file_bytes = self._python_sources.get(file_path)
+            if file_bytes is None:
+                file_bytes = _read_regular_bytes(file_path)
             overlay_key = cached_relative_path(file_path, self.repo_path).as_posix()
             file_bytes = self._delombok_overlay.get(overlay_key, file_bytes)
         except OSError as e:
@@ -15771,7 +16056,10 @@ class GraphUpdater:
         if parser is None:
             return None
         try:
-            notebook = read_notebook(file_path.read_bytes())
+            file_bytes = self._python_sources.get(file_path)
+            notebook = read_notebook(
+                file_path.read_bytes() if file_bytes is None else file_bytes
+            )
         except OSError as e:
             logger.error(ls.AST_RELOAD_FAILED, path=file_path, error=e)
             return None

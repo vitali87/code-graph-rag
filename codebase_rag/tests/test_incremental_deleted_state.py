@@ -792,13 +792,16 @@ def test_a_stale_qn_is_pruned_even_though_its_file_still_exists(
     # "this run parsed it", not "the file exists" -- exempting on existence
     # is a plausible-looking fix that leaves exactly this entry behind, and
     # every other test here uses a ghost whose file is absent, so none of
-    # them can tell the two apart.
+    # them can tell the two apart. `kept.py` stays in the graph unread: where
+    # the engine writes a re-parsed module's row after the prune, a graph that
+    # holds no other one reads as no verdict.
     root = temp_repo / "proj"
     _materialise(
         root,
         {
             "util.py": "def helper():\n    return 1\n",
             "other.py": "def x():\n    return 1\n",
+            "kept.py": "def k():\n    return 1\n",
         },
     )
     store = _StatefulIngestor()
