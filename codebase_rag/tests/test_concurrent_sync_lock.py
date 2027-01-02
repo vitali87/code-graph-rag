@@ -506,6 +506,7 @@ def _simulated_exited_holder(
         yield attempts, exited, clock
 
 
+@pytest.mark.index_engine("python=python")
 def test_dead_holder_release_grace_and_refusal_bounds(
     repo: Path, mock_ingestor: MagicMock
 ) -> None:
@@ -578,6 +579,7 @@ def test_live_or_unreadable_holder_refused_immediately(repo: Path) -> None:
             assert ex.SYNC_HOLDER_UNKNOWN in str(refused.value)
 
 
+@pytest.mark.index_engine("python=python")
 def test_open_errors_ro_fallback_enlock_and_directory_lock(
     repo: Path, tmp_path: Path, mock_ingestor: MagicMock, cli_sync: MagicMock
 ) -> None:

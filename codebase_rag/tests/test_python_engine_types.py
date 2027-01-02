@@ -72,17 +72,18 @@ class Typed:
         self.answers: dict[str, dict[RawPythonCaller, _Types]] = {}
         self._callers: dict[str, list[_Types]] = {}
         parsers, queries = load_parsers()
-        updater = GraphUpdater(
-            ingestor=_StatefulIngestor(),
-            repo_path=repo,
-            parsers=parsers,
-            queries=queries,
-            project_name=project,
-            skip_embeddings=True,
-            state_dir=scratch / "state",
-        )
         with pytest.MonkeyPatch.context() as patch:
+            # Before the updater is made, which takes its languages' engines.
             fold_beside_pass_2(patch)
+            updater = GraphUpdater(
+                ingestor=_StatefulIngestor(),
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=project,
+                skip_embeddings=True,
+                state_dir=scratch / "state",
+            )
             self._record(patch)
             updater.run(force=True)
         index = updater.python_engine_index
