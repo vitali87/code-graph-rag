@@ -29,6 +29,7 @@ from . import logs as ls
 from .ast_oracle import _iter_py_files
 from .cgr_graph import _capture
 from .module_calls import _callee_name, _first_party_names, _is_dunder
+from .preview import Preview, use_preview
 from .score import _diff_bucket, _fmt_name_edge, _prf
 from .structure_report import render, write_outputs
 from .types_defs import (
@@ -375,46 +376,22 @@ def score_retrieval(
     return ScoreResult(rows=rows, location=_EMPTY_LOCATION, diff=diff)
 
 
-def main(
-    target: Annotated[
-        Path, typer.Option(help="cgr source to evaluate call retrieval for.")
-    ] = console_target,
-    project_name: Annotated[
-        str, typer.Option(help="cgr project name; defaults to target dir name.")
-    ] = "",
-    out_dir: Annotated[
-        Path,
-        typer.Option(
-            help="Directory for retrieval_scores.csv and retrieval_diff.json."
-        ),
-    ] = Path(ec.DEFAULT_OUT_DIR),
-    sample: Annotated[
-        int,
-        typer.Option(
-            help="Score every condition on a seeded random sample of this many "
-            "symbols (0 = all). ColGrep runs one search per symbol, so bound it."
-        ),
-    ] = 0,
-    seed: Annotated[
-        int, typer.Option(help="Seed for --sample.")
-    ] = ec.RETRIEVAL_SAMPLE_SEED,
-    colgrep: Annotated[
-        bool,
-        typer.Option(help="Add the ColGrep conditions (needs `colgrep` on PATH)."),
-    ] = False,
-    colgrep_k: Annotated[
-        int, typer.Option(help="Files ColGrep returns per search (its -k).")
-    ] = ec.COLGREP_DEFAULT_TOP_K,
-) -> None:
-    if shutil.which(ec.RG_BIN) is None:
+def evaluate(
+    target: Path,
+    project: str,
+    *,
+    grep: bool = True,
+    sample: int = 0,
+    seed: int = ec.RETRIEVAL_SAMPLE_SEED,
+    colgrep: bool = False,
+    colgrep_k: int = ec.COLGREP_DEFAULT_TOP_K,
+) -> ScoreResult:
+    if grep and shutil.which(ec.RG_BIN) is None:
         logger.error(ls.RETRIEVAL_RG_MISSING.format(binary=ec.RG_BIN))
         raise typer.Exit(code=1)
     if colgrep and shutil.which(ec.COLGREP_BIN) is None:
         logger.error(ls.RETRIEVAL_COLGREP_MISSING.format(binary=ec.COLGREP_BIN))
         raise typer.Exit(code=1)
-
-    target = target.resolve()
-    project = project_name or target.name
 
     trees, files = parse_py_trees(target)
     first_party = first_party_symbols(trees)
@@ -447,10 +424,11 @@ def main(
     conditions: list[tuple[str, set[NameEdge]]] = [
         (ec.RetrievalCondition.GRAPH.value, graph)
     ]
-    for mode, label in (
+    modes = (
         (ec.GrepMode.NAME, ec.RetrievalCondition.GREP_NAME.value),
         (ec.GrepMode.CALL, ec.RetrievalCondition.GREP_CALL.value),
-    ):
+    )
+    for mode, label in modes if grep else ():
         logger.info(ls.RETRIEVAL_EXTRACTING_GREP.format(mode=mode.value, target=target))
         grep_edges = grep_call_edges(target, first_party, files, mode)
         logger.success(
@@ -461,7 +439,51 @@ def main(
     if colgrep:
         conditions += _colgrep_conditions(target, first_party, files, colgrep_k)
 
-    result = score_retrieval(conditions, oracle)
+    return score_retrieval(conditions, oracle)
+
+
+def main(
+    target: Annotated[
+        Path, typer.Option(help="cgr source to evaluate call retrieval for.")
+    ] = console_target,
+    project_name: Annotated[
+        str, typer.Option(help="cgr project name; defaults to target dir name.")
+    ] = "",
+    out_dir: Annotated[
+        Path,
+        typer.Option(
+            help="Directory for retrieval_scores.csv and retrieval_diff.json."
+        ),
+    ] = Path(ec.DEFAULT_OUT_DIR),
+    sample: Annotated[
+        int,
+        typer.Option(
+            help="Score every condition on a seeded random sample of this many "
+            "symbols (0 = all). ColGrep runs one search per symbol, so bound it."
+        ),
+    ] = 0,
+    seed: Annotated[
+        int, typer.Option(help="Seed for --sample.")
+    ] = ec.RETRIEVAL_SAMPLE_SEED,
+    colgrep: Annotated[
+        bool,
+        typer.Option(help="Add the ColGrep conditions (needs `colgrep` on PATH)."),
+    ] = False,
+    colgrep_k: Annotated[
+        int, typer.Option(help="Files ColGrep returns per search (its -k).")
+    ] = ec.COLGREP_DEFAULT_TOP_K,
+    preview: Preview = "",
+) -> None:
+    use_preview(preview)
+    target = target.resolve()
+    result = evaluate(
+        target,
+        project_name or target.name,
+        sample=sample,
+        seed=seed,
+        colgrep=colgrep,
+        colgrep_k=colgrep_k,
+    )
     write_outputs(
         result, out_dir, ec.RETRIEVAL_SCORES_FILENAME, ec.RETRIEVAL_DIFF_FILENAME
     )

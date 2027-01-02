@@ -1,0 +1,556 @@
+$ cgr -q graph importers attrs.src.attr --project attrs
+status: 0
+--- stdout
+[
+  {
+    "alias": "Attribute",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "Attribute",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "AttrsInstance",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "AttrsInstance",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "Converter",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "Converter",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "Factory",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "Factory",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "NOTHING",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "NOTHING",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "NothingType",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "NothingType",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "_make_getattr",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "_make_getattr",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "assoc",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "assoc",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "cmp_using",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "cmp_using",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "define",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "define",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "evolve",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "evolve",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "field",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "field",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "fields",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "fields",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "fields_dict",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "fields_dict",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "frozen",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "frozen",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "has",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "has",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "make_class",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "make_class",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "mutable",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "mutable",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "resolve_types",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "resolve_types",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": "validate",
+    "col": 0,
+    "end_col": 1,
+    "end_line": 24,
+    "imported_name": "validate",
+    "line": 3,
+    "module": "attrs.src.attrs",
+    "path": "src/attrs/__init__.py"
+  },
+  {
+    "alias": null,
+    "col": 0,
+    "end_col": 18,
+    "end_line": 4,
+    "imported_name": "*",
+    "line": 4,
+    "module": "attrs.tests.attr_import_star",
+    "path": "tests/attr_import_star.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 3,
+    "imported_name": null,
+    "line": 3,
+    "module": "attrs.tests.dataclass_transform_example",
+    "path": "tests/dataclass_transform_example.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 15,
+    "imported_name": null,
+    "line": 15,
+    "module": "attrs.tests.strategies",
+    "path": "tests/strategies.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 13,
+    "imported_name": null,
+    "line": 13,
+    "module": "attrs.tests.test_annotations",
+    "path": "tests/test_annotations.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 9,
+    "imported_name": null,
+    "line": 9,
+    "module": "attrs.tests.test_compat",
+    "path": "tests/test_compat.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 11,
+    "imported_name": null,
+    "line": 11,
+    "module": "attrs.tests.test_converters",
+    "path": "tests/test_converters.py"
+  },
+  {
+    "alias": "Converter",
+    "col": 0,
+    "end_col": 43,
+    "end_line": 13,
+    "imported_name": "Converter",
+    "line": 13,
+    "module": "attrs.tests.test_converters",
+    "path": "tests/test_converters.py"
+  },
+  {
+    "alias": "Factory",
+    "col": 0,
+    "end_col": 43,
+    "end_line": 13,
+    "imported_name": "Factory",
+    "line": 13,
+    "module": "attrs.tests.test_converters",
+    "path": "tests/test_converters.py"
+  },
+  {
+    "alias": "attrib",
+    "col": 0,
+    "end_col": 43,
+    "end_line": 13,
+    "imported_name": "attrib",
+    "line": 13,
+    "module": "attrs.tests.test_converters",
+    "path": "tests/test_converters.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 16,
+    "imported_name": null,
+    "line": 16,
+    "module": "attrs.tests.test_dunders",
+    "path": "tests/test_dunders.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 9,
+    "imported_name": null,
+    "line": 9,
+    "module": "attrs.tests.test_filters",
+    "path": "tests/test_filters.py"
+  },
+  {
+    "alias": "fields",
+    "col": 0,
+    "end_col": 23,
+    "end_line": 11,
+    "imported_name": "fields",
+    "line": 11,
+    "module": "attrs.tests.test_filters",
+    "path": "tests/test_filters.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 17,
+    "imported_name": null,
+    "line": 17,
+    "module": "attrs.tests.test_funcs",
+    "path": "tests/test_funcs.py"
+  },
+  {
+    "alias": "asdict",
+    "col": 0,
+    "end_col": 60,
+    "end_line": 19,
+    "imported_name": "asdict",
+    "line": 19,
+    "module": "attrs.tests.test_funcs",
+    "path": "tests/test_funcs.py"
+  },
+  {
+    "alias": "assoc",
+    "col": 0,
+    "end_col": 60,
+    "end_line": 19,
+    "imported_name": "assoc",
+    "line": 19,
+    "module": "attrs.tests.test_funcs",
+    "path": "tests/test_funcs.py"
+  },
+  {
+    "alias": "astuple",
+    "col": 0,
+    "end_col": 60,
+    "end_line": 19,
+    "imported_name": "astuple",
+    "line": 19,
+    "module": "attrs.tests.test_funcs",
+    "path": "tests/test_funcs.py"
+  },
+  {
+    "alias": "evolve",
+    "col": 0,
+    "end_col": 60,
+    "end_line": 19,
+    "imported_name": "evolve",
+    "line": 19,
+    "module": "attrs.tests.test_funcs",
+    "path": "tests/test_funcs.py"
+  },
+  {
+    "alias": "fields",
+    "col": 0,
+    "end_col": 60,
+    "end_line": 19,
+    "imported_name": "fields",
+    "line": 19,
+    "module": "attrs.tests.test_funcs",
+    "path": "tests/test_funcs.py"
+  },
+  {
+    "alias": "has",
+    "col": 0,
+    "end_col": 60,
+    "end_line": 19,
+    "imported_name": "has",
+    "line": 19,
+    "module": "attrs.tests.test_funcs",
+    "path": "tests/test_funcs.py"
+  },
+  {
+    "alias": "attr",
+    "col": 4,
+    "end_col": 15,
+    "end_line": 36,
+    "imported_name": null,
+    "line": 36,
+    "module": "attrs.tests.test_funcs",
+    "path": "tests/test_funcs.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 18,
+    "imported_name": null,
+    "line": 18,
+    "module": "attrs.tests.test_functional",
+    "path": "tests/test_functional.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 9,
+    "imported_name": null,
+    "line": 9,
+    "module": "attrs.tests.test_hooks",
+    "path": "tests/test_hooks.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 7,
+    "imported_name": null,
+    "line": 7,
+    "module": "attrs.tests.test_init_subclass",
+    "path": "tests/test_init_subclass.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 23,
+    "imported_name": null,
+    "line": 23,
+    "module": "attrs.tests.test_make",
+    "path": "tests/test_make.py"
+  },
+  {
+    "alias": "_attr",
+    "col": 0,
+    "end_col": 20,
+    "end_line": 14,
+    "imported_name": null,
+    "line": 14,
+    "module": "attrs.tests.test_next_gen",
+    "path": "tests/test_next_gen.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 8,
+    "imported_name": null,
+    "line": 8,
+    "module": "attrs.tests.test_packaging",
+    "path": "tests/test_packaging.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 5,
+    "imported_name": null,
+    "line": 5,
+    "module": "attrs.tests.test_pattern_matching",
+    "path": "tests/test_pattern_matching.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 8,
+    "imported_name": null,
+    "line": 8,
+    "module": "attrs.tests.test_setattr",
+    "path": "tests/test_setattr.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 15,
+    "imported_name": null,
+    "line": 15,
+    "module": "attrs.tests.test_slots",
+    "path": "tests/test_slots.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 11,
+    "imported_name": null,
+    "line": 11,
+    "module": "attrs.tests.test_validators",
+    "path": "tests/test_validators.py"
+  },
+  {
+    "alias": "fields",
+    "col": 0,
+    "end_col": 37,
+    "end_line": 13,
+    "imported_name": "fields",
+    "line": 13,
+    "module": "attrs.tests.test_validators",
+    "path": "tests/test_validators.py"
+  },
+  {
+    "alias": "has",
+    "col": 0,
+    "end_col": 37,
+    "end_line": 13,
+    "imported_name": "has",
+    "line": 13,
+    "module": "attrs.tests.test_validators",
+    "path": "tests/test_validators.py"
+  },
+  {
+    "alias": "VersionInfo",
+    "col": 0,
+    "end_col": 28,
+    "end_line": 6,
+    "imported_name": "VersionInfo",
+    "line": 6,
+    "module": "attrs.tests.test_version_info",
+    "path": "tests/test_version_info.py"
+  },
+  {
+    "alias": "attr",
+    "col": 0,
+    "end_col": 11,
+    "end_line": 9,
+    "imported_name": null,
+    "line": 9,
+    "module": "attrs.tests.typing_example",
+    "path": "tests/typing_example.py"
+  },
+  {
+    "alias": "Attribute",
+    "col": 0,
+    "end_col": 26,
+    "end_line": 7,
+    "imported_name": "Attribute",
+    "line": 7,
+    "module": "attrs.tests.utils",
+    "path": "tests/utils.py"
+  }
+]
+--- stderr

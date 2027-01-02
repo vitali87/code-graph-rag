@@ -41,7 +41,7 @@ in every run's process.
     uv run python -m scripts.handoff check --runs 2      # exit 1 on a difference
     uv run python -m scripts.handoff check ky --index-engine rust
     uv run python -m scripts.handoff record --out DIR    # under DIR/<repository>
-    uv run python -m scripts.handoff compare --engines 'python,javascript=rust;typescript=rust;tsx=rust'
+    uv run python -m scripts.handoff compare --engines 'python,java=rust' --preview java
 
 The files are not checked in: both engines exist side by side, so they are
 compared live. `record` writes the first run's, once every run agreed, for

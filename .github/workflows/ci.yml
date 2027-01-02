@@ -189,12 +189,11 @@ jobs:
     # the cap only moves the cliff as the suite grows, so each cell runs part
     # of it (`--shard`, split by file in codebase_rag/tests/suite_shards.py);
     # the cap stays to bound a hang. Every OS/Python cell runs in quarters:
-    # Windows/macOS hit the 45 min cap in thirds, and Ubuntu py3.12 shard 2/2
-    # reached 42-55 min and timed out at 65% under nested shadow testing (run
-    # #50906620576). Ubuntu py3.13 (`--engine-mode both`) hit 50-55 min in
-    # halves (runs #50249216292, #50573170303) and took 20-38 min in quarters
-    # before it compared JavaScript and TypeScript, whose comparison was a job
-    # of three shards of 23-33 min: it runs in sixths.
+    # Windows/macOS hit the 45 min cap in thirds, Ubuntu py3.13 (`--engine-mode
+    # both`) hit 50-55 min in halves (runs #50249216292, #50573170303), and
+    # Ubuntu py3.12 shard 2/2 reached 42-55 min and timed out at 65% under
+    # nested shadow testing (run #50906620576). The py3.13 cells ran in sixths
+    # while they compared JavaScript's and TypeScript's two engines.
     # On a slow ACI Windows host the native Rust build and test setup
     # alone took 26 minutes, and the 55-minute limit stopped pytest at 42%.
     # The listener stops after 140 minutes, leaving 20 minutes for cleanup.
@@ -224,15 +223,11 @@ jobs:
         shard: ["1/4", "2/4", "3/4", "4/4"]
         # The engine each cell indexes on (`--engine-mode`,
         # docs/reports/PHASE1_SEAMS.md, section 2). Each entry only adds the
-        # key to the cells it matches, or makes a cell of its own, so the
-        # regular shards have 26 cells: the 3.12 cells test the default
-        # selection on every system, Windows and macOS 3.13 the Rust engine,
-        # and Ubuntu 3.13, where the extra indexes cost least, compares the
-        # two.
-        exclude:
-          # In sixths below.
-          - os: ubuntu-latest
-            python-version: "3.13"
+        # key to the cells it matches, so the regular shards have 24 cells: the
+        # 3.12 cells test the Python engine on every system, Windows and
+        # macOS 3.13 the Rust engine, and Ubuntu 3.13, where the extra indexes
+        # cost least, compares the two. While no language runs on both, all
+        # three run the same.
         include:
           # Keep matrix.os stable for check names, coverage and engine selection.
           - os: ubuntu-latest
@@ -248,35 +243,8 @@ jobs:
           - python-version: "3.13"
             engine-mode: rust
           - os: ubuntu-latest
-            runner: *linux-runner
             python-version: "3.13"
             engine-mode: both
-            shard: "1/6"
-          - os: ubuntu-latest
-            runner: *linux-runner
-            python-version: "3.13"
-            engine-mode: both
-            shard: "2/6"
-          - os: ubuntu-latest
-            runner: *linux-runner
-            python-version: "3.13"
-            engine-mode: both
-            shard: "3/6"
-          - os: ubuntu-latest
-            runner: *linux-runner
-            python-version: "3.13"
-            engine-mode: both
-            shard: "4/6"
-          - os: ubuntu-latest
-            runner: *linux-runner
-            python-version: "3.13"
-            engine-mode: both
-            shard: "5/6"
-          - os: ubuntu-latest
-            runner: *linux-runner
-            python-version: "3.13"
-            engine-mode: both
-            shard: "6/6"
           # A shard outside the base list creates a new cell. No runner
           # override here, so these checks use the hosted Windows image.
           - os: windows-latest
@@ -1022,8 +990,10 @@ jobs:
           key: reference-repos-${{ hashFiles('fixtures/reference_graphs/repos.json') }}
 
       # The four JavaScript and TypeScript evaluations, scored against tsc on
-      # pinned checkouts: the Rust engine scores as Python.
-      - name: Run the JavaScript and TypeScript evaluations on Python and on the Rust engine
+      # pinned checkouts. fixtures/js_ts_evals holds what both engines scored
+      # while the family had two; a change that moves a score comes with the
+      # file it moves.
+      - name: Run the JavaScript and TypeScript evaluations
         run: |
           checkout() {
             uv run --no-sync python -c '
@@ -1034,22 +1004,52 @@ jobs:
           }
           js="$(checkout body-parser)"
           ts="$(checkout zustand)"
-          for engine in python rust; do
-            out="$RUNNER_TEMP/js-ts-evals-$engine"
-            mkdir -p "$out"
-            for language in js ts; do
-              for evaluation in l1 retrieval; do
-                CGR_INDEX_ENGINE="javascript=$engine,typescript=$engine,tsx=$engine" \
-                  uv run --no-sync python -m "evals.${language}_${evaluation}" \
-                  --target "${!language}" --out-dir "$out"
-              done
+          out="$RUNNER_TEMP/js-ts-evals"
+          mkdir -p "$out"
+          for language in js ts; do
+            for evaluation in l1 retrieval; do
+              uv run --no-sync python -m "evals.${language}_${evaluation}" \
+                --target "${!language}" --out-dir "$out"
             done
           done
-          for scores in js_scores.csv js_retrieval_scores.csv ts_scores.csv ts_retrieval_scores.csv; do
-            echo "== $scores"
-            cat "$RUNNER_TEMP/js-ts-evals-rust/$scores"
-            diff "$RUNNER_TEMP/js-ts-evals-python/$scores" "$RUNNER_TEMP/js-ts-evals-rust/$scores"
+          moved=0
+          for scores in fixtures/js_ts_evals/*.csv; do
+            echo "== ${scores##*/}"
+            diff --strip-trailing-cr "$scores" "$out/${scores##*/}" && echo "as recorded" || moved=1
           done
+          exit "$moved"
+
+      # Python's evaluations against the scores recorded in
+      # fixtures/python_evaluations: a change that moves one brings the file
+      # with it, so that it shows in the pull request. After a difference the
+      # rest still runs, so one push shows all of them. cgr's own package takes
+      # Python too long to index for this job.
+      - name: Run the Python evaluations
+        env:
+          LOGURU_LEVEL: INFO
+        run: |
+          out="$RUNNER_TEMP/python-evals"
+          moved=0
+          same() {
+            diff -u "fixtures/python_evaluations/$1" "$2" || moved=1
+          }
+          score() {
+            target="$(uv run --no-sync python -c '
+          import sys
+          from scripts.reference_graphs import DEFAULT_CACHE, fetch, load_manifest
+          print(*(fetch(r, DEFAULT_CACHE) for r in load_manifest() if r["name"] == sys.argv[1]))
+          ' "$1")"
+            uv run --no-sync python -m evals.python_suite \
+              --target "$target" --out-dir "$out/$1" --probes "$2"
+            same "$1.csv" "$out/$1/python_scores.csv"
+          }
+          score itsdangerous -1
+          score rtoml -1
+          score attrs 3
+          uv run --no-sync python -m evals.jarvis_micro \
+            --cache "$RUNNER_TEMP/jarvis" --out "$out/jarvis.json"
+          same jarvis.json "$out/jarvis.json"
+          exit "$moved"
 
   # The graphs of pinned public repositories, one or more per language
   # (fixtures/reference_graphs, issue #3629). A change to what the indexer
@@ -1143,18 +1143,6 @@ jobs:
       - name: Check the hand-off files
         if: ${{ !cancelled() }}
         run: uv run --no-sync python -m scripts.handoff check --runs 2
-
-      # The two engine selections each index every pinned repository whose
-      # language they part on, and the file plans, project indexes and graphs
-      # must be the same (docs/reports/PHASE3_GO.md, section 6): JavaScript's
-      # and TypeScript's, which either engine indexes until Python's code goes
-      # (docs/reports/PHASE4_JSTS.md). Python no longer indexes Go, whose
-      # repositories the reference graphs hold.
-      - name: Compare the engines on JavaScript and TypeScript
-        if: ${{ !cancelled() }}
-        run: >-
-          uv run --no-sync python -m scripts.handoff compare
-          --engines 'python,javascript=rust;typescript=rust;tsx=rust'
 
       # Every CGR_INDEX_ENGINE value must index the pinned repositories to
       # the same graphs (docs/reports/PHASE1_SEAMS.md, exit criteria). The

@@ -502,8 +502,6 @@ TS_AMBIENT_DECLARATION = "ambient_declaration"
 # property (#3603).
 TS_PROPERTY_SIGNATURE = "property_signature"
 TS_FUNCTION_TYPE = "function_type"
-TS_OBJECT_TYPE = "object_type"
-TS_INTERSECTION_TYPE = "intersection_type"
 TS_METHOD_SIGNATURE = "method_signature"
 TS_ABSTRACT_METHOD_SIGNATURE = "abstract_method_signature"
 TS_BODILESS_METHOD_TYPES = frozenset(

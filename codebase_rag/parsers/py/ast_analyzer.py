@@ -22,7 +22,6 @@ from ...types_defs import (
     ScopeFacts,
 )
 from .. import native_trees
-from ..js_ts.utils import find_method_in_ast as find_js_method_in_ast
 from ..utils import (
     follow_reexports,
     get_cached_query,
@@ -1741,7 +1740,6 @@ if TYPE_CHECKING:
 
     from ..factory import ASTCacheProtocol
     from ..import_processor import ImportProcessor
-    from ..js_ts.type_inference import JsTypeInferenceEngine
 
     # A plain class, not a Protocol: a protocol's stub methods count as
     # abstract, and this base sits ahead of the mixins that implement them in
@@ -1950,8 +1948,6 @@ class PythonAstAnalyzerMixin(_AstBase):
     ast_cache: ASTCacheProtocol
     function_registry: FunctionRegistryTrieProtocol
 
-    _js_type_inference_getter: Callable[[], JsTypeInferenceEngine]
-
     @abstractmethod
     def _infer_type_from_expression(
         self, node: Node, module_qn: str, scope: Node | None = None
@@ -1970,7 +1966,7 @@ class PythonAstAnalyzerMixin(_AstBase):
     @abstractmethod
     def _infer_method_call_return_type(
         self,
-        method_qn: str,
+        method_call: str,
         module_qn: str,
         local_var_types: dict[str, str] | None,
         scope: Node | None = None,
@@ -3351,28 +3347,9 @@ class PythonAstAnalyzerMixin(_AstBase):
             return None
 
         root_node, language = entry
-        return self._find_method_in_ast(root_node, class_name, method_name, language)
-
-    def _find_method_in_ast(
-        self,
-        root_node: Node,
-        class_name: str,
-        method_name: str,
-        language: cs.SupportedLanguage,
-    ) -> Node | None:
-        match language:
-            case cs.SupportedLanguage.PYTHON:
-                return self._find_python_method_in_ast(
-                    root_node, class_name, method_name
-                )
-            case (
-                cs.SupportedLanguage.JS
-                | cs.SupportedLanguage.TS
-                | cs.SupportedLanguage.TSX
-            ):
-                return find_js_method_in_ast(root_node, class_name, method_name)
-            case _:
-                return None
+        if language != cs.SupportedLanguage.PYTHON:
+            return None
+        return self._find_python_method_in_ast(root_node, class_name, method_name)
 
     def _find_class_node(self, class_qn: str) -> Node | None:
         # Locate a class definition node from its qualified name (including

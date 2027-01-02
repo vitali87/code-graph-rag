@@ -26,6 +26,7 @@ from codebase_rag.parser_loader import load_parsers
 from . import constants as ec
 from . import logs as ls
 from .cgr_graph import _CapturingIngestor
+from .preview import Preview, use_preview
 
 console = Console()
 
@@ -174,7 +175,9 @@ def main(
         ec.JARVIS_RESULTS_FILE
     ),
     category: Annotated[str | None, typer.Option(help=ec.JARVIS_HELP_CATEGORY)] = None,
+    preview: Preview = "",
 ) -> None:
+    use_preview(preview)
     root = checkout(cache.resolve())
     logger.remove()
     parsers, queries = load_parsers()

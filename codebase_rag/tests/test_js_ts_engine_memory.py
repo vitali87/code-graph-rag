@@ -22,11 +22,9 @@ from codebase_rag import constants as cs
 from codebase_rag import go_engine, js_ts_engine, js_ts_hand_back
 from codebase_rag import types_defs as td
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services import IngestorProtocol
-from codebase_rag.tests.js_ts_calls_harness import SELECTION, written_repo
-from codebase_rag.tests.test_js_ts_engine_definition_props import Read
+from codebase_rag.tests.js_ts_calls_harness import written_repo
 from evals.cgr_graph import _StatefulIngestor
 
 _PROJECT = "kept-by-the-run"
@@ -86,7 +84,6 @@ def _updater(repo: Path, state: Path) -> GraphUpdater:
         queries=queries,
         project_name=_PROJECT,
         state_dir=state,
-        index_engine=parse_index_engine(SELECTION),
     )
 
 
@@ -188,17 +185,6 @@ class TestTheFoldHandsOverNoMoreThanARunReads:
         _updater(repo, tmp_path / "state").run(force=True)
         assert found
         return found
-
-    def test_a_files_own_rows_come_with_the_index_alone(
-        self, folded: list[td.JsTsIndexParts], tmp_path: Path
-    ) -> None:
-        # A run writes the rows of `JsTsIndexParts.rows`, which hold the same
-        # nodes: handed over twice they were half of what the fold made.
-        compared = Read(tmp_path / "repo", tmp_path / "read").fold_again()
-
-        assert all(file.file.rows for file in compared.files)
-        assert all(not file.file.rows for parts in folded for file in parts.files)
-        assert all(rows.nodes for parts in folded for rows in parts.rows)
 
     def test_the_names_its_rows_repeat_are_one_string_each(
         self, folded: list[td.JsTsIndexParts]

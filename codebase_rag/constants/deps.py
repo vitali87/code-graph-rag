@@ -58,6 +58,7 @@ DEP_FILE_GOMOD = "go.mod"
 GO_PACKAGE_MAIN = "main"
 GO_MOD_COMMENT_PREFIX = "//"
 DEP_FILE_PUBSPEC = "pubspec.yaml"
+DEP_FILE_PYPROJECT = "pyproject.toml"
 
 # pubspec.yaml dependency blocks; a `name: spec` under one of these top-level
 # keys is a package, while a nested block (`flutter:\n    sdk: flutter`) has no
@@ -66,10 +67,3 @@ PUBSPEC_DEP_KEYS = frozenset({"dependencies", "dev_dependencies"})
 PUBSPEC_KEY_SEP = ":"
 
 GOMOD_COMMENT_PREFIX = "//"
-
-
-IMPORT_CACHE_TTL = 3600
-IMPORT_CACHE_DIR = ".cache/codebase_rag"
-IMPORT_CACHE_FILE = "stdlib_cache.json"
-IMPORT_CACHE_KEY = "cache"
-IMPORT_TIMESTAMPS_KEY = "timestamps"

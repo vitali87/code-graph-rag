@@ -44,7 +44,12 @@ INIT_STEM = "__init__"
 PROPERTY_DECORATORS: frozenset[str] = frozenset({"property", "cached_property"})
 SEP = cs.SEPARATOR_DOT
 TRACE_CALL_EVENT = "call"
+L3_SCORES_FILENAME = "calls_scores.csv"
 L3_DIFF_FILENAME = "calls_diff.json"
+L3_DIFF_PREFIX = "trace:"
+L3_ALL_LABEL = "all-calls"
+L3_EXPLICIT_LABEL = "explicit-calls"
+L3_TITLE = "cgr L3 CALLS recall (execution-traced ground truth)"
 L3_WORKSPACE = "l3_workspace"
 SCORED_NAME_EDGE_TYPE_VALUES: frozenset[str] = frozenset(
     e.value for e in SCORED_NAME_EDGE_TYPES
@@ -128,9 +133,8 @@ GO_RUN = "run"
 GO_MODULE_ENV = "GO111MODULE"
 GO_MODULE_OFF = "off"
 GO_DEFAULT_TARGET = "."
-# `--preview LANGUAGES` on the JavaScript and TypeScript evaluations: the
-# languages run on the Rust engine while their port is under way, before the
-# build lists them, as it now does these three.
+# `--preview LANGUAGES` on the evaluations of a language whose port is under
+# way: it runs on the Rust engine before the build lists it.
 PREVIEW_HELP = (
     "Languages to index on the Rust engine while their port is under way "
     "(index_engine.PREVIEW), with CGR_INDEX_ENGINE putting them on Rust."
@@ -262,6 +266,13 @@ STATIC_CALLS_DIFF_PREFIX = "static-calls:"
 STATIC_CALLS_LABEL = "direct-call-recall"
 STATIC_CALL_EDGE_REPR = "{caller} -> {callee}"
 STATIC_CALLS_TITLE = "cgr static-calls eval: function-level direct-call recall"
+
+# Module-load calls (evals/module_calls.py), by file and simple name.
+MODULE_CALLS_SCORES_FILENAME = "module_calls_scores.csv"
+MODULE_CALLS_DIFF_FILENAME = "module_calls_diff.json"
+MODULE_CALLS_DIFF_PREFIX = "module-calls:"
+MODULE_CALLS_LABEL = "module-calls"
+MODULE_CALLS_TITLE = "cgr L2 module-call attribution (ast oracle ground truth)"
 ORACLE_KEY_KIND = "kind"
 ORACLE_KEY_FILE = "file"
 ORACLE_KEY_LINE = "line"
@@ -933,6 +944,36 @@ JARVIS_COLUMNS = ("category", "precision", "recall", "tp", "fp", "fn")
 JARVIS_HELP_CACHE = "Checkout of the dataset."
 JARVIS_HELP_OUT = "Where to write scores and diffs."
 JARVIS_HELP_CATEGORY = "Score one category only."
+
+
+# Python's evaluations as one run (evals/python_suite.py), each a value of the
+# `evaluation` column.
+class PythonEvaluation(StrEnum):
+    STRUCTURE = "structure"
+    MODULE_CALLS = "module-calls"
+    STATIC_CALLS = "static-calls"
+    IMPORTS = "imports"
+    INHERITANCE = "inheritance"
+    INSTANTIATION = "instantiation"
+    RETRIEVAL = "retrieval"
+    TRACE = "trace"
+    INCREMENTAL = "incremental"
+
+
+PYTHON_SUITE_EVALUATION = "evaluation"
+PYTHON_SUITE_FIELDS: tuple[str, ...] = (PYTHON_SUITE_EVALUATION, *CSV_FIELDS)
+PYTHON_SUITE_SCORES_FILENAME = "python_scores.csv"
+PYTHON_SUITE_DIFF_FILENAME = "python_diff.json"
+PYTHON_SUITE_TMP_PREFIX = "cgr-python-suite-"
+PYTHON_SUITE_TITLE = "{evaluation}: cgr on {target}"
+PYTHON_SUITE_HELP_PROBES = (
+    "Files to edit one at a time and compare an incremental update of with a "
+    "clean index (-1 = every file, 0 = none)."
+)
+PYTHON_SUITE_HELP_TRACE = (
+    "Also trace cgr at work and look its calls up in the graph, for a target "
+    "that is cgr itself."
+)
 
 DEFINITION_CASES = "definition_cases"
 DEFINITION_CASE_FILES = "*.toml"

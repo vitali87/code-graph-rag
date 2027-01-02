@@ -172,7 +172,7 @@ def test_long_project_name_indexes_without_oserror(
     (project / "app.py").write_text("def greet():\n    return 1\n", encoding="utf-8")
 
     processor = ImportProcessor(repo_path=project, project_name=long_name)
-    assert processor._project_named_package is False
+    assert processor.python_layout.named is False
 
     parsers, queries = load_parsers()
     if "python" not in parsers:
@@ -187,7 +187,7 @@ def test_long_project_name_indexes_without_oserror(
     )
     updater.run(force=True)
 
-    assert updater.factory.import_processor._project_named_package is False
+    assert updater.factory.import_processor.python_layout.named is False
     project_names = {
         call.args[1]["name"] for call in get_nodes(mock_ingestor, cs.NodeLabel.PROJECT)
     }
@@ -219,4 +219,4 @@ def test_project_named_package_probe_does_not_call_path_is_dir(
     monkeypatch.setattr(Path, "is_dir", fail_on_probed)
 
     processor = ImportProcessor(repo_path=project, project_name=project_name)
-    assert processor._project_named_package is False
+    assert processor.python_layout.named is False

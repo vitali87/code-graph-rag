@@ -120,6 +120,7 @@ def _as_an_older_cgr_left_it(repo: Path) -> dict[str, bytes]:
     for template in (
         cs.EMBEDDINGS_STORE_PROJECT_TEMPLATE,
         cs.FLOW_STATE_PROJECT_TEMPLATE,
+        cs.PYTHON_LAYOUT_PROJECT_TEMPLATE,
     ):
         for stamp in directory.glob(template.format(digest="*")):
             stamp.unlink()

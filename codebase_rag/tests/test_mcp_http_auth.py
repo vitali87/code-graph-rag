@@ -14,11 +14,7 @@ import codebase_rag.mcp.server as srv
 from codebase_rag.config import AppConfig
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.mcp.server import _require_bearer_auth, _validate_http_exposure
-from codebase_rag.parsers.js_ts.module_paths import (
-    _read_manifest,
-    _read_workspace_package_name,
-    discover_js_workspace_packages,
-)
+from codebase_rag.parsers.js_configs import workspace_packages
 
 
 async def _inner_app(scope: dict, receive: Any, send: Any) -> None:
@@ -112,22 +108,7 @@ def test_http_exposure_and_token_validation(monkeypatch: pytest.MonkeyPatch) -> 
                 asyncio.run(srv.serve_http(host="127.0.0.1", port=8080))
 
 
-def test_symlink_and_permission_error_rejection_in_extract_and_js_manifests(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pkg_dir = tmp_path / "pkg"
-    pkg_dir.mkdir()
-    (pkg_dir / "package.json").write_text('{"name": "demo"}', encoding="utf-8")
-    from codebase_rag.parsers.js_ts import module_paths
-
-    with monkeypatch.context() as mp:
-        mp.setattr(
-            module_paths,
-            "read_checkout_bytes",
-            lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("denied")),
-        )
-        assert _read_workspace_package_name(pkg_dir, tmp_path.resolve()) is None
-
+def test_symlink_rejection_in_extract_and_js_manifests(tmp_path: Path) -> None:
     if os.name != "nt":
         repo, outside = tmp_path / "repo", tmp_path / "outside"
         repo.mkdir()
@@ -150,5 +131,4 @@ def test_symlink_and_permission_error_rejection_in_extract_and_js_manifests(
         sub_pkg = repo / "packages" / "a"
         sub_pkg.mkdir(parents=True)
         (sub_pkg / "package.json").symlink_to(secret_pkg)
-        assert discover_js_workspace_packages(repo) == []
-        assert _read_manifest(sub_pkg, repo) == {}
+        assert workspace_packages(repo) == []

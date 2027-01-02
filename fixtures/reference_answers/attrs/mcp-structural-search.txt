@@ -1,0 +1,5 @@
+> tools/call structural_search {"language": "python", "pattern": "_config.get_run_validators()"}
+isError: false
+--- text
+tests/test_config.py:33:42  _config.get_run_validators()
+tests/test_config.py:35:42  _config.get_run_validators()

@@ -1,0 +1,18 @@
+$ cgr -q graph overrides attrs.tests.test_slots.test_slots_super_property_get.A.f --project attrs
+status: 0
+--- stdout
+[
+  {
+    "label": "Method",
+    "path": "tests/test_slots.py",
+    "qualified_name": "attrs.tests.test_slots.test_slots_super_property_get.B.f",
+    "relationship": "OVERRIDES"
+  },
+  {
+    "label": "Method",
+    "path": "tests/test_slots.py",
+    "qualified_name": "attrs.tests.test_slots.test_slots_super_property_get.C.f",
+    "relationship": "OVERRIDES"
+  }
+]
+--- stderr

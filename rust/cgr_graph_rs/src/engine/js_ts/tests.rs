@@ -1118,6 +1118,25 @@ fn many_documented_functions_one_list_exports_are_read_in_one_pass() {
     }
 }
 
+#[test]
+fn a_script_of_many_functions_is_told_from_a_module_in_one_pass() {
+    // A script exports each function it declares, and whether a file is one
+    // is told from all its statements: a look per function takes the square
+    // of their number.
+    const FUNCTIONS: usize = 10_000;
+    let source: String = (0..FUNCTIONS)
+        .map(|k| format!("function f{k}() {{}}\n"))
+        .collect();
+
+    let rows = timed(|| read(Grammar::JavaScript, &source));
+
+    assert_eq!(rows.len(), FUNCTIONS + 1);
+    let exported = (IS_EXPORTED, Value::Bool(true));
+    assert!(rows[1..]
+        .iter()
+        .all(|row| row.properties.contains(&exported)));
+}
+
 /// Every node of `root`'s tree, the anonymous ones too.
 fn every_node(root: Node<'_>) -> Vec<Node<'_>> {
     let mut found = Vec::new();

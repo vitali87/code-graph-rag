@@ -1,27 +1,19 @@
-"""JS/TS module resolution on the Rust engine against Python's resolver.
+"""JS/TS module resolution, which the Rust engine does.
 
 docs/reports/PHASE4_JSTS.md, section 4 and step 5: the engine reads the
 project's workspace packages and tsconfigs on every run and resolves each
-specifier its files import (`rust/cgr_graph_rs/src/engine/js_ts/resolve`),
-where step 4a's bridge asked Python's import processor. These tests hold it
-to Python's resolver answer for answer:
+specifier its files import (`rust/cgr_graph_rs/src/engine/js_ts/resolve`).
+These tests hold it to the answers recorded from Python's resolver, which it
+replaced (`fixtures/js_ts_answers`):
 
-- **The differential corpus** (`js_ts_resolution_corpus`): generated
-  workspaces, each request `(importer, specifier, require)` answered by
-  Python's import processor (`_resolve_js_import_target`, with what the
-  import pass notes of it: a relative specifier naming no file, a module a
-  specifier written with its extension finds only as a folder's `index`)
-  and by the engine (`js_ts_engine.js_ts_resolve`), every answer equal, and
-  the project index hand-off's `js_package` and `js_tsconfig` lines the
-  engine writes equal to Python's, byte for byte.
-- **The corners** Python's own resolution tests and its fixes name: strings
-  holding a lone surrogate or a NUL, a manifest nested past Python's
-  recursion limit, an `extends` that climbs past the root, names that are
-  not UTF-8, links, two configs in one folder.
-- **Python's resolution tests' repositories through a run**: indexed
-  with the family on Rust, the engine's fold held to Python's run table for
-  table and its `index.txt` sections byte for byte
-  (`test_js_ts_engine_definition_props._assert_same`).
+- **The generated corpus** (`js_ts_resolution_corpus`): each request
+  `(importer, specifier, require)` of its workspaces, answered with what the
+  import pass notes of it (a relative specifier naming no file, a module a
+  specifier written with its extension finds only as a folder's `index`), and
+  the `js_package` and `js_tsconfig` lines of the project index hand-off.
+- **The corners**: strings holding a lone surrogate or a NUL, a manifest
+  nested past Python's recursion limit, an `extends` that climbs past the
+  root, names that are not UTF-8, links, two configs in one folder.
 - **The digest check**: each manifest and tsconfig the engine read comes
   back with the md5 of the bytes read, and one edited between the run's
   walk and that read marks the run's JS/TS files to be read again.
@@ -35,18 +27,14 @@ import os
 import random
 import sys
 from collections.abc import Mapping, Sequence
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, js_ts_engine
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.handoff import _js_resolution_lines
-from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.import_processor import ImportProcessor
-from codebase_rag.parsers.js_configs import workspace_packages
 from codebase_rag.tests import (
     test_ts_base_url_imports,
     test_ts_custom_conditions,
@@ -55,13 +43,10 @@ from codebase_rag.tests import (
 )
 from codebase_rag.tests.js_ts_resolution_corpus import Workspace, workspace
 from codebase_rag.tests.recorded_answers import JS_TS_ANSWERS
-from codebase_rag.tests.test_js_ts_engine_definition_props import Read, _assert_same
 from codebase_rag.tests.test_symlink_policy import _make_undecodable
 from codebase_rag.types_defs import (
     JsonValue,
-    JsProjectIndex,
     JsTsIndexParts,
-    JsTsResolved,
 )
 from evals.cgr_graph import _StatefulIngestor
 
@@ -69,7 +54,6 @@ _PROJECT = "demo"
 _SEED = 5005
 _WORKSPACES = 160
 _REQUESTS = 90
-_SHOWN = 20
 # The recorded answers' folder, and the names of those held there.
 RESOLUTION = "resolution"
 _GENERATED = "generated"
@@ -85,7 +69,6 @@ RESOLVED = (
     "components_and_vite",
     "svelte_library",
 )
-_SELECTION = ",".join(f"{language}=rust" for language in sorted(cs.JS_TS_LANGUAGES))
 # Deeper than Python's default recursion limit, well within what
 # `json.loads` reads.
 _DEEPER_THAN_RECURSION = 1500
@@ -105,98 +88,29 @@ def _write(root: Path, files: Mapping[str, str | bytes]) -> Path:
     return root
 
 
-def _python(
-    repo: Path, requests: list[tuple[str, str, bool]]
-) -> tuple[list[JsTsResolved], list[str]]:
-    """What Python's import processor answers for each request, with what
-    the import pass notes of it, and the hand-off lines it writes of the
-    packages and tsconfigs it read. Each request is made from a module of
-    its own, so no note of one stands for another."""
-    processor = ImportProcessor(
-        repo_path=repo, project_name=_PROJECT, ingestor=None, function_registry=None
-    )
-    answers = []
-    for at, (importer, specifier, require) in enumerate(requests):
-        module_qn = f"{_PROJECT}{cs.SEPARATOR_DOT}request{at}"
-        # A component's module keeps its extension, which says whose it is.
-        if importer.endswith(cs.COMPONENT_EXTENSIONS):
-            module_qn += PurePosixPath(importer).suffix
-        processor.module_qn_to_file_path[module_qn] = repo / importer
-        target = processor._resolve_js_import_target(specifier, module_qn, require)
-        processor._note_unresolved_js_specifier(module_qn, specifier, target)
-        written_whole = (
-            specifier.startswith(cs.PATH_CURRENT_DIR)
-            and processor._strip_js_extension(specifier) != specifier
-        )
-        answers.append(
-            JsTsResolved(
-                target.module_qn,
-                target.is_package,
-                specifier in processor.unresolved_specifiers.get(module_qn, ()),
-                written_whole
-                and target.module_qn in processor._js_missing_file_modules,
-            )
-        )
-    assert workspace_packages(repo) == processor.js_workspace_packages
-    js = JsProjectIndex(
-        exports={},
-        default_exports={},
-        commonjs_exports={},
-        packages=processor.js_workspace_packages,
-        tsconfigs=processor.js_tsconfigs,
-        overloads={},
-    )
-    return answers, sorted(_js_resolution_lines(repo, js))
-
-
-def _differences(repo: Path, requests: list[tuple[str, str, bool]]) -> list[str]:
-    """Every answer and hand-off line the engine gives otherwise than
-    Python, for the repository at `repo`."""
-    python, python_lines = _python(repo, requests)
-    engine = js_ts_engine.js_ts_resolve(repo, _PROJECT, requests)
-    differences = [
-        f"{request}: - {expected} + {found}"
-        for request, expected, found in zip(
-            requests, python, engine.answers, strict=True
-        )
-        if expected != found
-    ]
-    lines = list(engine.lines)
-    differences += [f"line - {line}" for line in python_lines if line not in lines]
-    differences += [f"line + {line}" for line in lines if line not in python_lines]
-    return differences
-
-
-def _assert_resolved_alike(repo: Path, requests: list[tuple[str, str, bool]]) -> None:
-    differences = _differences(repo, requests)
-    assert not differences, (
-        f"{len(differences)} differences in {repo.name}, - Python's, + the "
-        "engine's:\n" + "\n".join(differences[:_SHOWN])
-    )
-
-
 def _answered(repo: Path, requests: list[tuple[str, str, bool]]) -> list[str]:
     """What the recorded answers hold of `repo`: a line for each request, by
     the workspace's name, the request's place and what it asks, and those of
     the packages and tsconfigs read. Escaped, as a name may hold a lone
     surrogate."""
-    if JS_TS_ANSWERS.recording:
-        answers, lines = _python(repo, requests)
-    else:
-        resolved = js_ts_engine.js_ts_resolve(repo, _PROJECT, requests)
-        answers, lines = list(resolved.answers), list(resolved.lines)
+    resolved = js_ts_engine.js_ts_resolve(repo, _PROJECT, requests)
     return [
         json.dumps([repo.name, *line], separators=(",", ":"))
         for line in (
-            *((at, *asked, *answers[at]) for at, asked in enumerate(requests)),
-            *((line,) for line in lines),
+            *((at, *asked, *resolved.answers[at]) for at, asked in enumerate(requests)),
+            *((line,) for line in resolved.lines),
         )
     ]
 
 
+def _resolved(repo: Path, requests: list[tuple[str, str, bool]]) -> list[str]:
+    """What each request resolves to."""
+    resolved = js_ts_engine.js_ts_resolve(repo, _PROJECT, requests)
+    return [answer.module_qn for answer in resolved.answers]
+
+
 def _hold(name: str, found: list[str]) -> None:
-    """Holds the answers to those recorded from Python (`js_ts_recorded.py`),
-    which were given on Linux: a file system may hold no name that is not
+    """Holds the answers to the recorded ones, which were given on Linux: a file system may hold no name that is not
     UTF-8, or no link."""
     if sys.platform == "linux":
         JS_TS_ANSWERS.hold(f"{RESOLUTION}/{name}", found)
@@ -205,7 +119,6 @@ def _hold(name: str, found: list[str]) -> None:
 def _assert_resolved(
     name: str, repo: Path, requests: list[tuple[str, str, bool]]
 ) -> None:
-    _assert_resolved_alike(repo, requests)
     _hold(name, _answered(repo, requests))
 
 
@@ -223,7 +136,7 @@ def _every_request(
     ]
 
 
-class TestTheEngineResolvesAsPython:
+class TestTheAnswersAreTheRecordedOnes:
     def test_on_the_generated_corpus(self, tmp_path: Path) -> None:
         _engine_or_skip()
         rng = random.Random(_SEED)
@@ -233,7 +146,6 @@ class TestTheEngineResolvesAsPython:
         for index in range(_WORKSPACES):
             made: Workspace = workspace(rng, _REQUESTS)
             repo = _write(tmp_path / f"w{index:03d}", made.files)
-            _assert_resolved_alike(repo, made.requests)
             answered += _answered(repo, made.requests)
             asked += len(made.requests)
             reached.update(
@@ -462,7 +374,7 @@ class TestTheEngineResolvesAsPython:
             _every_request(files, ["@/util", "x", "legacy"]),
         )
 
-        answers, _lines = _python(
+        answers = _resolved(
             repo,
             [
                 (f"{folder}/main.ts", specifier, False)
@@ -473,7 +385,7 @@ class TestTheEngineResolvesAsPython:
         # `a` maps the alias itself, `a/b` only inherits a `baseUrl`, `a/b/c`
         # inherits the empty table of the base listed last, and `a/b/c/d` the
         # alias of the package's config, by its longest matching `exports` key.
-        assert [answer.module_qn for answer in answers] == [
+        assert answers == [
             f"{_PROJECT}.a.src.util",
             "x",
             "@.util",
@@ -525,7 +437,7 @@ class TestTheEngineResolvesAsPython:
 
         _assert_resolved("components_and_vite", repo, _every_request(files, specifiers))
 
-        answers, _lines = _python(
+        answers = _resolved(
             repo,
             [
                 ("main.ts", specifier, False)
@@ -533,7 +445,7 @@ class TestTheEngineResolvesAsPython:
             ]
             + [("app/main.js", "~/Panel", False), ("app/main.js", "@/Card", False)],
         )
-        assert [answer.module_qn for answer in answers] == [
+        assert answers == [
             f"{_PROJECT}.src.Card.vue",
             f"{_PROJECT}.lib.fmt",
             f"{_PROJECT}.src.Card.vue",
@@ -572,7 +484,7 @@ class TestTheEngineResolvesAsPython:
 
         _assert_resolved("svelte_library", repo, _every_request(files, specifiers))
 
-        answers, _lines = _python(
+        answers = _resolved(
             repo,
             [
                 ("src/routes/+page.svelte", "$lib/util", False),
@@ -584,7 +496,7 @@ class TestTheEngineResolvesAsPython:
                 ("outside/App.svelte", "$lib/util", False),
             ],
         )
-        assert [answer.module_qn for answer in answers] == [
+        assert answers == [
             f"{_PROJECT}.src.lib.util",
             "$lib.util",
             f"{_PROJECT}.src.lib.Card.svelte",
@@ -622,7 +534,6 @@ class TestTheEngineResolvesAsPython:
         builtin = made.JS_TS_RESOLUTION_NAMES
         assert {name for name, _ in builtin} >= {
             "JS_TS_MODULE_EXTENSIONS",
-            "JS_EXPORT_CONDITIONS",
             "TSCONFIG_FILENAMES",
         }
 
@@ -682,19 +593,6 @@ def _ts_parsers_or_skip() -> None:
         pytest.skip("the JS/TS parsers are not available")
 
 
-class TestPythonsResolutionCasesThroughThePreview:
-    @pytest.mark.parametrize("corner", sorted(RESOLUTION_CORNERS))
-    def test_on_each_case(self, corner: str, tmp_path: Path) -> None:
-        _engine_or_skip()
-        repo = _write(tmp_path / "repo", RESOLUTION_CORNERS[corner])
-
-        read = Read(repo, tmp_path)
-
-        assert _assert_same(read) > 0
-        kinds = {line.split("\t", 1)[0] for line in read.index.index_text.splitlines()}
-        assert cs.HandoffKind.IMPORTS in kinds
-
-
 def _index(repo: Path, state: Path) -> GraphUpdater:
     parsers, queries = load_parsers()
     updater = GraphUpdater(
@@ -705,7 +603,6 @@ def _index(repo: Path, state: Path) -> GraphUpdater:
         project_name=_PROJECT,
         skip_embeddings=True,
         state_dir=state,
-        index_engine=parse_index_engine(_SELECTION),
     )
     updater.run(force=True)
     return updater
@@ -735,9 +632,6 @@ class TestAManifestEditedBeforeTheReadIsReadAgain:
         read_ahead = GraphUpdater._read_js_ts_ahead
 
         def editing(updater: GraphUpdater, *args: object) -> None:
-            # The same bytes each time: the `both` engine mode's runs of the
-            # repository call this too, and must each read what the last
-            # left.
             if edit is not None:
                 (repo / edit).write_text(f"{self._FILES[edit]}\n", encoding="utf-8")
             read_ahead(updater, *args)

@@ -1,0 +1,11 @@
+> tools/call list_directory {"directory_path": "src/attrs"}
+isError: false
+--- text
+__init__.py
+__init__.pyi
+converters.py
+exceptions.py
+filters.py
+py.typed
+setters.py
+validators.py

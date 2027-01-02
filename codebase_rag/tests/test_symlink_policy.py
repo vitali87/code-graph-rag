@@ -40,12 +40,7 @@ from codebase_rag.parsers.csharp_frontend.frontend import (
 from codebase_rag.parsers.dart.package_paths import discover_dart_packages
 from codebase_rag.parsers.go_frontend import GoCallSite, GoSemanticFacts
 from codebase_rag.parsers.java_lombok import _overlay_from_root, overlay_identity
-from codebase_rag.parsers.js_ts.module_paths import (
-    _read_manifest as _read_package_manifest,
-)
-from codebase_rag.parsers.js_ts.module_paths import (
-    discover_js_workspace_packages,
-)
+from codebase_rag.parsers.js_configs import workspace_packages
 from codebase_rag.parsers.python_source_roots import discover_python_source_roots
 from codebase_rag.tests import fake_go_toolchain
 from codebase_rag.tests.conftest import (
@@ -82,6 +77,11 @@ needs_fifo = pytest.mark.skipif(sys.platform == "win32", reason="named pipes are
 # `--engine-mode both` runs Go type-checking and indexing three times per call,
 # which can exceed 60s under saturated CI shards without touching the pipe.
 _RUN_DEADLINE_SECONDS = 180
+# cgr opens a file it is about to read without waiting, asks what it is and
+# closes a pipe again. That takes microseconds, but a look at the pipe right
+# then finds a reader, so a run that gets on is left alone this long: only one
+# that waits at the pipe is still there afterwards.
+_PIPE_GRACE_SECONDS = 30.0
 _PIPE_POLL_SECONDS = 0.25
 _PIPE_RELEASES = 20
 _LOOKED_UP_MANIFESTS = [
@@ -278,6 +278,7 @@ def _call_within_deadline(work: Callable[[], object], pipe: Path) -> None:
     worker = threading.Thread(target=_run, daemon=True)
     worker.start()
     deadline = time.monotonic() + _RUN_DEADLINE_SECONDS
+    worker.join(_PIPE_GRACE_SECONDS)
     opened_pipe = False
     while worker.is_alive():
         remaining = deadline - time.monotonic()
@@ -301,6 +302,31 @@ def _call_within_deadline(work: Callable[[], object], pipe: Path) -> None:
         )
     if raised:
         raise raised[0]
+
+
+@needs_fifo
+def test_a_run_that_waits_at_a_pipe_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(globals(), "_PIPE_GRACE_SECONDS", 0.0)
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    with pytest.raises(pytest.fail.Exception, match="opened the named pipe pipe"):
+        _call_within_deadline(pipe.read_bytes, pipe)
+
+
+@needs_fifo
+def test_a_look_at_what_a_pipe_is_is_not_taken_for_a_read(tmp_path: Path) -> None:
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+
+    def _look() -> None:
+        fd = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+        # Longer than the time between two looks at the pipe.
+        time.sleep(_PIPE_POLL_SECONDS * 4)
+        os.close(fd)
+
+    _call_within_deadline(_look, pipe)
 
 
 def _pipe_repo(root: Path) -> Path:
@@ -1031,10 +1057,10 @@ def test_named_pipes_in_manifests_contracts_go_root_and_rust_never_read(
     os.mkfifo(pkg / cs.DEP_FILE_PACKAGE_JSON)
     read_m: list[object] = []
     _call_within_deadline(
-        lambda: read_m.append(_read_package_manifest(pkg)),
+        lambda: read_m.append(workspace_packages(pkg)),
         pkg / cs.DEP_FILE_PACKAGE_JSON,
     )
-    assert read_m == [{}]
+    assert read_m == [[]]
 
     # Go treesitter root pipe.
     with monkeypatch.context() as mp:
@@ -1627,11 +1653,11 @@ def test_sibling_predicates_and_other_walks_skip_links_and_junction_loops(
     _link(r_ex / "linked", "../shared_ex", directory=True)
     assert detect_excludable_directories(r_ex) == {"node_modules"}
 
-    # None of the discovery walks loop on a junction.
+    # None of the discovery walks loop on a junction. The Rust engine's, which
+    # finds the package.json files, sees none that only Python is told of.
     for idx, (files, find) in enumerate(
         [
             ({"pkg/__init__.py": ""}, discover_python_source_roots),
-            ({"package.json": '{"name": "looped"}'}, discover_js_workspace_packages),
             ({"go.mod": "module example.com/looped\n"}, discover_go_module_paths),
             (
                 {"pubspec.yaml": "name: looped\n", "lib/looped.dart": ""},

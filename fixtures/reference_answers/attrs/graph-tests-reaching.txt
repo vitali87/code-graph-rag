@@ -1,0 +1,27 @@
+$ cgr -q graph tests-reaching attrs.src.attr._cmp.cmp_using --project attrs
+status: 0
+--- stdout
+[
+  {
+    "depth": 1,
+    "label": "Module",
+    "path": "tests/test_cmp.py",
+    "qualified_name": "attrs.tests.test_cmp",
+    "through": "attrs.src.attr._cmp.cmp_using"
+  },
+  {
+    "depth": 1,
+    "label": "Method",
+    "path": "tests/test_cmp.py",
+    "qualified_name": "attrs.tests.test_cmp.TestNotImplementedIsPropagated.test_not_implemented_is_propagated",
+    "through": "attrs.src.attr._cmp.cmp_using"
+  },
+  {
+    "depth": 1,
+    "label": "Method",
+    "path": "tests/test_cmp.py",
+    "qualified_name": "attrs.tests.test_cmp.TestTotalOrderingException.test_eq_must_specified",
+    "through": "attrs.src.attr._cmp.cmp_using"
+  }
+]
+--- stderr

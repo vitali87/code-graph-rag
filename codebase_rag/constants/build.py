@@ -38,6 +38,7 @@ PYINSTALLER_ARG_NOCONFIRM = "--noconfirm"
 PYINSTALLER_ARG_CLEAN = "--clean"
 PYINSTALLER_ARG_COLLECT_ALL = "--collect-all"
 PYINSTALLER_ARG_COLLECT_DATA = "--collect-data"
+PYINSTALLER_ARG_ADD_DATA = "--add-data"
 PYINSTALLER_ARG_HIDDEN_IMPORT = "--hidden-import"
 PYINSTALLER_ARG_EXCLUDE_MODULE = "--exclude-module"
 PYINSTALLER_ARG_COPY_METADATA = "--copy-metadata"
@@ -78,6 +79,12 @@ TOML_KEY_OPTIONAL_DEPS = "optional-dependencies"
 VERSION_SPLIT_GTE = ">="
 VERSION_SPLIT_EQ = "=="
 VERSION_SPLIT_LT = "<"
+
+# Data files of the package a run cannot do without, by their place in the
+# checkout, which is their place beside the frozen modules too: PyInstaller
+# finds modules by their imports, and no data file that way.
+PYINSTALLER_DATA_FILES = ("codebase_rag/parsers/py_stdlib.txt",)
+PYINSTALLER_DATA_FORMAT = "{source}:{folder}"
 
 PYINSTALLER_PACKAGES: list["PyInstallerPackage"] = [
     PyInstallerPackage(name="rich", collect_all=True),

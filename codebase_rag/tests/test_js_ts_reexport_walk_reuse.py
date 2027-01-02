@@ -16,7 +16,7 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.function_registry import FunctionRegistryTrie
-from codebase_rag.parsers.js_ts.reexports import (
+from codebase_rag.parsers.js_exports import (
     JsExport,
     JsNamespaceExport,
     follow_js_reexports,

@@ -260,13 +260,12 @@ def test_handoff_engine_selection_cli_dispatch_and_validation(
         assert refusal in capsys.readouterr().err
 
 
-def test_ci_workflow_checks_handoffs_and_compares_the_engines() -> None:
+def test_ci_workflow_checks_handoffs() -> None:
+    # Nothing to `compare` while no language is indexed on both engines.
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding=cs.ENCODING_UTF8))
     steps = workflow["jobs"]["reference-graphs"]["steps"]
     checks = [step for step in steps if "scripts.handoff" in step.get("run", "")]
     assert [step["run"] for step in checks] == [
         "uv run --no-sync python -m scripts.handoff check --runs 2",
-        "uv run --no-sync python -m scripts.handoff compare"
-        " --engines 'python,javascript=rust;typescript=rust;tsx=rust'",
     ]
-    assert [step["if"] for step in checks] == ["${{ !cancelled() }}"] * 2
+    assert [step["if"] for step in checks] == ["${{ !cancelled() }}"]

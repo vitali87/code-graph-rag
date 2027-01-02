@@ -1,0 +1,1410 @@
+> tools/call tests_reaching {"qualified_name": "attrs.src.attr._make._has_frozen_base_class"}
+isError: false
+--- text
+{
+  "rows": [
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAttributes.test_respects_add_arguments",
+      "path": "tests/test_make.py",
+      "depth": 2,
+      "through": "attrs.src.attr._make.attrs.wrap"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAttributes.test_respects_init_attrs_init",
+      "path": "tests/test_make.py",
+      "depth": 2,
+      "through": "attrs.src.attr._make.attrs.wrap"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_total_ordering",
+      "path": "tests/test_make.py",
+      "depth": 2,
+      "through": "attrs.src.attr._make.attrs.wrap"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_nonslots_these",
+      "path": "tests/test_slots.py",
+      "depth": 2,
+      "through": "attrs.src.attr._make.attrs.wrap"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.bench.test_benchmarks.test_create_simple_class_make_class",
+      "path": "bench/test_benchmarks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.strategies._create_hyp_nested_strategy",
+      "path": "tests/strategies.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.strategies.simple_classes",
+      "path": "tests/strategies.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_annotations_strings",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_auto_attribs",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_auto_attribs_subclassing",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_auto_attribs_unannotated",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_base_class_variable",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_forward_reference",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_init_type_hints_fake_module",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_keyword_only_auto_attribs",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_non_comparable_defaults",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_removes_none_too",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_resolve_types_auto_attrib",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_resolve_types_decorator",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_self_reference",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_annotations.TestAnnotations.test_typing_extensions_classvar",
+      "path": "tests/test_annotations.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Module",
+      "qualified_name": "attrs.tests.test_dunders",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddHash.test_cache_hashing",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddHash.test_copy_hash_cleared",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddHash.test_copy_two_arg_reduce",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddHash.test_enforce_no_cache_hash_without_hash",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddHash.test_enforce_no_cached_hash_without_init",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddHash.test_enforces_type",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddHash.test_hash_attribute",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddHash.test_hash_attribute_mirrors_eq",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddHash.test_hash_default",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddHash.test_hash_mirrors_eq",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddInit.test_factory_takes_self",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddInit.test_init",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddInit.test_no_init_default",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddInit.test_no_init_order",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddInit.test_validator",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddInit.test_validator_others",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddInit.test_validator_slots",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddRepr.test_repr",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddRepr.test_repr_uninitialized_member",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddRepr.test_str",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestEqOrder.test_eq_ignore_attrib",
+      "path": "tests/test_dunders.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_funcs.TestAssoc.test_empty",
+      "path": "tests/test_funcs.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_funcs.TestAssoc.test_frozen",
+      "path": "tests/test_funcs.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_funcs.TestEvolve.test_empty",
+      "path": "tests/test_funcs.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Module",
+      "qualified_name": "attrs.tests.test_functional",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_attrib_cmp_shortcut",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_attrib_overwrite",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_auto_exc",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_auto_exc_one_attrib",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_dict_patch_class",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_eq_false",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_eq_only",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_frozen_slots_combo",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_hash_by_id",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_init_subclass",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_no_setattr_if_convert_without_converters",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_no_setattr_if_validate_without_validators",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_on_setattr_detect_inherited_validators",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_programmatic",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_renaming",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_unsafe_hash",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_functional.TestFunctional.test_unsafe_hash_false_eq_false",
+      "path": "tests/test_functional.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_hooks.TestTransformHook.test_attrs_attrclass",
+      "path": "tests/test_hooks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_hooks.TestTransformHook.test_hook_add_field",
+      "path": "tests/test_hooks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_hooks.TestTransformHook.test_hook_applied",
+      "path": "tests/test_hooks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_hooks.TestTransformHook.test_hook_applied_auto_attrib",
+      "path": "tests/test_hooks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_hooks.TestTransformHook.test_hook_applied_modify_attrib",
+      "path": "tests/test_hooks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_hooks.TestTransformHook.test_hook_conflicting_defaults_after_reorder",
+      "path": "tests/test_hooks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_hooks.TestTransformHook.test_hook_generator",
+      "path": "tests/test_hooks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_hooks.TestTransformHook.test_hook_override_alias",
+      "path": "tests/test_hooks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_hooks.TestTransformHook.test_hook_remove_field",
+      "path": "tests/test_hooks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_hooks.TestTransformHook.test_hook_reorder_fields",
+      "path": "tests/test_hooks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_hooks.TestTransformHook.test_hook_reorder_fields_before_order_check",
+      "path": "tests/test_hooks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_hooks.TestTransformHook.test_hook_with_inheritance",
+      "path": "tests/test_hooks.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_init_subclass.test_init_subclass_attrs",
+      "path": "tests/test_init_subclass.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_init_subclass.test_init_subclass_vanilla",
+      "path": "tests/test_init_subclass.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAttributes.test_adds_all_by_default",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAttributes.test_clean_class",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAttributes.test_name_not_overridden",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAttributes.test_repr_fake_qualname",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAttributes.test_repr_qualname",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_detect_auto_eq",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_detect_auto_hash",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_detect_auto_init",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_detect_auto_order",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_detect_auto_repr",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_detects_setstate_getstate",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_hash_uses_eq",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_make_all_by_default",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_override_eq",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_override_hash",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_override_init",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_override_order",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestAutoDetect.test_override_repr",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestClassBuilder.test_attaches_meta_dunders",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestClassBuilder.test_copy",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestClassBuilder.test_copy_custom_setstate",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestClassBuilder.test_no_references_to_original",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestClassBuilder.test_no_references_to_original_when_using_cached_property",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestClassBuilder.test_repr_str",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestClassBuilder.test_weakref_setstate",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestConverter.test_convert_before_validate",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestConverter.test_convert_property",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestConverter.test_converter",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestConverter.test_converter_factory_property",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestConverter.test_frozen",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestKeywordOnlyAttributes.test_keyword_only_class_level",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestKeywordOnlyAttributes.test_keyword_only_class_level_subclassing",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_additional_class_body",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_annotations",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_annotations_resolve",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_attr_args",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_bases",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_catches_wrong_attrs_type",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_clean_class",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_dict",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_generic_dynamic_class",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_make_class_ordered",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_missing_sys_getframe",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_normalized_unicode_attr_args",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_simple",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMakeClass.test_unnormalized_unicode_attr_args",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMatchArgs.test_make_class",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMetadata.test_empty_metadata_singleton",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMetadata.test_metadata_present",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestMetadata.test_not_none_metadata",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestTransformAttrs.test_mro",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestTransformAttrs.test_multiple_inheritance_proper_mro",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestTransformAttrs.test_overwrite_proper_mro",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestTransformAttrs.test_these_leave_body",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestTransformAttrs.test_these_ordered",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestValidate.test_multiple_empty",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestValidate.test_multiple_validators",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestValidate.test_propagates",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestValidate.test_run_validators",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_make.TestValidate.test_success",
+      "path": "tests/test_make.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Module",
+      "qualified_name": "attrs.tests.test_next_gen",
+      "path": "tests/test_next_gen.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_next_gen.TestNextGen.test_field_type",
+      "path": "tests/test_next_gen.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Module",
+      "qualified_name": "attrs.tests.test_packaging",
+      "path": "tests/test_packaging.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Module",
+      "qualified_name": "attrs.tests.test_pattern_matching",
+      "path": "tests/test_pattern_matching.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Module",
+      "qualified_name": "attrs.tests.test_setattr",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_frozen_on_setattr_attribute_is_caught",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_frozen_on_setattr_class_is_caught",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_make_class",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_no_validator_no_converter",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_setattr_auto_detect_frozen",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_setattr_auto_detect_if_no_custom_setattr",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_setattr_auto_detect_on_setattr",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_setattr_inherited_do_not_reset",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_setattr_inherited_do_not_reset_intermediate",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_setattr_reset_if_no_custom_setattr",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_setattr_restore_respects_auto_detect",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_slotted_class_can_have_custom_setattr",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_slotted_confused",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_validate_respects_run_validators_config",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_setattr.TestSetAttr.test_validator",
+      "path": "tests/test_setattr.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Module",
+      "qualified_name": "attrs.tests.test_slots",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_slots.TestClosureCellRewriting.test_cls_static",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_slots.TestPickle.test_no_getstate_setstate_if_option_false",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_bare_inheritance_from_slots",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_implicitly_weakrefable",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_inheritance_from_nonslots",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_inheritance_from_slots",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_inheritance_from_slots_with_attribute_override",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_inherited_slot_reuses_slot_descriptor",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_not_weakrefable",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_cached_properties_work_independently",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_cached_property_allows_call",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_cached_property_called_independent_across_instances",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_cached_property_class_does_not_have__dict__",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_cached_property_is_not_called_at_construction",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_cached_property_raising_attributeerror",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_cached_property_repeat_call_only_once",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_cached_property_with_empty_getattr_raises_attribute_error_of_requested",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_cached_property_with_getattr_calls_getattr_for_missing_attributes",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_empty_cell",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_getattr_in_subclass_gets_superclass_cached_property",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_getattr_in_superclass__is_called_for_missing_attributes_when_cached_property_present",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_sub_class_avoids_duplicated_slots",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_sub_class_with_actual_slot",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_sub_class_with_independent_cached_properties_both_work",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_super_property_get",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_super_property_get_shortcut",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_unpickle_after_attr_added",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_unpickle_after_attr_removed",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slots_with_multiple_cached_property_subclasses_works",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_slotted_cached_property_can_access_super",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_weakref_does_not_add_a_field",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.test_weakrefable",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.tests_weakref_does_not_add_when_inheriting_with_weakref",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.test_slots.tests_weakref_does_not_add_with_weakref_attribute",
+      "path": "tests/test_slots.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Module",
+      "qualified_name": "attrs.tests.typing_example",
+      "path": "tests/typing_example.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.attrs"
+    },
+    {
+      "label": "Function",
+      "qualified_name": "attrs.tests.utils.simple_class",
+      "path": "tests/utils.py",
+      "depth": 3,
+      "through": "attrs.src.attr._make.make_class"
+    },
+    {
+      "label": "Module",
+      "qualified_name": "attrs.tests.strategies",
+      "path": "tests/strategies.py",
+      "depth": 4,
+      "through": "attrs.tests.strategies._create_hyp_nested_strategy"
+    },
+    {
+      "label": "Module",
+      "qualified_name": "attrs.tests.test_3rd_party",
+      "path": "tests/test_3rd_party.py",
+      "depth": 4,
+      "through": "attrs.tests.strategies.simple_classes"
+    },
+    {
+      "label": "Method",
+      "qualified_name": "attrs.tests.test_dunders.TestAddRepr.test_str_no_repr",
+      "path": "tests/test_dunders.py",
+      "depth": 4,
+      "through": "attrs.tests.utils.simple_class"
+    },
+    {
+      "label": "Module",
+      "qualified_name": "attrs.tests.test_funcs",
+      "path": "tests/test_funcs.py",
+      "depth": 4,
+      "through": "attrs.tests.strategies.simple_classes"
+    },
+    {
+      "label": "Module",
+      "qualified_name": "attrs.tests.test_make",
+      "path": "tests/test_make.py",
+      "depth": 4,
+      "through": "attrs.tests.strategies.simple_classes"
+    }
+  ],
+  "total": 221,
+  "truncated": true,
+  "hint": "Showing the 200 nearest of 221 rows. Pass a larger `limit` for more, or a smaller `depth` / `max_depth` to narrow the walk."
+}

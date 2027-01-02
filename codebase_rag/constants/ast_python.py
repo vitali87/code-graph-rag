@@ -1,5 +1,7 @@
 # Python tree-sitter node types and language constants.
 
+from enum import StrEnum
+
 # Python tree-sitter node types for type inference
 TS_PY_IDENTIFIER = "identifier"
 TS_PY_TYPED_PARAMETER = "typed_parameter"
@@ -648,7 +650,28 @@ PY_BUILTIN_TOTAL_OPERATORS: dict[str, frozenset[str]] = {
     PY_TYPE_BYTES: frozenset({PY_BINARY_OPERATOR_DUNDERS["%"]}),
 }
 
-ATTR_TYPE_INFERENCE_IN_PROGRESS = "_type_inference_in_progress"
+
+class PyLayoutKey(StrEnum):
+    """The fields of the Python layout a run keeps (`python_layout.py`)."""
+
+    PACKAGE = "package"
+    NAMED = "named"
+    TOPS = "tops"
+    ROOTS = "roots"
+
+
+class PyTypeQuestion(StrEnum):
+    """What the inference asks the type of, or the types by name."""
+
+    FUNCTION = "function"
+    METHOD = "method"
+    FIXTURE = "fixture"
+    # The `self.x = ...` writes of a class, or of a whole module.
+    ASSIGNED = "assigned"
+    # A class's attributes, its bases' too.
+    MEMBERS = "members"
+
+
 # Java type inference and call resolution recurse once per step of a call
 # chain and once per nesting level of call arguments; generated code reaches
 # hundreds of either. Past this depth a step is left untyped rather than
