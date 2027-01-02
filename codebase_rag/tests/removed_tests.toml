@@ -97053,7 +97053,7 @@ replaced_by = [
     "codebase_rag/tests/test_python_engine_call_pass.py::TestWhichPassTakesAFile::test_with_the_io_group_on_the_engine_takes_them_too",
 ]
 reason = "The engine writes what Python's I/O files hold, so the test says that it takes them with the group on."
-pull_request = 4479
+pull_request = 4478
 
 [[removed]]
 test = "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::colliding_module_names_report_dropped_claim_as_unreadable"

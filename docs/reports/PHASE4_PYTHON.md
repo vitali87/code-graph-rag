@@ -2027,7 +2027,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      `test_route_call_endpoints.py`'s Flask and FastAPI cases, and the
      endpoint prefix tests. `evals.flow_ground_truth`'s Python corpus
      scores the same.
-   - Done in #PIOVIEW. With the group on, the walk of a file also lists its
+   - Done in #4478. With the group on, the walk of a file also lists its
      callers (`engine::py::calls::io`), each with what every call under it
      leads to, asked as the flow walk asks: by the whole text of what is
      called, and without where it stands. The view itself is JS/TS's:
