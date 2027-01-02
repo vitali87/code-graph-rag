@@ -434,6 +434,49 @@ fn a_fields_type_is_read_where_the_field_is_declared() {
 }
 
 #[test]
+fn a_dot_imported_packages_test_files_are_not_reached() {
+    let real = "package c\n\nfunc Load() {}\n\ntype Box struct{}\n\nfunc (Box) Open() {}\n";
+    let found = calls(
+        "dot_import_test_files",
+        &[
+            ("b/b.go", "package b\n\nfunc Other() {}\n"),
+            ("b/b_test.go", &real.replace("package c", "package b")),
+            (
+                "b/ext_test.go",
+                "package b_test\n\nimport . \"example.com/m/b\"\n\nfunc check(x Box) {\n\tLoad()\n\tx.Open()\n}\n",
+            ),
+            ("c/c.go", real),
+            (
+                "main.go",
+                "package main\n\nimport (\n\t. \"example.com/m/b\"\n\t. \"example.com/m/c\"\n)\n\nfunc use(x Box) {\n\tLoad()\n\tx.Open()\n\tOther()\n}\n",
+            ),
+        ],
+    );
+    for edge in [
+        "proj.main.use -CALLS-> proj.c.c.Load [exact]",
+        "proj.main.use -CALLS-> proj.c.c.Box.Open [exact]",
+        "proj.b.ext_test.check -CALLS-> proj.b.b_test.Load [exact]",
+        "proj.b.ext_test.check -CALLS-> proj.b.b_test.Box.Open [exact]",
+    ] {
+        assert!(has(&found, edge), "{edge}: {:?}", edges(&found));
+    }
+}
+
+#[test]
+fn a_fields_type_in_a_file_beside_its_struct_is_the_packages() {
+    let found = calls(
+        "field_type_sibling",
+        &[
+            ("a/a.go", "package a\n\ntype Item struct{}\n\nfunc (Item) Get() Bad { return Bad{} }\n\ntype Bad struct{}\n\nfunc (Bad) Run() {}\n"),
+            ("b/holder.go", "package b\n\ntype Holder struct {\n\tValue Item\n}\n"),
+            ("b/caller.go", "package b\n\ntype Item struct{}\n\nfunc (Item) Get() Good { return Good{} }\n\ntype Good struct{}\n\nfunc (Good) Run() {}\n\nfunc use(h Holder) {\n\tr := h.Value.Get()\n\tr.Run()\n}\n"),
+        ],
+    );
+    let edge = "proj.b.caller.use -CALLS-> proj.b.caller.Good.Run [exact]";
+    assert!(has(&found, edge), "{:?}", edges(&found));
+}
+
+#[test]
 fn an_imported_package_function_is_exact() {
     let found = calls(
         "imported",

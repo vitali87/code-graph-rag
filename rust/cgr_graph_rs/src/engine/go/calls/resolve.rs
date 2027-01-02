@@ -1635,11 +1635,24 @@ impl<'v, 'a> Resolver<'v, 'a> {
                     let declaring = container_of_or_empty(qn);
                     self.view.defined_in_go(declaring)
                         && self.go_file_package(declaring) == *package_qn
-                        && !self.go_external_test(declaring)
+                        && self.go_dot_reaches(declaring, package_qn, module_qn)
                 });
                 let candidates = self.build_variant_candidates(candidates, module_qn);
                 self.registered(candidates.first()?)
             })
+    }
+
+    /// Whether a dot import of `package_qn` in `module_qn` reaches what the
+    /// package's file `declaring` holds: not a test file's names, but for the
+    /// package's own external test, which is built with its test files.
+    fn go_dot_reaches(&self, declaring: &str, package_qn: &str, module_qn: &str) -> bool {
+        !self.go_external_test(declaring)
+            && (!declaring.ends_with(TEST_SUFFIX) || self.go_tests_package(module_qn, package_qn))
+    }
+
+    /// Whether `module_qn` is an external test file of `package_qn`.
+    fn go_tests_package(&self, module_qn: &str, package_qn: &str) -> bool {
+        self.go_external_test(module_qn) && self.go_file_package(module_qn) == package_qn
     }
 
     /// The type a bare name is in a package the file dot-imports, which
@@ -1656,7 +1669,14 @@ impl<'v, 'a> Resolver<'v, 'a> {
         }
         self.go_dot_packages(module_qn)
             .into_iter()
-            .find_map(|package_qn| self.go_type_in_package(package_qn, name))
+            .find_map(|package_qn| {
+                let tests = self.go_tests_package(module_qn, package_qn);
+                let key = format!("{package_qn}\n{name}\n{DOT}{tests}");
+                self.view
+                    .one_type(&key, package_qn, name, &TYPE_LABELS, |declaring| {
+                        self.go_dot_reaches(declaring, package_qn, module_qn)
+                    })
+            })
     }
 
     fn build_variant_candidates(&self, candidates: Vec<String>, module_qn: &str) -> Vec<String> {
@@ -1858,7 +1878,14 @@ impl<'v, 'a> Resolver<'v, 'a> {
             } else {
                 // The struct's file says what the type is, not the caller's.
                 let owner = self.module_of_entity(&class_qn);
-                self.ti_resolve_class_name(&field_type, owner.as_deref().unwrap_or(module_qn))
+                let owner = owner.as_deref().unwrap_or(module_qn);
+                let local = if field_type.contains(DOT) {
+                    None
+                } else {
+                    self.go_type_in_scope(owner, &field_type)
+                };
+                local
+                    .or_else(|| self.ti_resolve_class_name(&field_type, owner))
                     .unwrap_or(field_type)
             };
         }
