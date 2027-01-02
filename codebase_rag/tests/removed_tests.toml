@@ -97054,3 +97054,9 @@ replaced_by = [
 ]
 reason = "The engine writes what Python's I/O files hold, so the test says that it takes them with the group on."
 pull_request = 4479
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::colliding_module_names_report_dropped_claim_as_unreadable"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::files_whose_told_apart_names_collide_are_all_read"]
+reason = "Checked that a third file that would share a name is reported as unread. The renamed test checks that each of the three keeps a name of its own and is read."
+pull_request = 4471
