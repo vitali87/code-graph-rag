@@ -224,6 +224,18 @@ struct Factory {
     int on_this() { return this->get<Widget>().draw(); }
 };
 template <> Made Factory::get<Made>() { return Made(); }
+struct Shelf {
+    template <typename K, typename T> T get(K) { return T(); }
+    template <typename T> T made();
+};
+namespace store {
+template <typename T> struct Crate {
+    template <typename K, typename U> U made(K);
+};
+}
+template <typename T> T Shelf::made() { return T(); }
+template <typename T> template <typename K, typename U>
+U store::Crate<T>::made(K) { return U(); }
 template <typename T> struct Box {
     T v;
     template <typename U> T held(U) { return v; }
@@ -236,6 +248,9 @@ int shared(Factory& f) { return f.share<Other>()->draw(); }
 int later_argument(Factory& f) { return f.third<3, int, Other>(1).draw(); }
 int own_type(Factory& f) { return f.fixed<Widget>(Widget()).draw(); }
 int library_type(Factory& f) { return f.get<std::string>().size(); }
+int other_class(Shelf& s) { return s.get<int, Other>(1).draw(); }
+int outside(Shelf& s) { return s.made<Widget>().draw(); }
+int outside_a_template(store::Crate<int>& c) { return c.made<int, Made>(1).draw(); }
 template <typename T> int callers_own(Factory& f) { return f.get<T>().size(); }
 int of_the_class(Box<Other>& b) { return b.held<int>(1).size(); }
 """
@@ -251,6 +266,10 @@ _ON_RESULTS = {
     "shared": ("Other.draw", cs.EdgeResolution.EXACT),
     "later_argument": ("Other.draw", cs.EdgeResolution.EXACT),
     "own_type": ("Other.draw", cs.EdgeResolution.EXACT),
+    # Two classes of one file have a `get` and a `made` of their own.
+    "other_class": ("Other.draw", cs.EdgeResolution.EXACT),
+    "outside": ("Widget.draw", cs.EdgeResolution.EXACT),
+    "outside_a_template": ("Made.draw", cs.EdgeResolution.EXACT),
     "callers_own": ("Widget.size", cs.EdgeResolution.HEURISTIC),
     "of_the_class": ("Widget.size", cs.EdgeResolution.HEURISTIC),
 }
@@ -267,13 +286,21 @@ def on_results(tmp_path_factory: pytest.TempPathFactory) -> Links:
     )
 
 
+_MAKERS = {
+    *(f"Factory.{name}" for name in ("get", "get<Made>", "share", "third", "fixed")),
+    "Shelf.get",
+    "Shelf.made",
+    "store.Crate.made",
+    "Box.held",
+}
+
+
 @pytest.mark.parametrize(("caller", "link"), _ON_RESULTS.items())
 def test_what_a_template_call_returns_types_the_next_call(
     on_results: Links, caller: str, link: tuple[str, str]
 ) -> None:
     links = on_results[caller]
-    called = {target: how for target, how in links.items() if "Factory" not in target}
-    called.pop("Box.held", None)
+    called = {target: how for target, how in links.items() if target not in _MAKERS}
     target, how = link
     assert called == {target: how}
 

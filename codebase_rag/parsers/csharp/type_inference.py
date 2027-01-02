@@ -1186,6 +1186,16 @@ def _enclosing_body(node: Node) -> Node | None:
     return current
 
 
+class _Awaited(NamedTuple):
+    """What awaiting a task gives."""
+
+    type: str
+    # Whether its names are resolved already, where the task is declared.
+    scoped: bool
+    # For a type parameter, the one type its `where` clauses name.
+    bound: str | None = None
+
+
 class _Unread:
     """A value whose member C#'s lookup would read is not known here."""
 
@@ -4478,7 +4488,7 @@ class CSharpTypeInferenceEngine:
         local_var_types: dict[str, str],
         module_qn: str,
         caller_qn: str | None,
-    ) -> tuple[str, bool] | None:
+    ) -> _Awaited | None:
         if await_node.type != cs.TS_AWAIT_EXPRESSION or not await_node.named_children:
             return None
         operand = _strip_configure_await(await_node.named_children[0])
@@ -4488,8 +4498,8 @@ class CSharpTypeInferenceEngine:
             )
             if nested is None:
                 return None
-            unwrapped = _unwrap_awaitable_type(nested[0])
-            return (unwrapped, nested[1]) if unwrapped else None
+            unwrapped = _unwrap_awaitable_type(nested.type)
+            return _Awaited(unwrapped, nested.scoped) if unwrapped else None
         if operand.type == cs.TS_CSHARP_INVOCATION_EXPRESSION:
             return self._awaited_invocation_type(
                 operand, local_var_types, module_qn, caller_qn
@@ -4510,7 +4520,7 @@ class CSharpTypeInferenceEngine:
         local_var_types: dict[str, str],
         module_qn: str,
         caller_qn: str | None,
-    ) -> tuple[str, bool] | None:
+    ) -> _Awaited | None:
         if not self._one_result(call, local_var_types, module_qn, caller_qn):
             return None
         inner = self.resolve_csharp_method_call(
@@ -4526,18 +4536,18 @@ class CSharpTypeInferenceEngine:
             return None
         if bound is not None:
             unwrapped = _unwrap_awaitable_type(bound)
-            return (unwrapped, True) if unwrapped else None
+            return _Awaited(unwrapped, True) if unwrapped else None
         found = self._declared_return(inner[1])
         if found is None:
             return None
         unwrapped = _unwrap_awaitable_type(found[0])
         if not unwrapped or self._names_own_parameter(unwrapped, inner[1]):
             return None
-        return unwrapped, found[1]
+        return _Awaited(unwrapped, found[1])
 
     def _awaited_file_member_type(
         self, operand: Node, module_qn: str
-    ) -> tuple[str, bool] | None:
+    ) -> _Awaited | None:
         found = self._read_member(operand)
         if found is None or isinstance(found, _Unread):
             return None
@@ -4550,7 +4560,7 @@ class CSharpTypeInferenceEngine:
         scope = self._scope_at(decl, module_qn)
         resolved = canonical_type(written, scope)
         unwrapped = _unwrap_awaitable_type(resolved)
-        return (unwrapped, True) if unwrapped else None
+        return _Awaited(unwrapped, True) if unwrapped else None
 
     def _awaited_identifier_type(
         self,
@@ -4558,15 +4568,31 @@ class CSharpTypeInferenceEngine:
         local_var_types: dict[str, str],
         module_qn: str,
         caller_qn: str | None,
-    ) -> tuple[str, bool] | None:
+    ) -> _Awaited | None:
         written = self._written_receiver_type(
             ident, self._containing_class_qn(caller_qn)
         )
         if written and (unwrapped := _unwrap_awaitable_type(written)):
-            return unwrapped, False
+            return self._awaited_written_type(ident, unwrapped, module_qn)
         return self._awaited_initializer_type(
             ident, local_var_types, module_qn, caller_qn
         ) or self._awaited_file_member_type(ident, module_qn)
+
+    def _awaited_written_type(
+        self, ident: Node, unwrapped: str, module_qn: str
+    ) -> _Awaited:
+        # `T` of a `Task<T>` parameter where the method declares `T` is that
+        # type parameter, not a type of the project by its name. Its members
+        # are those of the type its `where` clauses name.
+        scope = self._type_scope_for_identifier(ident, safe_decode_text(ident) or "")
+        if mentioned_names(unwrapped).isdisjoint(_type_parameters_at(scope)):
+            return _Awaited(unwrapped, False)
+        named = self._named_at(unwrapped, scope, module_qn)
+        return _Awaited(
+            canonical_type(unwrapped, self._scope_at(scope, module_qn)),
+            True,
+            None if named == unwrapped else named,
+        )
 
     def _awaited_initializer_type(
         self,
@@ -4574,7 +4600,7 @@ class CSharpTypeInferenceEngine:
         local_var_types: dict[str, str],
         module_qn: str,
         caller_qn: str | None,
-    ) -> tuple[str, bool] | None:
+    ) -> _Awaited | None:
         # What awaiting a `var` local gives when a call initializes it
         # (`var task = Load(); await task`).
         name = safe_decode_text(ident)
@@ -4604,18 +4630,18 @@ class CSharpTypeInferenceEngine:
         local_var_types: dict[str, str],
         module_qn: str,
         caller_qn: str | None,
-    ) -> tuple[str, bool] | None:
+    ) -> _Awaited | None:
         if resolved := self._awaited_file_member_type(
             member, module_qn
         ) or self._awaited_field_type(member, local_var_types, module_qn, caller_qn):
-            return resolved
+            return None if isinstance(resolved, _Unread) else resolved
         ftype = self._this_field_receiver_type(
             member, caller_qn
         ) or self._member_field_type(member, local_var_types, module_qn, caller_qn)
         if not ftype:
             return None
         unwrapped = _unwrap_awaitable_type(ftype)
-        return (unwrapped, False) if unwrapped else None
+        return _Awaited(unwrapped, False) if unwrapped else None
 
     def _awaited_field_type(
         self,
@@ -4623,9 +4649,10 @@ class CSharpTypeInferenceEngine:
         local_var_types: dict[str, str],
         module_qn: str,
         caller_qn: str | None,
-    ) -> tuple[str, bool] | None:
+    ) -> _Awaited | _Unread | None:
         # What awaiting a field or property of another class gives, its type
-        # read where that class declares it.
+        # read where that class declares it. `_UNREAD` for a type parameter
+        # of that class, which names no type here.
         field_name = safe_decode_text(member.child_by_field_name(cs.FIELD_NAME))
         owner_node = member_owner(member)
         if not field_name or owner_node is None:
@@ -4641,9 +4668,11 @@ class CSharpTypeInferenceEngine:
         if scope is None:
             return None
         unwrapped = _unwrap_awaitable_type(canonical_type(written, scope))
-        if not unwrapped or self._names_own_parameter(unwrapped, decl_owner):
+        if not unwrapped:
             return None
-        return unwrapped, True
+        if self._names_own_parameter(unwrapped, decl_owner):
+            return _UNREAD
+        return _Awaited(unwrapped, True)
 
     def _awaited_qn(
         self,
@@ -4657,9 +4686,10 @@ class CSharpTypeInferenceEngine:
         )
         if found is None:
             return None
-        canonical, scoped = found
-        cleaned = canonical.removesuffix(cs.CHAR_QUESTION_MARK)
-        if scoped:
+        if found.bound:
+            return self._bound_qn(found.bound, module_qn)
+        cleaned = found.type.removesuffix(cs.CHAR_QUESTION_MARK)
+        if found.scoped:
             return self._first_party_type(cleaned)
         rtype, rarity = split_type_ref(annotate_type_ref(cleaned))
         return self._type_name_to_qn(rtype, module_qn, rarity)
@@ -4676,9 +4706,10 @@ class CSharpTypeInferenceEngine:
         )
         if found is None:
             return None
-        canonical, scoped = found
-        cleaned = canonical.removesuffix(cs.CHAR_QUESTION_MARK)
-        if scoped:
+        if found.bound:
+            return annotate_type_ref(found.bound)
+        cleaned = found.type.removesuffix(cs.CHAR_QUESTION_MARK)
+        if found.scoped:
             if qn := self._first_party_type(cleaned):
                 arity = self.csharp_class_generic_arity.get(qn, 0)
                 leaf = leaf_type_segment(qn)
@@ -4705,14 +4736,13 @@ class CSharpTypeInferenceEngine:
         )
         if found is None:
             return None
-        canonical, scoped = found
-        if scoped and any(
+        if found.scoped and any(
             predefined_keyword(name) is None
             and self._type_name_to_qn(name, module_qn) is not None
-            for name in mentioned_names(canonical)
+            for name in mentioned_names(found.type)
         ):
             return _UNREAD
-        return _written_argument(canonical)
+        return _written_argument(found.type)
 
     def _call_result[T](
         self,

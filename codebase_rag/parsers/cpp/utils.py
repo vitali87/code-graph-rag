@@ -6,6 +6,9 @@ from tree_sitter import Node
 from ... import constants as cs
 from ..utils import safe_decode_text, safe_decode_with_fallback
 
+# The innermost `<...>` of a name.
+_TEMPLATE_ARGUMENTS = re.compile(r"<[^<>]*>")
+
 
 def convert_operator_symbol_to_name(symbol: str) -> str:
     return cs.CPP_OPERATOR_SYMBOL_MAP.get(
@@ -973,6 +976,29 @@ def _raw_qualified_declarator(func_node: Node) -> Node | None:
 def out_of_class_qualified_name(func_node: Node) -> Node | None:
     """The `Class::method` qualified identifier an out-of-line definition names."""
     return _find_qualified_identifier_in_declarator(func_node)
+
+
+def method_class_name(func_node: Node) -> str | None:
+    """The simple name of the class a method is declared in, or defined for
+    out of it (`A` of `template <class T> T ns::A<int>::get()`)."""
+    qualified = _find_qualified_identifier_in_declarator(func_node)
+    if qualified is None:
+        return _enclosing_class_name(func_node)
+    while (
+        name := qualified.child_by_field_name(cs.FIELD_NAME)
+    ) is not None and name.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
+        qualified = name
+    scope = qualified.child_by_field_name(cs.FIELD_SCOPE)
+    return _scope_segment_name(scope) if scope is not None else None
+
+
+def class_simple_name(class_qn: str) -> str:
+    """The name a class is written with, of a qn that may name a
+    specialization (`proj.a.Box<ns::A>` -> `Box`)."""
+    bare = _TEMPLATE_ARGUMENTS.sub("", class_qn)
+    while bare != class_qn:
+        class_qn, bare = bare, _TEMPLATE_ARGUMENTS.sub("", bare)
+    return bare.rpartition(cs.SEPARATOR_DOT)[2]
 
 
 def is_out_of_class_method_definition(func_node: Node) -> bool:

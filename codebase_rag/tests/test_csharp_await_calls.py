@@ -451,3 +451,53 @@ public class Use
         for dst, how in _targets_from(mock_ingestor, "Use.Awaited")
         if ".Tag(" in dst and how == _EXACT
     ] == []
+
+
+def test_an_awaited_type_parameter_is_no_class_of_its_name(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "Parameters.cs").write_text(
+        """
+using System.Threading.Tasks;
+
+namespace App;
+
+public class Base { public void Go() { } }
+public class T { public void Go() { } }
+public class Leaf { public void Go() { } }
+public class Box<T> { public Task<T> Held; }
+
+public class Runner
+{
+    public async Task Direct<T>(Task<T> task) where T : Base { (await task).Go(); }
+    public async Task Local<T>(Task<T> task) where T : Base
+    {
+        var item = await task;
+        item.Go();
+    }
+    public async Task Open<T>(Task<T> task) { (await task).Go(); }
+    public async Task OtherClass(Box<Leaf> box) { (await box.Held).Go(); }
+    public async Task TheClass(Task<T> task) { (await task).Go(); }
+
+    private void Take(Base item) { }
+    private void Take<X>(X item) { }
+    public async Task Passed<T>(Task<T> task) where T : Base { Take(await task); }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+
+    def reached(caller: str) -> set[tuple[str, str]]:
+        return {
+            (dst.partition(".App.")[2], res)
+            for dst, res in _targets_from(mock_ingestor, f"Runner.{caller}")
+        }
+
+    # A type parameter has the members of the type its `where` clause names.
+    assert reached("Direct") == {("Base.Go", _EXACT)}
+    assert reached("Local") == {("Base.Go", _EXACT)}
+    assert ("T.Go", _EXACT) not in reached("Open") | reached("OtherClass")
+    assert reached("TheClass") == {("T.Go", _EXACT)}
+    # C# prefers the generic `Take` for a `T`, so `Base` must not pick here.
+    assert ("Runner.Take(Base)", _EXACT) not in reached("Passed")

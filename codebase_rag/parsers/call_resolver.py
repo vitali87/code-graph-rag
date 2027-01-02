@@ -669,7 +669,7 @@ class CallResolver:
         ] = {}
         # {module qn: {name: the function templates it declares by that name}}.
         self._cpp_function_templates: dict[
-            str, dict[str, list[CppFunctionTemplate]]
+            str, dict[tuple[str, str], list[CppFunctionTemplate]]
         ] = {}
         # Ordered constructor parameter names per class (explicit __init__
         # params, or annotated class-body fields for NamedTuple/dataclass),
@@ -2440,7 +2440,8 @@ class CallResolver:
     ) -> list[CppFunctionTemplate]:
         # A template's parameters are on no node, so they are read from the
         # declaring module's tree, as a free operator's are
-        # (`_cpp_free_operator_signatures`).
+        # (`_cpp_free_operator_signatures`). Another class's template of the
+        # same name has parameters of its own.
         module_qn = module_qn_for_entity(
             method_qn, self.type_inference.module_qn_to_file_path
         )
@@ -2450,12 +2451,13 @@ class CallResolver:
             by_name = self._cpp_function_templates[module_qn] = (
                 self._collect_cpp_function_templates(module_qn)
             )
-        return by_name.get(name, [])
+        owner = qn_markers.natural_qn(method_qn.removesuffix(cs.SEPARATOR_DOT + name))
+        return by_name.get((cpp_utils.class_simple_name(owner), name), [])
 
     def _collect_cpp_function_templates(
         self, module_qn: str
-    ) -> dict[str, list[CppFunctionTemplate]]:
-        found: dict[str, list[CppFunctionTemplate]] = {}
+    ) -> dict[tuple[str, str], list[CppFunctionTemplate]]:
+        found: dict[tuple[str, str], list[CppFunctionTemplate]] = {}
         engine = self.type_inference.cpp_type_inference
         root = self._cached_module_root(module_qn)
         stack = [root] if root is not None else []
@@ -2467,9 +2469,10 @@ class CallResolver:
             if (
                 node.type == cs.CppNodeType.TEMPLATE_DECLARATION
                 and (name := cpp_utils.extract_function_name(node))
+                and (owner := cpp_utils.method_class_name(node))
                 and (declared := engine.function_template(node))
             ):
-                found.setdefault(name, []).append(declared)
+                found.setdefault((owner, name), []).append(declared)
         return found
 
     def cpp_factory_result(
