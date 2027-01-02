@@ -129,7 +129,9 @@ fn places(file: &PythonFile) -> HashMap<(usize, usize), Placed> {
             label: row.label,
             qualified_name: row.qualified_name.clone(),
             class,
-            invoked: invoked.get(&at).map_or_else(Vec::new, |found| (*found).clone()),
+            invoked: invoked
+                .get(&at)
+                .map_or_else(Vec::new, |found| (*found).clone()),
         };
         Some((place, placed))
     });

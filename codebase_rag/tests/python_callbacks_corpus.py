@@ -196,7 +196,11 @@ _HANDING = Pieces(
         *("def V(fn):\n    def inner(W):\nI    return inner",),
         *("def V(self, fn=None):\nB", "def V():\nB", "def V(job: Holder):\nB"),
         *("def __init__(self, fn, then):\nB", "def __init__(self, V, *, W):\nB"),
-        *("@V\ndef W():\nB", "@later(V)\ndef W(fn):\nB", "@staticmethod\ndef V(fn):\nB"),
+        *(
+            "@V\ndef W():\nB",
+            "@later(V)\ndef W(fn):\nB",
+            "@staticmethod\ndef V(fn):\nB",
+        ),
         *("class V:\nB", "class V(Holder):\nB", "class Holder(Holder):\nB"),
         *("@dataclass\nclass V:\nB", "class V(NamedTuple):\nB", "class V(Kept, W):\nB"),
         *("if E:\nB", "if E:\nBelse:\nB", "with E as V:\nB", "for V in E:\nB"),

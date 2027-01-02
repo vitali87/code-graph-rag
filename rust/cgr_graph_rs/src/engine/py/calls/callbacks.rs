@@ -240,7 +240,9 @@ impl<'f> Body<'f, '_> {
         let held = self.held_callees(&bindings, &mut HashSet::new())?;
         let is_sure = held.iter().all(|callee| callee.verdict == Verdict::Exact);
         let held = Some(held).filter(|held| is_sure && !held.is_empty())?;
-        let sources = held.into_iter().map(|Callee { qualified_name, .. }| qualified_name);
+        let sources = held
+            .into_iter()
+            .map(|Callee { qualified_name, .. }| qualified_name);
         Some(sources.map(FlowSource::Concrete).collect())
     }
 
@@ -557,14 +559,16 @@ impl<'v, 'a> Keeping<'v, 'a> {
             let found = if is_guess { &mut guessed } else { &mut sure };
             found.extend(targets);
         }
-        let is_several = call.receivers.len() > 1
-            && (is_incomplete || sure.union(&guessed).nth(1).is_some());
+        let is_several =
+            call.receivers.len() > 1 && (is_incomplete || sure.union(&guessed).nth(1).is_some());
         let verdict = if call.is_incomplete || is_several {
             Verdict::Overload
         } else {
             Verdict::Exact
         };
-        let guessed = guessed.difference(&sure).map(|target| (*target, &Verdict::Dispatch));
+        let guessed = guessed
+            .difference(&sure)
+            .map(|target| (*target, &Verdict::Dispatch));
         let start = (call.caller.0, call.caller.1.as_str());
         let mut rows = Vec::new();
         for (target, verdict) in sure.iter().map(|target| (*target, &verdict)).chain(guessed) {

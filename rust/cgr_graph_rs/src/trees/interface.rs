@@ -220,7 +220,9 @@ pub fn callable_parameter_indices(
     scopes: &ScopeRules,
 ) -> Option<Vec<(String, usize)>> {
     let invoked = invoked_parameters(func, source, language, rules, scopes)?;
-    let indices = invoked.into_iter().map(|found| (found.name, found.position));
+    let indices = invoked
+        .into_iter()
+        .map(|found| (found.name, found.position));
     Some(indices.collect())
 }
 
@@ -770,14 +772,17 @@ impl<'a> Walk<'a> {
             sites.push([start.row + 1, start.column, end.row + 1, end.column]);
             false
         });
-        let found = names.into_iter().enumerate().filter_map(|(position, name)| {
-            let sites = invoked.get(&name)?.clone();
-            Some(Invoked {
-                name,
-                position,
-                sites,
-            })
-        });
+        let found = names
+            .into_iter()
+            .enumerate()
+            .filter_map(|(position, name)| {
+                let sites = invoked.get(&name)?.clone();
+                Some(Invoked {
+                    name,
+                    position,
+                    sites,
+                })
+            });
         Some(found.collect())
     }
 

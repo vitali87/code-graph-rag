@@ -49,7 +49,9 @@ impl Constructor {
 
     /// The attribute that keeps the argument `parameter`.
     pub fn attribute<'c>(&'c self, parameter: &'c str) -> &'c str {
-        self.attributes.get(parameter).map_or(parameter, |kept| kept)
+        self.attributes
+            .get(parameter)
+            .map_or(parameter, |kept| kept)
     }
 }
 
@@ -58,8 +60,10 @@ impl Constructor {
 /// last of them counts.
 pub fn constructors(root: Node<'_>, source: &[u8]) -> Vec<(String, Constructor)> {
     let mut found = Vec::new();
-    let mut pending: Vec<(Node<'_>, Option<String>)> =
-        children(root).into_iter().map(|child| (child, None)).collect();
+    let mut pending: Vec<(Node<'_>, Option<String>)> = children(root)
+        .into_iter()
+        .map(|child| (child, None))
+        .collect();
     while let Some((node, around)) = pending.pop() {
         let mut below = around;
         let mut inner = node;
@@ -83,7 +87,11 @@ pub fn constructors(root: Node<'_>, source: &[u8]) -> Vec<(String, Constructor)>
             }
             _ => {}
         }
-        pending.extend(children(inner).into_iter().map(|child| (child, below.clone())));
+        pending.extend(
+            children(inner)
+                .into_iter()
+                .map(|child| (child, below.clone())),
+        );
     }
     found
 }

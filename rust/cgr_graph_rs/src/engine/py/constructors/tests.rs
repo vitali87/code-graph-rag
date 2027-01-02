@@ -25,8 +25,14 @@ fn read(source: &str) -> Vec<String> {
 #[test]
 fn an_initializer_s_parameters_are_kept_under_the_names_it_gives_them() {
     for (init, expected) in [
-        ("def __init__(self, fn, *more, last=None, **named): pass", "A(fn, last)"),
-        ("def __init__(self, fn: F = None): self.held = fn", "A(fn=held)"),
+        (
+            "def __init__(self, fn, *more, last=None, **named): pass",
+            "A(fn, last)",
+        ),
+        (
+            "def __init__(self, fn: F = None): self.held = fn",
+            "A(fn=held)",
+        ),
         ("def __init__(self, fn): self.fn = fn", "A(fn)"),
         ("def __init__(self, fn): self.held = other", "A(fn)"),
         ("def __init__(self, fn): self.held = fn()", "A(fn)"),

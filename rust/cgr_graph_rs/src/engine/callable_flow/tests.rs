@@ -289,7 +289,8 @@ fn what_a_returned_call_returns_is_returned_too() {
         (function.to_owned(), others)
     };
     // `outer` and `back` return what a call of the other does.
-    code.returned_calls.push(returns("outer", &["back", "make"]));
+    code.returned_calls
+        .push(returns("outer", &["back", "make"]));
     code.returned_calls.push(returns("back", &["outer"]));
     kit.returned_callables.push(returns("make", &["built"]));
     code.factory_calls.push(FactoryCall {
@@ -311,7 +312,8 @@ fn a_call_goes_as_deep_as_it_is_written() {
     let mut code = Flow::default();
     for (function, returned) in [("maker", "make"), ("make", "built"), ("built", "last")] {
         let returned = vec![returned.to_owned()];
-        code.returned_callables.push((function.to_owned(), returned));
+        code.returned_callables
+            .push((function.to_owned(), returned));
     }
     for depth in 1..=4 {
         code.factory_calls.push(FactoryCall {

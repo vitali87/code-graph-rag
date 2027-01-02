@@ -32,7 +32,6 @@ from codebase_rag.tests.python_callbacks_corpus import (
 )
 from codebase_rag.tests.python_edges_harness import Corner
 from codebase_rag.tests.python_files_harness import (
-    FOLLOWED,
     WrittenFiles,
     assert_same_files,
     engine_files,

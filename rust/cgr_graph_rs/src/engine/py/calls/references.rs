@@ -379,12 +379,7 @@ impl<'f> Body<'f, '_> {
 
     /// `_emit_callback_edge`: what an edge of `rel_type` to the value leads
     /// to. A class that is only looked at is referred to whatever the edge.
-    pub fn referred(
-        &self,
-        value: Syn<'f>,
-        types: &Types,
-        rel_type: &'static str,
-    ) -> Vec<Referred> {
+    pub fn referred(&self, value: Syn<'f>, types: &Types, rel_type: &'static str) -> Vec<Referred> {
         let Some(found) = self.named_value(value, types) else {
             return Vec::new();
         };
