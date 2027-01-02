@@ -9,7 +9,7 @@
 use super::body::Body;
 use super::classes::Hit;
 use super::dispatch::INIT;
-use super::reached::Callee;
+use super::reached::{Callee, Told};
 use super::rebinding::{receiver_annotation, receiver_rebinding};
 use super::text::{head_and_rest, joined, DOT};
 use super::Verdict;
@@ -124,6 +124,30 @@ fn certainty(verdict: &Verdict, target: &str) -> Properties {
     };
     properties.push((KEY_HEURISTIC_KIND, text(kind)));
     properties
+}
+
+impl<'f> Body<'f, '_> {
+    /// `_ingest_named_call`: what the call `node` writes, its arguments'
+    /// references among it. `told`: what a type checker says of it.
+    pub fn call(&self, node: Syn<'f>, told: Option<&Told>) -> Vec<Edge> {
+        let arguments = self.argument_references(node);
+        let reached = self.name_of(node).map(|name| {
+            let reached = self.reached(node, &name, told);
+            (name, reached.callees)
+        });
+        let Some((name, callees)) = reached.filter(|(_, callees)| !callees.is_empty()) else {
+            return arguments;
+        };
+        // Python writes the arguments' edges again for each callee.
+        let mut edges = Vec::new();
+        for callee in &callees {
+            edges.extend(arguments.iter().cloned());
+            let mut writing = Writing::new(self, node);
+            writing.call(node, &name, callee);
+            edges.extend(writing.edges());
+        }
+        edges
+    }
 }
 
 /// What one site writes: the edges, in order.

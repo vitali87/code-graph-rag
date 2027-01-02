@@ -647,6 +647,47 @@ def python_edges(
     }
 
 
+class PythonWritten(NamedTuple):
+    """What one caller writes, by its label and its qualified name."""
+
+    label: str
+    qualified_name: str
+    edges: list[PythonEdge]
+
+
+def python_files(
+    linked: PythonLinkedHandle,
+    foreign_bases: Mapping[str, list[str]],
+    asked: Mapping[str, Mapping[tuple[int, int], str]],
+) -> dict[str, list[PythonWritten] | None]:
+    """What each caller of each module in `asked` writes, as the call pass does
+    for the module's file (`CallProcessor.process_calls_in_file`), without what
+    the flow of callbacks writes: its functions in the order they stand, what
+    the module runs or refers to when it is loaded, its classes' methods, and
+    the module's own calls, so a caller can come more than once. None for a
+    module that cannot be read any more. `asked`: what a type checker says of
+    a module's calls by where they start and end, as `PythonPlacedCall.told`;
+    `foreign_bases` as for `python_callees`. Raises `RuntimeError` when the
+    extension writes none."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_PYTHON_FILES):
+        raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
+    calls = [
+        (module_qn, [(start, end, name) for (start, end), name in told.items()])
+        for module_qn, told in asked.items()
+    ]
+    found = made.python_files(linked, dict(foreign_bases), calls)
+    return {
+        module_qn: None
+        if callers is None
+        else [
+            PythonWritten(label, name, [PythonEdge(*edge) for edge in edges])
+            for label, name, edges in callers
+        ]
+        for module_qn, callers in zip(asked, found, strict=True)
+    }
+
+
 def definition_rows(files: Iterable[PythonDefinitionFile]) -> list[JsTsDefinitionRows]:
     """The rows of `files` as `js_ts_engine.write_definition_rows` takes a
     file's: its definitions' nodes with its members', and what contains or

@@ -32,14 +32,13 @@ pub struct ClassBody {
 
 /// `scan_class_body_aliases` for the class whose body is `body`.
 pub fn scan(body: Node<'_>, source: &[u8]) -> ClassBody {
-    let mut scan = Scan {
-        source,
-        bound: BTreeMap::new(),
-        aliases: BTreeSet::new(),
-        values: BTreeSet::new(),
-    };
-    scan.run(body);
-    scan.found()
+    Scan::of(body, source).found()
+}
+
+/// The names that `body` gives its methods again, each where it stands with
+/// the method it may be (`ClassBodyAliases.references`).
+pub fn references<'t>(body: Node<'t>, source: &[u8]) -> Vec<(Node<'t>, Node<'t>)> {
+    Scan::of(body, source).references
 }
 
 /// A statement the scan has yet to read.
@@ -56,6 +55,8 @@ struct Scan<'t, 's> {
     bound: BTreeMap<String, Vec<Node<'t>>>,
     aliases: BTreeSet<String>,
     values: BTreeSet<String>,
+    /// Each name that is read for a method, with the method.
+    references: Vec<(Node<'t>, Node<'t>)>,
 }
 
 /// How a statement binds a name.
@@ -70,7 +71,19 @@ struct Binding {
     value: bool,
 }
 
-impl<'t> Scan<'t, '_> {
+impl<'t, 's> Scan<'t, 's> {
+    fn of(body: Node<'t>, source: &'s [u8]) -> Self {
+        let mut scan = Scan {
+            source,
+            bound: BTreeMap::new(),
+            aliases: BTreeSet::new(),
+            values: BTreeSet::new(),
+            references: Vec::new(),
+        };
+        scan.run(body);
+        scan
+    }
+
     /// The body's statements in source order, on a stack of their own, so no
     /// nesting can overflow a worker's.
     fn run(&mut self, body: Node<'t>) {
@@ -158,11 +171,14 @@ impl<'t> Scan<'t, '_> {
         }
     }
 
-    fn methods_named_by(&self, value: Node<'t>) -> Vec<Node<'t>> {
+    fn methods_named_by(&mut self, value: Node<'t>) -> Vec<Node<'t>> {
         let mut methods = Vec::new();
         for operand in result_operands(value) {
             let held = self.bound.get(&text(operand, self.source));
-            add_new(&mut methods, held.map_or(&[], Vec::as_slice));
+            let held = held.map_or(&[][..], Vec::as_slice);
+            let named = held.iter().map(|method| (operand, *method));
+            self.references.extend(named);
+            add_new(&mut methods, held);
         }
         methods
     }

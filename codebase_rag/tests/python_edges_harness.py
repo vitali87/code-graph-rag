@@ -21,7 +21,7 @@ from codebase_rag.tests.python_calls_harness import PROJECT, IndexedCalls, Marke
 from codebase_rag.types_defs import LanguageQueries, PropertyDict
 from evals.cgr_graph import _StatefulIngestor
 
-_SHOWN = 10
+SHOWN = 10
 _MARKS: dict[str, str] = {
     cs.EdgeResolution.EXACT: "",
     cs.EdgeResolution.OVERLOAD: "+",
@@ -216,8 +216,12 @@ def assert_same(read: Written) -> Size:
             )
     assert not differences, (
         f"{len(differences)} callers write something else on the engine; "
-        f"the first {_SHOWN}:\n" + "\n".join(differences[:_SHOWN])
+        f"the first {SHOWN}:\n" + "\n".join(differences[:SHOWN])
     )
+    return size_of(written)
+
+
+def size_of(written: list[PythonEdge]) -> Size:
     return Size(
         len(written),
         _typed(written, cs.RelationshipType.INSTANTIATES),

@@ -211,13 +211,53 @@ impl<'f> Body<'f, '_> {
         found
     }
 
+    /// The same with those of the classes in it, for the tables that a module
+    /// fills when it is loaded.
+    fn loaded_nodes(&self) -> Vec<Syn<'f>> {
+        let mut found = Vec::new();
+        let mut pending = self.node.children();
+        while let Some(node) = pending.pop() {
+            match node.kind() {
+                py::FUNCTION_DEFINITION => {}
+                py::DECORATED_DEFINITION => {
+                    let definition = node.field(py::FIELD_DEFINITION);
+                    pending.extend(definition.filter(|held| held.is(py::CLASS_DEFINITION)));
+                }
+                _ => {
+                    found.push(node);
+                    pending.extend(node.children());
+                }
+            }
+        }
+        found
+    }
+
+    /// What the lists and the dictionaries of a module and of its classes
+    /// hold.
+    pub fn table_references(&self) -> Vec<Edge> {
+        let mut edges = Vec::new();
+        self.collected_references(&mut edges, &self.loaded_nodes());
+        edges
+    }
+
+    /// `_ingest_assignment_function_references`, for a module.
+    pub fn stored_references(&self) -> Vec<Edge> {
+        let mut edges = Vec::new();
+        self.stored(&mut edges, &self.own_nodes());
+        edges
+    }
+
+    fn stored(&self, edges: &mut Vec<Edge>, nodes: &[Syn<'f>]) {
+        for node in nodes {
+            self.assigned_reference(edges, *node);
+        }
+    }
+
     /// The edges to what the caller's own statements hand on.
     pub fn references(&self) -> Vec<Edge> {
         let nodes = self.own_nodes();
         let mut edges = Vec::new();
-        for node in &nodes {
-            self.assigned_reference(&mut edges, *node);
-        }
+        self.stored(&mut edges, &nodes);
         self.default_references(&mut edges);
         for node in &nodes {
             if node.is(py::RETURN_STATEMENT) {

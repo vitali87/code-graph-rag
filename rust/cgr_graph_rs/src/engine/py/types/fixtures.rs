@@ -141,6 +141,7 @@ pub struct Uses {
     sight: Rc<Sight>,
     /// Each by the name it is asked for, and whether a parameter takes it.
     injections: Vec<(String, Arc<Fixture>, bool)>,
+    is_test: bool,
 }
 
 impl Uses {
@@ -344,6 +345,7 @@ impl<'f> Infer<'f> {
         Uses {
             injections: injections.collect(),
             sight,
+            is_test: false,
         }
     }
 
@@ -380,7 +382,66 @@ impl<'f> Infer<'f> {
         Uses {
             injections: injections.collect(),
             sight: Rc::new(sight),
+            is_test: true,
         }
+    }
+
+    /// `requested`: the fixtures that pytest runs for `caller`, each by its
+    /// qualified name with the name it is asked for.
+    pub fn requested_fixtures(&self, caller: Syn<'f>, module_qn: &str) -> Vec<(String, String)> {
+        let uses = self.fixtures_of(caller, module_qn);
+        let mut found: Vec<(String, String)> = Vec::new();
+        for (name, fixture, _) in &uses.injections {
+            let known = found
+                .iter_mut()
+                .find(|(held, _)| *held == fixture.qualified_name);
+            match known {
+                Some((_, asked)) => asked.clone_from(name),
+                None => found.push((fixture.qualified_name.clone(), name.clone())),
+            }
+        }
+        if uses.is_test {
+            for (name, fixture) in self.nearer_dependencies(&uses) {
+                if !found
+                    .iter()
+                    .any(|(held, _)| *held == fixture.qualified_name)
+                {
+                    found.push((fixture.qualified_name.clone(), name));
+                }
+            }
+        }
+        found
+    }
+
+    /// `_nearer_dependencies`: what the test's fixtures ask for and find
+    /// nearer to the test than they would by themselves, through any number
+    /// of fixtures.
+    fn nearer_dependencies(&self, uses: &Uses) -> Vec<(String, Arc<Fixture>)> {
+        let injected = uses.injections.iter();
+        let mut pending: Vec<Arc<Fixture>> = injected
+            .map(|(_, fixture, _)| Arc::clone(fixture))
+            .collect();
+        let mut seen = pending.clone();
+        let mut nearer = Vec::new();
+        while let Some(fixture) = pending.pop() {
+            let own = Sight {
+                owners: self.fixture_chain(parted(&fixture.qualified_name).0),
+                direct: BTreeSet::new(),
+            };
+            for name in &fixture.requests {
+                let Some(target) = self.fixture_named(name, &uses.sight, Some(&fixture)) else {
+                    continue;
+                };
+                if self.fixture_named(name, &own, Some(&fixture)).as_ref() != Some(&target) {
+                    nearer.push((name.clone(), Arc::clone(&target)));
+                }
+                if !seen.contains(&target) {
+                    seen.push(Arc::clone(&target));
+                    pending.push(target);
+                }
+            }
+        }
+        nearer
     }
 
     /// `parameter_types`: the types of the values pytest passes to parameters.

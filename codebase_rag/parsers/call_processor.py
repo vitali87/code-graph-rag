@@ -527,7 +527,7 @@ _FIELD_INITIALIZER_LANGUAGES = frozenset(
     }
 )
 # Languages where a class may be declared inside a function/method body
-# (a JS/TS function, a Java method-local class): the definition pass
+# (a JS/TS or Python function, a Java method-local class): the definition pass
 # registers such a class under its enclosing function's scope
 # (`module.make.Svc`), so the call pass must build its qn with the same
 # scope builder or every edge from it dangles off a phantom `module.Svc`
@@ -539,6 +539,7 @@ _FUNCTION_SCOPED_CLASS_LANGUAGES = frozenset(
         cs.SupportedLanguage.TS,
         cs.SupportedLanguage.TSX,
         cs.SupportedLanguage.JAVA,
+        cs.SupportedLanguage.PYTHON,
     }
 )
 # Callable-valued expressions whose bodies run when invoked, not at
@@ -4001,7 +4002,7 @@ class CallProcessor:
             if not name:
                 continue
             callee, alias_map = self._resolve_decorator_callee(
-                name, module_qn, root_node, lang_config, alias_map
+                name, child, module_qn, root_node, lang_config, alias_map
             )
             if callee and callee[0] in decorator_labels:
                 self._emit_bare_decorator_targets(module_spec, *callee)
@@ -4018,8 +4019,11 @@ class CallProcessor:
         registry = self._resolver.function_registry
         variants = registry.variants(callee_qn)
         prev_resolution = self._resolution
-        if len(variants) > 1:
-            self._resolution = cs.EdgeResolution.OVERLOAD
+        self._resolution = (
+            cs.EdgeResolution.OVERLOAD
+            if len(variants) > 1
+            else self._resolver.last_verdict
+        )
         try:
             for variant in variants:
                 targets: list[tuple[str, str]] = []
@@ -4046,13 +4050,21 @@ class CallProcessor:
     def _resolve_decorator_callee(
         self,
         name: str,
+        decorator: Node,
         module_qn: str,
         root_node: Node,
         lang_config: LanguageSpec,
         alias_map: dict[str, str] | None,
     ) -> tuple[tuple[str, str] | None, dict[str, str] | None]:
-        resolver = self._resolver
-        callee = resolver.resolve_function_call(name, module_qn)
+        # By the rules of a Python call that stands there: a name that an
+        # import binds to something outside the project is no function of it.
+        resolve = partial(
+            self._resolver.resolve_function_call,
+            module_qn=module_qn,
+            language=cs.SupportedLanguage.PYTHON,
+            call_point=decorator.start_byte,
+        )
+        callee = resolve(name)
         if not callee and cs.SEPARATOR_DOT not in name:
             # `@alias` where `alias = task` still calls task at load;
             # reuse the local-alias fallback the call pass uses.
@@ -4061,7 +4073,7 @@ class CallProcessor:
                     root_node, lang_config, module_qn
                 )
             if (rhs := alias_map.get(name)) is not None:
-                callee = resolver.resolve_function_call(rhs, module_qn)
+                callee = resolve(rhs)
         return callee, alias_map
 
     def _module_qn(self, file_path: Path, relative_path: Path) -> str:
@@ -4326,10 +4338,6 @@ class CallProcessor:
                 combined_captures,
                 sorted_func_nodes,
             )
-            has_python_property_reads = (
-                language == cs.SupportedLanguage.PYTHON
-                and bool(self._resolver.function_registry.property_names())
-            )
             has_grpc_subclass = self._rpc_exposure.may_expose_subclass(
                 root_node, module_qn, language
             )
@@ -4341,10 +4349,10 @@ class CallProcessor:
                     cs.SupportedLanguage.CPP,
                     cs.SupportedLanguage.DART,
                     cs.SupportedLanguage.PHP,
+                    cs.SupportedLanguage.PYTHON,
                     cs.SupportedLanguage.RUST,
                 )
                 and language not in _JS_TS_LANGUAGES
-                and not has_python_property_reads
                 and not has_grpc_subclass
             ):
                 # A file with no call expressions has nothing further to
@@ -4358,7 +4366,9 @@ class CallProcessor:
                 # when the class pass runs (issue #970), and PHP, where a
                 # method can store `[$this, 'm']` or a closure without any
                 # call node (issue #3117). Rust impl methods may also store
-                # fn items without calling anything (#3076).
+                # fn items without calling anything (#3076). A Python method
+                # can read a property, return a function, use an operator or
+                # ask for a fixture without one.
                 return
             field_initializer_starts = self._process_calls_in_classes(
                 root_node,
@@ -16283,12 +16293,16 @@ class CallProcessor:
             and self._python_class_argument_is_value(arg_node, module_qn, caller_qn)
         ):
             # A class handed over as a value is referenced, not constructed.
+            prev_resolution = self._resolution
             self._resolution = self._resolver.last_verdict
-            ensure_rel(
-                source_spec,
-                cs.RelationshipType.REFERENCES,
-                (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, class_qn),
-            )
+            try:
+                ensure_rel(
+                    source_spec,
+                    cs.RelationshipType.REFERENCES,
+                    (cs.NodeLabel.CLASS, cs.KEY_QUALIFIED_NAME, class_qn),
+                )
+            finally:
+                self._resolution = prev_resolution
             return None
         return self._class_callback_target(
             source_spec, class_qn, rel_type, ensure_rel, module_qn, language

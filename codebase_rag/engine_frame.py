@@ -692,6 +692,8 @@ type RawPythonReach = tuple[
 # `Engine.python_edges`: an edge's type, the label and the qualified name of what
 # it leads to, and its properties.
 type RawPythonEdge = tuple[str, str, str, PropertyDict]
+# `Engine.python_files`: a caller's label and qualified name, and its edges.
+type RawPythonWritten = tuple[str, str, list[RawPythonEdge]]
 # `Engine.js_ts_local_types`: a caller of a JS/TS file by its node's start
 # byte, end byte and kind; and its variables' types, with where they hold
 # another, `(start byte, end byte, variable, type)`.
@@ -1231,6 +1233,15 @@ class Engine(Protocol):
         foreign_bases: Mapping[str, list[str]],
         asked: Sequence[tuple[str, Sequence[RawPythonPlacedCaller]]],
     ) -> list[list[list[RawPythonEdge] | None]]: ...
+
+    # What whole files write, by caller; each module with what a type checker
+    # says of its calls, by start and end byte.
+    def python_files(
+        self,
+        linked: PythonLinkedHandle,
+        foreign_bases: Mapping[str, list[str]],
+        asked: Sequence[tuple[str, Sequence[tuple[int, int, str]]]],
+    ) -> list[list[RawPythonWritten] | None]: ...
 
     # The types of the variables of JS/TS callers (phase 4, step 7), each
     # module's in the order asked, None for a caller its file does not hold;

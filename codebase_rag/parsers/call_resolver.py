@@ -1249,6 +1249,15 @@ class CallResolver:
     def _follow_reexports(self, class_qn: str, *, member: bool = False) -> str:
         if class_qn in self.function_registry:
             return class_qn
+        if self._module_language(class_qn) == cs.SupportedLanguage.PYTHON:
+            # By the rules that type inference follows a name by: of an import
+            # and a star import after it, the star import binds it.
+            return follow_reexports(
+                class_qn,
+                self.import_processor.import_mapping,
+                self.function_registry,
+                self.import_processor.python_star_rules,
+            )
         # A JS/TS barrel passes on only what it exports: a type it imports
         # for its own use must not type a receiver through it (#2560).
         followed = self.import_processor.follow_module_reexports(

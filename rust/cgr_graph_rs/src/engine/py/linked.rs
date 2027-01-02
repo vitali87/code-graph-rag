@@ -11,9 +11,10 @@ use super::fold::{Base, PythonIndex};
 use super::props::{MEMBER_ALIASES, NON_METHOD_MEMBERS};
 use super::reexports::Tables;
 use super::resolve::Layout;
+use super::rows::Parent;
 use super::{Claim, PythonFile};
 use crate::engine::base_search::Others;
-use crate::engine::go::props::{NodeRow, Value, DECORATORS};
+use crate::engine::go::props::{NodeRow, Value, DECORATORS, START_COL, START_LINE};
 use crate::engine::js_ts::props::IS_PROPERTY;
 use crate::engine::merge::registry::container_of;
 use crate::engine::merge::{Label, ProjectIndex};
@@ -81,6 +82,44 @@ pub struct Linked {
     /// The methods that only say what a class below has (`mark_abstract`).
     pub abstract_methods: HashSet<String>,
     pub properties: Properties,
+    /// The functions and methods of each module by the row and the column
+    /// they start at (`function_locations`).
+    pub places: HashMap<String, HashMap<(usize, usize), Placed>>,
+}
+
+/// A function as it was registered (`FunctionLocation`).
+pub struct Placed {
+    pub label: &'static str,
+    pub qualified_name: String,
+    /// The class whose method it is.
+    pub class: Option<String>,
+}
+
+/// The functions of `file` by where they start.
+fn places(file: &PythonFile) -> HashMap<(usize, usize), Placed> {
+    let defined = file.rows.iter().skip(1).zip(&file.parents);
+    let placed = defined.filter_map(|(row, parent)| {
+        let class = match parent {
+            Parent::Class(class) if row.label == Label::Method.name() => Some(class.clone()),
+            _ if row.label == Label::Function.name() => None,
+            _ => return None,
+        };
+        let number = |key| {
+            let mut properties = row.properties.iter();
+            match properties.find(|(held, _)| *held == key) {
+                Some((_, Value::Number(number))) => Some(*number),
+                _ => None,
+            }
+        };
+        let place = (number(START_LINE)?.checked_sub(1)?, number(START_COL)?);
+        let placed = Placed {
+            label: row.label,
+            qualified_name: row.qualified_name.clone(),
+            class,
+        };
+        Some((place, placed))
+    });
+    placed.collect()
 }
 
 impl Linked {
@@ -123,7 +162,13 @@ impl Linked {
             let is_property = (IS_PROPERTY, Value::Bool(true));
             properties.mark(name, row.properties.contains(&is_property), decorators);
         }
+        let places = fold
+            .files
+            .iter()
+            .map(|file| (file.module_qn.clone(), places(file)))
+            .collect();
         let linked = Linked {
+            places,
             root: run.root,
             project_name: run.project_name,
             layout: run.layout,

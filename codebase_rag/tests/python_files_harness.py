@@ -1,0 +1,167 @@
+"""What each Python file of an indexed repository writes, on Python's call pass
+and on the Rust engine beside it, for `test_python_engine_files.py`."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+from tree_sitter import Node
+
+from codebase_rag import constants as cs
+from codebase_rag import python_engine
+from codebase_rag.parsers.call_processor import CallProcessor
+from codebase_rag.python_engine import PythonEdge, PythonWritten
+from codebase_rag.tests.js_ts_calls_harness import written_repo
+from codebase_rag.tests.python_calls_harness import PROJECT, IndexedCalls, MarkedLines
+from codebase_rag.tests.python_edges_harness import (
+    SHOWN,
+    Corner,
+    Size,
+    Spec,
+    by_target,
+    size_of,
+    spelled,
+)
+from codebase_rag.types_defs import LanguageQueries, PropertyDict
+from evals.cgr_graph import _StatefulIngestor
+
+# What one file writes, by the label and the qualified name of the caller.
+type ByCaller = dict[tuple[str, str], list[PythonEdge]]
+
+
+def by_caller(written: list[PythonWritten]) -> ByCaller:
+    found: ByCaller = {}
+    for label, qualified_name, edges in written:
+        if edges:
+            found.setdefault((label, qualified_name), []).extend(edges)
+    return found
+
+
+class WrittenFiles(IndexedCalls):
+    """An indexed repository, with the edges the call pass wrote for each
+    Python file, apart from what the flow of callbacks writes."""
+
+    def __init__(self, repo: Path, scratch: Path) -> None:
+        self.files: dict[str, ByCaller] = {}
+        self._now: ByCaller | None = None
+        super().__init__(repo, scratch, self._record)
+        modules = {path: module_qn for module_qn, path in self.paths.items()}
+        self.written = {
+            modules[repo / path]: edges for path, edges in self.files.items()
+        }
+
+    def _record(self, patch: pytest.MonkeyPatch) -> None:
+        run = CallProcessor.process_calls_in_file
+        write = _StatefulIngestor.ensure_relationship_batch
+
+        def ran(
+            processor: CallProcessor,
+            file_path: Path,
+            root_node: Node,
+            language: cs.SupportedLanguage,
+            queries: dict[cs.SupportedLanguage, LanguageQueries],
+            func_class_captures_cache: dict[Path, dict] | None = None,
+        ) -> None:
+            if language == cs.SupportedLanguage.PYTHON:
+                path = file_path.relative_to(self.repo).as_posix()
+                self._now = self.files.setdefault(path, {})
+            run(
+                processor,
+                file_path,
+                root_node,
+                language,
+                queries,
+                func_class_captures_cache,
+            )
+            self._now = None
+
+        def wrote(
+            ingestor: _StatefulIngestor,
+            from_spec: Spec,
+            rel_type: str,
+            to_spec: Spec,
+            properties: PropertyDict | None = None,
+        ) -> None:
+            if self._now is not None:
+                label, _, target = to_spec
+                edge = PythonEdge(str(rel_type), str(label), target, properties or {})
+                caller, _, name = from_spec
+                self._now.setdefault((str(caller), name), []).append(edge)
+            write(ingestor, from_spec, rel_type, to_spec, properties)
+
+        def unseen[**P](run: Callable[P, None]) -> Callable[P, None]:
+            def hidden(*args: P.args, **kwargs: P.kwargs) -> None:
+                written, self._now = self._now, None
+                run(*args, **kwargs)
+                self._now = written
+
+            return hidden
+
+        patch.setattr(CallProcessor, "process_calls_in_file", ran)
+        patch.setattr(_StatefulIngestor, "ensure_relationship_batch", wrote)
+        # What a caller's values tell the flow of callbacks.
+        for name in ("_collect_callable_flow", "_ingest_callable_param_calls"):
+            patch.setattr(CallProcessor, name, unseen(getattr(CallProcessor, name)))
+
+    def engine(self) -> dict[str, list[PythonWritten] | None]:
+        asked: dict[str, dict[tuple[int, int], str]]
+        asked = {module_qn: {} for module_qn in self.written}
+        return python_engine.python_files(self.linked, self.foreign_bases, asked)
+
+    def compared(self) -> Iterator[tuple[str, ByCaller, ByCaller]]:
+        """Each module, with what Python and the engine write."""
+        found = self.engine()
+        for module_qn, python in self.written.items():
+            engine = found[module_qn]
+            assert engine is not None, module_qn
+            yield module_qn, python, by_caller(engine)
+
+
+def assert_same_files(read: WrittenFiles) -> Size:
+    written: list[PythonEdge] = []
+    differences: list[str] = []
+    for module_qn, python, engine in read.compared():
+        for caller in {**python, **engine}:
+            expected, found = python.get(caller, []), engine.get(caller, [])
+            written += expected
+            if by_target(expected) != by_target(found):
+                shown = [edge for edge in expected if edge not in found]
+                extra = [edge for edge in found if edge not in expected]
+                differences.append(
+                    f"{caller} in {module_qn}, {len(expected)} and {len(found)}:\n"
+                    f"  only Python {shown}\n  only the engine {extra}"
+                )
+    assert not differences, (
+        f"{len(differences)} callers write something else on the engine; "
+        f"the first {SHOWN}:\n" + "\n".join(differences[:SHOWN])
+    )
+    return size_of(written)
+
+
+def file_edges_by_label(read: WrittenFiles) -> dict[str, str]:
+    """What the engine writes on each marked line of `a.py`, as `Corner` writes
+    it, the caller before a `>` where it is not the module."""
+    source = (read.repo / "a.py").read_text(encoding="utf-8")
+    labels = MarkedLines(source).labels
+    found: dict[str, list[str]] = {label: [] for label in labels.values()}
+    module_qn = f"{PROJECT}.a"
+    for asked_qn, _, engine in read.compared():
+        for (_, name), edges in engine.items() if asked_qn == module_qn else ():
+            caller = name.removeprefix(module_qn).lstrip(cs.SEPARATOR_DOT)
+            for edge in edges:
+                line = edge.properties.get(cs.KEY_LINE, 0)
+                if (label := labels.get(int(str(line)) - 1)) is not None:
+                    text = spelled(edge)
+                    found[label].append(f"{caller}> {text}" if caller else text)
+    return {label: ", ".join(sorted(edges)) for label, edges in found.items()}
+
+
+def assert_file_corner(corner: Corner, scratch: Path) -> None:
+    """Python and the engine write the same, and what the corner says."""
+    read = WrittenFiles(written_repo(scratch / "repo", corner.files), scratch)
+
+    assert_same_files(read)
+
+    assert file_edges_by_label(read) == dict(corner.writes)
