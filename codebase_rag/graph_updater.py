@@ -16537,9 +16537,9 @@ class GraphUpdater:
     ) -> bool:
         """Stage 7 for the Python files of `files` on the Rust engine, as
         JS/TS's (`_run_js_ts_calls_on_the_engine`), and whether it ran there:
-        where the engine read the run's Python files (`_python_engine_ready`),
-        and no edge of the I/O group is asked for, which Python's call pass
-        writes as it walks a caller."""
+        where the engine read the run's Python files
+        (`_python_read_by_engine`), and no edge of the I/O group is asked for,
+        which Python's call pass writes as it walks a caller."""
         before, self._python_flows = self._python_flows, None
         parts = self.python_engine_index if self._python_read_by_engine else None
         if parts is None or self._io_group_on():
