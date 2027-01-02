@@ -1,0 +1,25 @@
+definition	demo.a.Kit	{"label":"Class"}
+definition	demo.a.Kit.go	{"label":"Method"}
+definition	demo.a.Lid	{"label":"Class"}
+definition	demo.a.Lid.go	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	Kit	["demo.a.Kit"]
+simple_name	Lid	["demo.a.Lid"]
+simple_name	f	["demo.a.f"]
+simple_name	go	["demo.a.Kit.go","demo.a.Lid.go"]
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":0,"col":30,"end_col":34,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Kit"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Lid"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES_METHOD	Class	"demo.a.Kit"	Method	"demo.a.Kit.go"	{}
+E	DEFINES_METHOD	Class	"demo.a.Lid"	Method	"demo.a.Lid.go"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+N	Class	"demo.a.Kit"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:2ec3a48142405553029ebfd04c59e7dce9f8a73acc1f1371ae8574810d9d4001","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Kit","path":"a.ts","start_col":0,"start_line":1}
+N	Class	"demo.a.Lid"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:4ab20b7bcbbdc5e3d3fc1790ef4fb451815cfbe7a622813ac50ad083ee2ce684","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Lid","path":"a.ts","start_col":0,"start_line":2}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:cab4f5c962adf4786b5b38728fbc091c977402e43ffc550e5519c333e5bab57f","ast_branch_fingerprints":["693193f8241c650a"],"ast_fingerprint":"da70cbcea98c88f2","ast_fingerprint_nodes":12,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":[""],"path":"a.ts","positional_params":["k"],"start_col":0,"start_line":3}
+N	Method	"demo.a.Kit.go"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:2737259ca053058affc7b31a3bc541e6c0d02487619038881b5a81c2d007de87","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"go","name_start_col":12,"name_start_line":1,"param_types":[],"path":"a.ts","positional_params":[],"start_col":12,"start_line":1}
+N	Method	"demo.a.Lid.go"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:2737259ca053058affc7b31a3bc541e6c0d02487619038881b5a81c2d007de87","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"go","name_start_col":12,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"start_col":12,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"6c6446a40d91e29d0f7e8e7b785a1e7a839206fef473205b5d2717f39581f4f2","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"k","path":"a.ts","start_col":11,"start_line":3}

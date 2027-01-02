@@ -47756,7 +47756,7 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_object_binding_calls.py::test_a_block_binding_the_call_is_past_does_not_take_it"
-replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_rename_rewrites_the_importing_call_site", "codebase_rag/tests/test_js_object_binding_calls.py::test_a_member_marked_under_a_new_binding_leaves_the_old_one"]
+replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_rename_rewrites_the_importing_call_site", "codebase_rag/tests/test_js_object_binding_calls.py::test_an_object_bound_to_another_name_leaves_its_old_one"]
 reason = "Consolidated split assertions and repetitive parametrizes across identical fixtures from 19f/33c into 6 comprehensive behavioral tests preserving distinct language coverage."
 pull_request = 3958
 
@@ -47780,7 +47780,7 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_object_binding_calls.py::test_a_let_binding_nothing_writes_stays_exact"
-replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_bound_object_member_calls_resolve_exact", "codebase_rag/tests/test_js_object_binding_calls.py::test_a_member_marked_under_a_new_binding_leaves_the_old_one"]
+replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_bound_object_member_calls_resolve_exact", "codebase_rag/tests/test_js_object_binding_calls.py::test_an_object_bound_to_another_name_leaves_its_old_one"]
 reason = "Consolidated split assertions and repetitive parametrizes across identical fixtures from 19f/33c into 6 comprehensive behavioral tests preserving distinct language coverage."
 pull_request = 3958
 
@@ -47810,19 +47810,19 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_object_binding_calls.py::test_a_reassigned_let_binding_gets_no_exact_member"
-replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_bound_object_member_calls_resolve_exact", "codebase_rag/tests/test_js_object_binding_calls.py::test_a_member_marked_under_a_new_binding_leaves_the_old_one"]
+replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_bound_object_member_calls_resolve_exact", "codebase_rag/tests/test_js_object_binding_calls.py::test_an_object_bound_to_another_name_leaves_its_old_one"]
 reason = "Consolidated split assertions and repetitive parametrizes across identical fixtures from 19f/33c into 6 comprehensive behavioral tests preserving distinct language coverage."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_object_binding_calls.py::test_an_import_reaches_the_binding_the_module_exports"
-replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_an_incremental_sync_of_the_caller_keeps_the_edge", "codebase_rag/tests/test_js_object_binding_calls.py::test_a_member_marked_under_a_new_binding_leaves_the_old_one"]
+replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_an_incremental_sync_of_the_caller_keeps_the_edge", "codebase_rag/tests/test_js_object_binding_calls.py::test_an_object_bound_to_another_name_leaves_its_old_one"]
 reason = "Consolidated split assertions and repetitive parametrizes across identical fixtures from 19f/33c into 6 comprehensive behavioral tests preserving distinct language coverage."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_object_binding_calls.py::test_an_inner_name_binding_no_literal_reaches_no_outer_member"
-replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_a_member_marked_under_a_new_binding_leaves_the_old_one", "codebase_rag/tests/test_js_object_binding_calls.py::test_bound_object_member_calls_resolve_exact"]
+replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_an_object_bound_to_another_name_leaves_its_old_one", "codebase_rag/tests/test_js_object_binding_calls.py::test_bound_object_member_calls_resolve_exact"]
 reason = "Consolidated split assertions and repetitive parametrizes across identical fixtures from 19f/33c into 6 comprehensive behavioral tests preserving distinct language coverage."
 pull_request = 3958
 
@@ -47834,7 +47834,7 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_object_binding_calls.py::test_sibling_blocks_binding_one_name_pick_no_member"
-replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_a_member_marked_under_a_new_binding_leaves_the_old_one", "codebase_rag/tests/test_js_object_binding_calls.py::test_unbound_keys_nested_objects_and_sibling_blocks"]
+replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_an_object_bound_to_another_name_leaves_its_old_one", "codebase_rag/tests/test_js_object_binding_calls.py::test_unbound_keys_nested_objects_and_sibling_blocks"]
 reason = "Consolidated split assertions and repetitive parametrizes across identical fixtures from 19f/33c into 6 comprehensive behavioral tests preserving distinct language coverage."
 pull_request = 3958
 
@@ -48980,13 +48980,13 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_construction_at_reads_the_construction"
-replaced_by = ["codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_construction_at_accepts_and_rejects_expressions", "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_member_call_on_construction_binds_the_constructed_class"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_construction_is_a_receiver_of_its_class_and_a_call_or_a_choice_is_not", "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_member_call_on_construction_binds_the_constructed_class"]
 reason = "Consolidated split assertions and repetitive parametrizes across identical fixtures from 22f/185c into 9 comprehensive behavioral tests preserving distinct language coverage."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_construction_at_rejects_any_other_expression"
-replaced_by = ["codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_construction_at_accepts_and_rejects_expressions", "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_member_call_on_construction_binds_the_constructed_class"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_construction_is_a_receiver_of_its_class_and_a_call_or_a_choice_is_not", "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_member_call_on_construction_binds_the_constructed_class"]
 reason = "Consolidated split assertions and repetitive parametrizes across identical fixtures from 22f/185c into 9 comprehensive behavioral tests preserving distinct language coverage."
 pull_request = 3958
 
@@ -49040,13 +49040,13 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_property_read_on_construction_is_not_a_call"
-replaced_by = ["codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_member_call_on_construction_binds_the_constructed_class", "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_binding_scan_is_not_repeated_per_construction"]
+replaced_by = ["codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_member_call_on_construction_binds_the_constructed_class", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::many_calls_of_names_written_again_and_again_write_their_edges_in_time"]
 reason = "Consolidated split assertions and repetitive parametrizes across identical fixtures from 22f/185c into 9 comprehensive behavioral tests preserving distinct language coverage."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_receiver_that_only_contains_a_construction_is_not_typed_by_it"
-replaced_by = ["codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_binding_scan_is_not_repeated_per_construction", "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_member_call_on_construction_binds_the_constructed_class"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::many_calls_of_names_written_again_and_again_write_their_edges_in_time", "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_member_call_on_construction_binds_the_constructed_class"]
 reason = "Consolidated split assertions and repetitive parametrizes across identical fixtures from 22f/185c into 9 comprehensive behavioral tests preserving distinct language coverage."
 pull_request = 3958
 
@@ -49424,61 +49424,61 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_array_literal_mixing_constructions_and_names_yields_nothing"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_heterogeneous_array_and_ambiguous_functions_yield_nothing", "codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_shadowed_and_same_type_for_of_bindings"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_over_unlike_or_unknown_elements_types_nothing", "codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::each_blocks_declaration_holds_in_its_block", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_duplicate_function_names_are_ambiguous"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_heterogeneous_array_and_ambiguous_functions_yield_nothing", "codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_shadowed_and_same_type_for_of_bindings"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_over_unlike_or_unknown_elements_types_nothing", "codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::each_blocks_declaration_holds_in_its_block", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_for_of_rebinding_same_type_is_kept"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_shadowed_and_same_type_for_of_bindings", "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::each_blocks_declaration_holds_in_its_block", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_heterogeneous_array_literal_yields_nothing"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_heterogeneous_array_and_ambiguous_functions_yield_nothing", "codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_shadowed_and_same_type_for_of_bindings"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_over_unlike_or_unknown_elements_types_nothing", "codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::each_blocks_declaration_holds_in_its_block", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_shadowed_loop_variable_with_conflicting_type_drops_the_binding"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_shadowed_and_same_type_for_of_bindings", "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::each_blocks_declaration_holds_in_its_block", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_shadowed_loop_variable_with_untypable_element_drops_the_binding"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_shadowed_and_same_type_for_of_bindings", "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::each_blocks_declaration_holds_in_its_block", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceEdgeCases::test_async_function_with_new_expression"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceEdgeCases::test_conditional_new_expression"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceEdgeCases::test_deeply_nested_new_expression"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceEdgeCases::test_destructuring_not_inferred"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
@@ -49490,169 +49490,169 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceEdgeCases::test_try_catch_with_new_expression"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_array_literal_not_inferred"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_heterogeneous_array_and_ambiguous_functions_yield_nothing"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_over_unlike_or_unknown_elements_types_nothing", "codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_arrow_function_body"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_function_call_assignment"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_let_declaration_with_new_expression"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_multiple_variable_declarations"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_nested_in_class_method"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing", "codebase_rag/tests/test_js_type_inference_integration.py::test_ts_annotations_bind_loop_method_calls_end_to_end"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does", "codebase_rag/tests/test_js_type_inference_integration.py::test_ts_annotations_bind_loop_method_calls_end_to_end"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_nested_in_function"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_new_expression_with_arguments"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_number_literal_not_inferred"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_object_literal_not_inferred"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_resolves_imported_class"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_resolves_local_class"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_simple_new_expression"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_string_literal_not_inferred"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestJsTypeInferenceWithRealParsing::test_var_declaration_with_new_expression"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_annotation_without_initializer_still_types"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays", "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_array_annotation_carries_the_element_marker"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing", "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_in_is_not_for_of"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing", "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_over_annotated_array_types_the_loop_variable"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing", "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_over_array_literal_of_constructions"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing", "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_generic_array_annotation_carries_the_element_marker"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing", "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_nullable_union_annotation_takes_the_concrete_member"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays", "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_scalar_annotation_types_the_variable"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays", "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsTypeInferenceWithRealParsing::test_typescript_generic_new_expression"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsTypeInferenceWithRealParsing::test_typescript_interface_implementation"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsTypeInferenceWithRealParsing::test_typescript_multiple_declarations_in_class"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsTypeInferenceWithRealParsing::test_typescript_new_expression"
-replaced_by = ["codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
 reason = "Removed internal mock parser-helper unit tests duplicating graph-level suites; kept 5 end-to-end TS annotation, for-of, and ceiling tests (was 40f/40c)."
 pull_request = 3958
 
@@ -53096,7 +53096,7 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_linear_shared_passes.py::test_find_with_prefix_and_suffix_uses_tail_index_not_subtree_dfs"
-replaced_by = ["codebase_rag/tests/test_linear_shared_passes.py::test_js_scope_memoization_and_own_scope_skip"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_module_s_top_level_is_replayed_once_for_all_its_functions", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_file_of_nested_and_repeated_functions_is_typed_in_time"]
 reason = "Consolidated 11 granular regression tests into 3 grouped tests preserving all runtime behavioral checks."
 pull_request = 3958
 
@@ -53108,13 +53108,13 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_linear_shared_passes.py::test_js_enclosing_scope_names_memoized_across_nested_functions"
-replaced_by = ["codebase_rag/tests/test_linear_shared_passes.py::test_js_scope_memoization_and_own_scope_skip"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_module_s_top_level_is_replayed_once_for_all_its_functions", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_file_of_nested_and_repeated_functions_is_typed_in_time"]
 reason = "Consolidated 11 granular regression tests into 3 grouped tests preserving all runtime behavioral checks."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_linear_shared_passes.py::test_js_own_scope_walk_skips_nested_functions_without_typed_locals"
-replaced_by = ["codebase_rag/tests/test_linear_shared_passes.py::test_js_scope_memoization_and_own_scope_skip"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_module_s_top_level_is_replayed_once_for_all_its_functions", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_file_of_nested_and_repeated_functions_is_typed_in_time"]
 reason = "Consolidated 11 granular regression tests into 3 grouped tests preserving all runtime behavioral checks."
 pull_request = 3958
 
@@ -55544,7 +55544,7 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_mcp_http_auth.py::test_extract_source_code_and_js_manifest_reject_symlinks"
-replaced_by = ["codebase_rag/tests/test_mcp_http_auth.py::test_symlink_and_permission_error_rejection_in_extract_and_js_manifests"]
+replaced_by = ["codebase_rag/tests/test_mcp_http_auth.py::test_symlink_rejection_in_extract_and_js_manifests", "rust/cgr_graph_rs/src/engine/js_ts/resolve/tests.rs::a_manifest_that_is_a_link_out_or_a_pipe_names_no_package"]
 reason = "Consolidated 13 HTTP auth & symlink guard tests (21 cases) into 3 tests covering bearer auth/non-HTTP fail-closed, exposure/token validation, and symlink/permission rejection."
 pull_request = 3958
 
@@ -55574,7 +55574,7 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_mcp_http_auth.py::test_rejection_carries_www_authenticate"
-replaced_by = ["codebase_rag/tests/test_mcp_http_auth.py::test_symlink_and_permission_error_rejection_in_extract_and_js_manifests"]
+replaced_by = ["codebase_rag/tests/test_mcp_http_auth.py::test_symlink_rejection_in_extract_and_js_manifests", "rust/cgr_graph_rs/src/engine/js_ts/resolve/tests.rs::a_manifest_that_is_a_link_out_or_a_pipe_names_no_package"]
 reason = "Consolidated 13 HTTP auth & symlink guard tests (21 cases) into 3 tests covering bearer auth/non-HTTP fail-closed, exposure/token validation, and symlink/permission rejection."
 pull_request = 3958
 
@@ -55598,7 +55598,7 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_mcp_http_auth.py::test_workspace_package_name_handles_permission_error"
-replaced_by = ["codebase_rag/tests/test_mcp_http_auth.py::test_symlink_and_permission_error_rejection_in_extract_and_js_manifests"]
+replaced_by = ["codebase_rag/tests/test_mcp_http_auth.py::test_symlink_rejection_in_extract_and_js_manifests", "rust/cgr_graph_rs/src/engine/js_ts/resolve/tests.rs::a_manifest_that_is_a_link_out_or_a_pipe_names_no_package"]
 reason = "Consolidated 13 HTTP auth & symlink guard tests (21 cases) into 3 tests covering bearer auth/non-HTTP fail-closed, exposure/token validation, and symlink/permission rejection."
 pull_request = 3958
 
@@ -87680,13 +87680,13 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_ts_alias_receivers.py::test_aliases_referring_to_each_other_through_namespaces_terminate"
-replaced_by = ["codebase_rag/tests/test_ts_alias_receivers.py::test_recursive_and_union_cycle_aliases_terminate_linearly", "codebase_rag/tests/test_ts_alias_receivers.py::test_subclass_member_visibility_through_alias"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::aliases_that_name_each_other_type_nothing_in_time", "codebase_rag/tests/test_ts_alias_receivers.py::test_aliases_that_name_each_other_type_no_receiver", "codebase_rag/tests/test_ts_alias_receivers.py::test_subclass_member_visibility_through_alias"]
 reason = "Folded repetitive parametrizes and split fixture assertions from 21f/47c into 8 comprehensive behavioral tests without losing scenario coverage."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_ts_alias_receivers.py::test_aliases_referring_to_each_other_through_unions_are_read_once_per_hop"
-replaced_by = ["codebase_rag/tests/test_ts_alias_receivers.py::test_recursive_and_union_cycle_aliases_terminate_linearly", "codebase_rag/tests/test_ts_alias_receivers.py::test_subclass_member_visibility_through_alias"]
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::aliases_that_name_each_other_type_nothing_in_time", "codebase_rag/tests/test_ts_alias_receivers.py::test_aliases_that_name_each_other_type_no_receiver", "codebase_rag/tests/test_ts_alias_receivers.py::test_subclass_member_visibility_through_alias"]
 reason = "Folded repetitive parametrizes and split fixture assertions from 21f/47c into 8 comprehensive behavioral tests without losing scenario coverage."
 pull_request = 3958
 
@@ -89240,13 +89240,13 @@ pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_ts_reexport_visibility.py::test_a_commonjs_module_publishes_only_load_time_named_bindings"
-replaced_by = ["codebase_rag/tests/test_ts_reexport_visibility.py::test_a_commonjs_barrel_passes_on_only_the_names_it_publishes", "codebase_rag/tests/test_ts_reexport_visibility.py::test_commonjs_module_and_binding_analysis_matrix"]
+replaced_by = ["codebase_rag/tests/test_ts_reexport_visibility.py::test_a_commonjs_barrel_passes_on_only_the_names_it_publishes", "codebase_rag/tests/test_ts_reexport_visibility.py::test_which_sources_the_edit_tools_read_as_commonjs", "rust/cgr_graph_rs/src/engine/js_ts/commonjs/tests.rs::an_es_module_or_one_publishing_nothing_is_not_commonjs", "rust/cgr_graph_rs/src/engine/js_ts/commonjs/tests.rs::each_form_of_publishing_names_the_modules_own_bindings"]
 reason = "Consolidated split assertions and repetitive parametrizes across identical fixtures from 29f/242c into 12 comprehensive behavioral tests preserving distinct language coverage."
 pull_request = 3958
 
 [[removed]]
 test = "codebase_rag/tests/test_ts_reexport_visibility.py::test_a_module_binding_published_from_an_inner_scope_resolves"
-replaced_by = ["codebase_rag/tests/test_ts_reexport_visibility.py::test_a_name_a_scope_shadows_is_not_the_module_binding", "codebase_rag/tests/test_ts_reexport_visibility.py::test_commonjs_module_and_binding_analysis_matrix"]
+replaced_by = ["codebase_rag/tests/test_ts_reexport_visibility.py::test_a_name_a_scope_shadows_is_not_the_module_binding", "codebase_rag/tests/test_ts_reexport_visibility.py::test_which_sources_the_edit_tools_read_as_commonjs", "rust/cgr_graph_rs/src/engine/js_ts/commonjs/tests.rs::an_es_module_or_one_publishing_nothing_is_not_commonjs", "rust/cgr_graph_rs/src/engine/js_ts/commonjs/tests.rs::each_form_of_publishing_names_the_modules_own_bindings"]
 reason = "Consolidated split assertions and repetitive parametrizes across identical fixtures from 29f/242c into 12 comprehensive behavioral tests preserving distinct language coverage."
 pull_request = 3958
 
@@ -93031,7 +93031,7 @@ pull_request = 3992
 test = "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::a_re_export_of_nothing_publishes_what_the_name_was_imported_as"
 replaced_by = [
     "rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::a_re_export_of_nothing_publishes_none_of_its_names",
-    "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheFoldIsPythons::test_on_each_corner_of_the_fold",
+    "codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones",
 ]
 reason = "Checked that a re-export whose source resolves to no module published the name the module had imported, which Python's import pass no longer does (#4006): a re-export binds no local name, so it publishes nothing. The first replacement folds the same files and checks that the module exports nothing while its import map still binds the name; the corner reexport_from_no_module of the second holds the fold's export table to Python's for the same case (#4003 review)."
 pull_request = 3992
@@ -95651,7 +95651,7 @@ pull_request = 4371
 
 [[removed]]
 test = "codebase_rag/tests/test_handoff_script.py::test_ci_workflow_checks_handoffs_and_compares_with_go"
-replaced_by = ["codebase_rag/tests/test_handoff_script.py::test_ci_workflow_checks_handoffs_and_compares_the_engines"]
+replaced_by = ["codebase_rag/tests/test_handoff_script.py::test_ci_workflow_checks_handoffs"]
 reason = "The same test, without the comparison of Go's two engines, which is gone with Python's Go code."
 pull_request = 4371
 
@@ -95675,7 +95675,7 @@ pull_request = 4371
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_folds_its_walk_whatever_engine_go_is_on"
-replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_folds_its_walk"]
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestARunTakesWhatTheEngineRead::test_a_reingest_folds_its_walk"]
 reason = "Renamed: Go has one engine left."
 pull_request = 4371
 
@@ -95741,7 +95741,7 @@ pull_request = 4413
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheGate::test_a_file_keeps_pass_2s_rows_unless_the_engine_named_its_members_alike"
-replaced_by = ["codebase_rag/tests/test_js_ts_engine_hand_back.py::TestTheRunsTablesArePythons::test_on_each_repository", "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_pythons_passes_reach_the_store_with_none_of_js_ts_rows"]
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones", "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_pythons_passes_reach_the_store_with_none_of_js_ts_rows"]
 reason = "Pass 2 no longer writes a row for a JS/TS file, so there is no gate that holds them back. The engine's names are compared with Python's instead, and take the place of any a file registered otherwise."
 pull_request = 4413
 
@@ -95771,7 +95771,7 @@ pull_request = 4413
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_a_file_whose_members_the_engine_named_otherwise_keeps_pythons_own"
-replaced_by = ["codebase_rag/tests/test_js_ts_engine_hand_back.py::TestTheRunsTablesArePythons::test_on_each_repository"]
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
 reason = "Python's members were kept where the engine named them otherwise. Pass 2 names none now, and the replacement's `named_otherwise` cases check that the engine's take their place."
 pull_request = 4413
 
@@ -95789,7 +95789,7 @@ pull_request = 4413
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_interrupted_fallback_release_preserves_remaining_batches_for_cleanup"
-replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_interrupted_rows_are_written_on_the_way_out", "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheGate::test_a_release_ctrl_c_stops_leaves_the_rest_held"]
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestARunTakesWhatTheEngineRead::test_interrupted_rows_are_written_on_the_way_out", "codebase_rag/tests/test_go_engine_definition_rows.py::TestTheGate::test_a_release_ctrl_c_stops_leaves_the_rest_held"]
 reason = "Stopped the release of the JS/TS rows Python had written, which are no longer held. The first replacement stops the writing of the engine's rows at the same point; the second stops the gate's release for Go."
 pull_request = 4413
 
@@ -95867,13 +95867,13 @@ pull_request = 4413
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_only_a_full_build_asks_the_fold_for_the_project_index"
-replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_run_whose_calls_python_walks_fills_what_its_passes_read"]
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_run_with_the_io_group_on_fills_what_its_passes_read"]
 reason = "No run asks the fold for the index's text any more. The replacement makes the same three runs and checks that each fills the tables Python's passes read."
 pull_request = 4413
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_the_engines_definitions_must_be_those_pass_2_wrote"
-replaced_by = ["codebase_rag/tests/test_js_ts_engine_hand_back.py::TestTheRunsTablesArePythons::test_on_each_repository"]
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
 reason = "Dropped the engine's rows where pass 2 had named a definition otherwise. The replacement's `named_otherwise` cases check that every table then holds the engine's names."
 pull_request = 4413
 
@@ -95885,7 +95885,7 @@ pull_request = 4413
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_engine_exports.py::TestARunReadApartKeepsPythonsTables::test_the_tables_are_pythons"
-replaced_by = ["codebase_rag/tests/test_js_ts_engine_hand_back.py::TestTheRunsTablesArePythons::test_on_each_repository", "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_the_engine_could_not_read_is_the_next_runs"]
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones", "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_file_the_engine_could_not_read_is_the_next_runs"]
 reason = "Python's tables stood where the engine read or named a file otherwise. Pass 2 fills none now: the replacements check the tables where a definition was named otherwise, and a file the engine could not read."
 pull_request = 4413
 
@@ -95903,13 +95903,13 @@ pull_request = 4413
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_reingest_whose_fold_fails_writes_the_graph_python_writes"
-replaced_by = ["codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_reingest_without_the_fold_writes_the_graph_python_writes", "codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_reingest_whose_fold_raises_stops_and_a_run_mends_the_graph"]
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_an_extension_without_the_fold_stops_the_run", "codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_reingest_whose_fold_raises_stops_and_a_run_mends_the_graph"]
 reason = "Split in two. Without the extension's fold the re-ingest is still Python's; a fold that raises now stops it, as pass 2 read no JS/TS file."
 pull_request = 4413
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_run_whose_fold_fails_writes_the_graph_python_writes"
-replaced_by = ["codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_run_without_the_fold_writes_the_graph_python_writes", "codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_run_whose_fold_raises_stops_and_the_next_one_mends_the_graph"]
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_an_extension_without_the_fold_stops_the_run", "codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_run_whose_fold_raises_stops_and_the_next_one_mends_the_graph"]
 reason = "Split in two, as the re-ingest's."
 pull_request = 4413
 
@@ -95933,7 +95933,7 @@ pull_request = 4413
 
 [[removed]]
 test = "codebase_rag/tests/test_graph_updater_index_engine.py::TestTheSelection::test_go_alone_runs_on_rust_whatever_is_asked_in_this_build"
-replaced_by = ["codebase_rag/tests/test_graph_updater_index_engine.py::TestTheSelection::test_go_always_runs_on_rust_and_js_ts_where_asked_in_this_build"]
+replaced_by = ["codebase_rag/tests/test_graph_updater_index_engine.py::TestTheSelection::test_go_and_js_ts_always_run_on_rust_in_this_build"]
 reason = "Renamed: the build now indexes JavaScript, TypeScript and TSX on Rust too, where the selection asks for it. The same selections are checked, and two that move the family or keep it."
 pull_request = 4413
 
@@ -95944,20 +95944,14 @@ reason = "Renamed: the build now lists JavaScript, TypeScript and TSX beside Go.
 pull_request = 4413
 
 [[removed]]
-test = "codebase_rag/tests/test_ci_runner_routing.py::test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters"
-replaced_by = ["codebase_rag/tests/test_ci_runner_routing.py::test_unit_suite_jobs_use_dist_load_and_only_the_both_cells_run_in_sixths"]
-reason = "Renamed: the Ubuntu 3.13 cells now also compare JavaScript and TypeScript on both engines, and run in six shards."
-pull_request = 4413
-
-[[removed]]
 test = "codebase_rag/tests/test_js_ts_engine_exports.py::TestWithoutThePreview::test_nothing_is_handed_back"
-replaced_by = ["codebase_rag/tests/test_js_ts_engine_exports.py::TestOnPython::test_nothing_is_handed_back"]
+replaced_by = ["codebase_rag/tests/test_index_engine.py::test_js_ts_on_python_is_warned_about_once_and_runs_on_rust"]
 reason = "The class is renamed: the family is off Rust because the selection keeps it on Python, not for want of a preview."
 pull_request = 4413
 
 [[removed]]
 test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_without_the_preview_python_writes_them"
-replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_with_the_family_on_python_the_engine_writes_none"]
+replaced_by = ["codebase_rag/tests/test_index_engine.py::test_js_ts_on_python_is_warned_about_once_and_runs_on_rust"]
 reason = "Renamed: the family is off Rust because the selection keeps it on Python, not for want of a preview."
 pull_request = 4413
 
@@ -95968,22 +95962,1024 @@ reason = "Checked that Python read only the extends chains, not every rule, to t
 pull_request = 4413
 
 [[removed]]
+test = "codebase_rag/tests/test_block_scoped_locals.py::test_loop_initializers_do_not_recurse_through_caller_names"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::many_loops_each_over_the_last_ones_variable_are_typed_without_a_call_per_loop"]
+reason = "Called Python's type inference on loops nested 501 deep, each over the variable of the one around it. The replacement types such loops on the engine."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_ci_runner_routing.py::test_unit_suite_jobs_use_dist_load_and_only_the_both_cells_run_in_sixths"
+replaced_by = ["codebase_rag/tests/test_ci_runner_routing.py::test_unit_suite_jobs_use_dist_load_and_ubuntu_py313_uses_quarters"]
+reason = "Renamed back: the Ubuntu 3.13 cells compare JavaScript and TypeScript no more, and run in the quarters every cell runs in."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_graph_updater_index_engine.py::TestTheSelection::test_go_always_runs_on_rust_and_js_ts_where_asked_in_this_build"
+replaced_by = ["codebase_rag/tests/test_graph_updater_index_engine.py::TestTheSelection::test_go_and_js_ts_always_run_on_rust_in_this_build"]
+reason = "Renamed: JavaScript and TypeScript run on Rust under each of these settings now, as Go does."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_handler_integration.py::TestHandlerDelegationInPipeline::test_js_handler_used_for_javascript_files"
+replaced_by = ["codebase_rag/tests/test_handler_integration.py::TestJsTsHandlerIntegration::test_standalone_functions_ingested"]
+reason = "Asked which handler Python's passes chose for the language, and the engine has none; the replacement indexes the same declarations."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_handler_integration.py::TestHandlerDelegationInPipeline::test_ts_handler_used_for_typescript_files"
+replaced_by = ["codebase_rag/tests/test_handler_integration.py::TestJsTsHandlerIntegration::test_standalone_functions_ingested"]
+reason = "Asked which handler Python's passes chose for the language, and the engine has none; the replacement indexes the same declarations."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_handoff_script.py::test_ci_workflow_checks_handoffs_and_compares_the_engines"
+replaced_by = ["codebase_rag/tests/test_handoff_script.py::test_ci_workflow_checks_handoffs"]
+reason = "Renamed. No pinned repository's language is indexed on two engines any more, so the workflow has no comparison left to check."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_incremental_js_resolution_config.py::test_a_package_json_read_for_its_name_is_not_read_again_for_its_exports"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/resolve/tests.rs::a_manifest_read_for_its_name_serves_its_exports_too"]
+reason = "Counted Python's reads of a package.json. The Rust test counts the engine's."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_incremental_js_resolution_config.py::test_a_sync_with_no_config_change_reads_no_config_and_reparses_no_extra_file"
+replaced_by = ["codebase_rag/tests/test_incremental_js_resolution_config.py::test_a_sync_with_no_config_change_reparses_no_extra_file"]
+reason = "Checked the same sync, and that Python read no config for it. Python reads none at all now; the replacement checks the files it parses again."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_incremental_js_resolution_targets.py::test_workspace_manifest_lstat_permission_error_is_marked_unreadable"
+replaced_by = ["codebase_rag/tests/test_incremental_js_resolution_config.py::test_a_package_json_unreadable_while_the_rules_are_read_is_read_by_the_next_sync"]
+reason = "Made Python's reading of a package.json fail. The replacement takes the file's permissions while the engine reads it and checks that the next sync reads it."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_is_exported_roots.py::test_script_module_scan_runs_once_per_file"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/tests.rs::a_script_of_many_functions_is_told_from_a_module_in_one_pass"]
+reason = "Counted how often Python's export detection scanned a script's statements. The replacement bounds the time the engine takes to read a script of 10,000 functions."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_object_binding_calls.py::test_a_member_marked_under_a_new_binding_leaves_the_old_one"
+replaced_by = ["codebase_rag/tests/test_js_object_binding_calls.py::test_an_object_bound_to_another_name_leaves_its_old_one"]
+reason = "Marked one member under two names in Python's registry, whose table of them is deleted. The replacement binds the object to another name between two runs of one updater and checks which call reaches the member."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_object_binding_calls.py::test_namespace_ambient_and_static_block_var_scopes_stay_isolated"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/tests.rs::a_loader_a_namespace_or_a_static_block_declares_hides_none_outside_it"]
+reason = "Asked Python which `require` a scope declares. The Rust test asks the same of the engine."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_accessors.py::TestTheAccessorsArePythons::test_on_damaged_sources"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the getters and setters callers run between both engines on sources with bytes changed. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of damaged files, made by the same function, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_accessors.py::TestTheAccessorsArePythons::test_on_each_corner"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the getters and setters callers run between Python's call pass and the engine on each corner. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes each corner as a repository of its own (accessors/*) and holds its whole graph and project index to the ones fixtures/js_ts_answers holds what Python answered, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_accessors.py::TestTheAccessorsArePythons::test_on_every_js_ts_source_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the getters and setters callers run between both engines on every source the JavaScript and TypeScript tests write. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes the same sources as one repository (corpus) and holds its graph to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_accessors.py::TestTheAccessorsArePythons::test_on_generated_functions"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the getters and setters callers run between both engines on files written from a seed. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes files of the same generator as repositories and holds their graphs to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_accessors.py::TestTheEngineIsAsked::test_a_caller_its_file_does_not_hold_has_no_answer"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_caller_no_file_holds_runs_no_accessor"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The Rust test asks the same of the accessors."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_accessors.py::TestTheEngineIsAsked::test_a_file_gone_since_the_fold_has_no_answer"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_a_file_it_cannot_read_writes_nothing"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement takes a file away between the fold and the calls and checks that it writes nothing."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_accessors.py::TestTheEngineIsAsked::test_a_project_without_an_accessor_has_none_to_run"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The recorded repositories of the other parts have no accessor, and their graphs hold no reference to one."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_accessors.py::TestTheEngineIsAsked::test_an_extension_without_it_is_named"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_an_extension_without_it_is_named"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement checks the same error for the call that hands over all a file writes, which a run makes."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_accessors.py::TestTheEngineIsAsked::test_on_one_thread_two_and_every_core"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_on_one_thread_two_and_every_core"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement reads whole files on 1, 2 and every core, and what they write rests on the getters and setters callers run."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_accessors.py::TestTheEngineIsAsked::test_the_compilers_class_of_an_expression_types_a_variable"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_with_the_compilers_are_the_recorded_ones", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::the_compilers_class_of_an_expression_comes_before_the_sources"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacements hold the graph of the same source with the same answer of the compiler to Python's, and check the class itself."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestTheEdgesArePythons::test_on_damaged_sources"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the edges each call writes between both engines on sources with bytes changed. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of damaged files, made by the same function, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestTheEdgesArePythons::test_on_each_corner"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the edges each call writes between Python's call pass and the engine on each corner. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes each corner as a repository of its own (edges/*) and holds its whole graph and project index to the ones fixtures/js_ts_answers holds what Python answered, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestTheEdgesArePythons::test_on_every_js_ts_source_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the edges each call writes between both engines on every source the JavaScript and TypeScript tests write. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes the same sources as one repository (corpus) and holds its graph to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestTheEdgesArePythons::test_on_generated_calls"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the edges each call writes between both engines on files written from a seed. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes files of the same generator as repositories and holds their graphs to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestTheEngineIsAsked::test_a_chain_longer_than_any_written_writes_nothing"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_chain_past_the_bound_types_nothing"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The Rust test resolves the last call of a chain one link past the bound."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestTheEngineIsAsked::test_a_file_gone_since_the_fold_has_no_answer"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_a_file_it_cannot_read_writes_nothing"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement takes a file away between the fold and the calls and checks that it writes nothing."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestTheEngineIsAsked::test_a_node_its_file_does_not_hold_has_no_answer"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_caller_no_file_holds_resolves_no_name"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The Rust test asks for a caller no file holds, by the same lookup of a file's nodes."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestTheEngineIsAsked::test_an_extension_without_it_is_named"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_an_extension_without_it_is_named"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement checks the same error for the call that hands over all a file writes, which a run makes."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestTheEngineIsAsked::test_on_one_thread_two_and_every_core"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_on_one_thread_two_and_every_core"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement reads whole files on 1, 2 and every core, and what they write rests on the edges each call writes."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestTheEngineIsAsked::test_what_an_edge_says_of_its_call"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::an_edge_says_where_its_call_stands_what_it_passes_and_how_sure_it_is"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The Rust test reads the same properties from the edges."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestWhatTheCompilerSays::test_is_taken_before_the_engines_own_answer"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_with_the_compilers_are_the_recorded_ones", "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestTheEngineWritesTheCalls::test_with_what_the_compiler_says"]
+reason = "Compared both engines where the compiler and the source name different callees. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The first replacement holds the same repositories, with the same answers, to Python's graphs, the second checks a run that is told a callee."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestWhatTheCompilerSays::test_on_answers_invented_for_generated_calls"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_with_the_compilers_are_the_recorded_ones"]
+reason = "Compared both engines on generated files with answers invented for the compiler. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of files of the same generator, with answers from the same function, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_edges.py::TestWhatTheCompilerSays::test_on_the_real_compilers_answers"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_real_compiler.py::test_the_answers_with_the_real_compiler_are_the_recorded_ones"]
+reason = "Compared both engines with what the TypeScript compiler itself answers. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes the same files with the compiler and holds the graph to Python's, recorded with it."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestASyncAndAReIngest::test_after_a_run_on_pythons_pass"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_call_pass.py::TestASyncAndAReIngest::test_after_a_run_whose_call_pass_failed"]
+reason = "Checked a run on the engine after one on Python's call pass, which no run takes any more. The replacement checks the other case in which the last run left nothing to start from."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestPythonsPassWalksThem::test_where_the_engines_own_pass_fails"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_call_pass.py::test_an_engine_that_cannot_answer_ends_the_run_and_the_next_one_mends_it"]
+reason = "Python's call pass took over where the engine's failed. There is none to take over now: the replacement checks that the run ends with the error and that the next one mends the graph."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_call_pass.py::TestTheEngineWritesTheCalls::test_on_generated_files"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the whole graph of generated files between both engines. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of files of the same generators to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_callees.py::TestTheCalleesArePythons::test_on_damaged_sources"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared what each call calls between both engines on sources with bytes changed. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of damaged files, made by the same function, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_callees.py::TestTheCalleesArePythons::test_on_each_corner"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared what each call calls between Python's call pass and the engine on each corner. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes each corner as a repository of its own (callees/*) and holds its whole graph and project index to the ones fixtures/js_ts_answers holds what Python answered, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_callees.py::TestTheCalleesArePythons::test_on_every_js_ts_source_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared what each call calls between both engines on every source the JavaScript and TypeScript tests write. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes the same sources as one repository (corpus) and holds its graph to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_callees.py::TestTheCalleesArePythons::test_on_generated_calls"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared what each call calls between both engines on files written from a seed. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes files of the same generator as repositories and holds their graphs to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_callees.py::TestTheEngineIsAsked::test_a_file_gone_since_the_fold_has_no_answer"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_a_file_it_cannot_read_writes_nothing"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement takes a file away between the fold and the calls and checks that it writes nothing."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_callees.py::TestTheEngineIsAsked::test_a_node_its_file_does_not_hold_has_no_answer"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_caller_no_file_holds_resolves_no_name"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The Rust test asks for a caller no file holds, by the same lookup of a file's nodes."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_callees.py::TestTheEngineIsAsked::test_an_extension_without_it_is_named"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_an_extension_without_it_is_named"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement checks the same error for the call that hands over all a file writes, which a run makes."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_callees.py::TestTheEngineIsAsked::test_on_one_thread_two_and_every_core"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_on_one_thread_two_and_every_core"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement reads whole files on 1, 2 and every core, and what they write rests on what each call calls."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_compiler_links.py::TestWhateverTheCompilerSays::test_on_each_corner_of_the_fold"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_with_the_compilers_are_the_recorded_ones"]
+reason = "Compared both engines with answers invented for the compiler. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the same repositories, with the same answers, to Python's graphs, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_compiler_links.py::TestWhateverTheCompilerSays::test_on_the_sources_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_with_the_compilers_are_the_recorded_ones"]
+reason = "Compared both engines with answers invented for the compiler. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the same repositories, with the same answers, to Python's graphs, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_components.py::test_the_fold_reads_a_component_as_pass_2_does"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the graph of Vue, Svelte and Astro components between both engines. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the same components to Python's graph, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_the_lists_are_pythons_fresh_on_a_sync_and_on_a_re_ingest"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_facts.py::TestTheRunTakesTheEnginesFacts::test_they_stand_in_walk_order_fresh_on_a_sync_and_on_a_re_ingest", "codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the lists of type facts and imports a run queues with those of a run on Python. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The first replacement checks the lists' order in the same three runs, the second the edges they become against Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheEnginesDefinitionsArePythons::test_a_parent_the_imports_bind_carries_their_target"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::bases_are_named_as_the_walk_stood_then_again_at_stage_six"]
+reason = "Compared how a parent an import binds is named with Python's. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The Rust test folds such classes and reads their parents' names."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheEnginesDefinitionsArePythons::test_an_unbound_parent_carries_its_written_spelling"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/tests.rs::a_class_reads_its_parents_as_written_and_a_twin_appends"]
+reason = "Compared how a parent nothing binds is spelt with Python's. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The Rust test reads the parents of such classes as written."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheEnginesDefinitionsArePythons::test_on_each_corner"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the definitions, their properties and the project index between Python's pass 2 and the engine. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs, properties included, and the project indexes of the same repositories to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheEnginesDefinitionsArePythons::test_on_every_js_ts_source_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the definitions, their properties and the project index between Python's pass 2 and the engine. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs, properties included, and the project indexes of the same repositories to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheEnginesDefinitionsArePythons::test_on_generated_files"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the definitions, their properties and the project index between Python's pass 2 and the engine. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs, properties included, and the project indexes of the same repositories to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheFactsArePythons::test_on_each_corner_of_a_fact"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the definitions, their properties and the project index between Python's pass 2 and the engine. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs, properties included, and the project indexes of the same repositories to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheFoldIsPythons::test_a_name_another_file_took_reads_the_file_again"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::a_name_an_earlier_file_took_makes_the_later_file_read_again"]
+reason = "Checked, against Python's names, that a file whose name another took is read again under its new one. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The Rust test folds two such files."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheFoldIsPythons::test_on_each_corner_of_the_fold"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the definitions, their properties and the project index between Python's pass 2 and the engine. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs, properties included, and the project indexes of the same repositories to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheFoldIsPythons::test_the_index_holds_every_js_ts_section"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/fold/tests.rs::the_tables_hold_exports_stars_symbols_and_overloads"]
+reason = "Checked that the compared corners put a line in every section of the index. The Rust test reads a line of every section from one fold, and the recorded index.txt files hold the sections of each corner."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_batch_of_the_previews_requests_reads_each_manifest_once"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestARunTakesWhatTheEngineRead::test_a_batch_of_requests_reads_each_manifest_once"]
+reason = "The same test in a class named for what it checks now: the engine no longer reads beside Python's pass 2, it reads for it."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_file_made_before_the_read_leaves_pythons_resolution_as_it_was"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestARunTakesWhatTheEngineRead::test_a_file_made_during_the_run_is_the_next_runs"]
+reason = "A file made during the run changed nothing Python resolved. The engine resolves now, and the replacement checks that this run leaves the file out and the next one takes it."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_reingest_folds_its_walk"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestARunTakesWhatTheEngineRead::test_a_reingest_folds_its_walk"]
+reason = "The same test in a class named for what it checks now: the engine no longer reads beside Python's pass 2, it reads for it."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_run_under_the_preview_keeps_the_engines_read_and_writes_pythons"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_pythons_passes_reach_the_store_with_none_of_js_ts_rows"]
+reason = "Checked that a preview run wrote Python's rows and kept the engine's beside them. There is no preview and Python writes none: the replacement checks that every row of the family is the engine's."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_run_without_it_reads_nothing"
+replaced_by = ["codebase_rag/tests/test_index_engine.py::test_js_ts_on_python_is_warned_about_once_and_runs_on_rust"]
+reason = "Checked that the engine reads nothing while Python indexes the family. It never does now: the replacement asks for it and checks the warning and that the family runs on Rust."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_a_workspace_miss_the_preview_meets_is_not_kept"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestARunTakesWhatTheEngineRead::test_a_workspace_miss_is_not_kept"]
+reason = "The same test in a class named for what it checks now: the engine no longer reads beside Python's pass 2, it reads for it."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_deeply_nested_typescript_mixin_extends_does_not_hit_recursion_limit"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestARunTakesWhatTheEngineRead::test_deeply_nested_typescript_mixin_extends_does_not_hit_recursion_limit"]
+reason = "The same test in a class named for what it checks now: the engine no longer reads beside Python's pass 2, it reads for it."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_interrupted_rows_are_written_on_the_way_out"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestARunTakesWhatTheEngineRead::test_interrupted_rows_are_written_on_the_way_out"]
+reason = "The same test in a class named for what it checks now: the engine no longer reads beside Python's pass 2, it reads for it."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestThePreviewReadsBesidePass2::test_stopped_relationship_write_keeps_unreached_files_containment_edges"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_props.py::TestARunTakesWhatTheEngineRead::test_stopped_relationship_write_keeps_unreached_files_containment_edges"]
+reason = "The same test in a class named for what it checks now: the engine no longer reads beside Python's pass 2, it reads for it."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheReadIsTheSameEverywhere::test_later_passes_rewrite_only_what_the_next_slice_moves"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_pythons_passes_reach_the_store_with_none_of_js_ts_rows"]
+reason = "Checked that no later pass of Python's wrote again on a node its pass 2 wrote, while the engine's rows were compared one stage at a time. The replacement checks that Python writes no such node at all."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheRecordsAreTheRunsOwn::test_a_replica_run_inside_the_run_records_nothing"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Kept the comparison from mixing up the records of a run and of a copy of it. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graph itself to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheRulesAreTheSameText::test_the_index_lines_carry_the_hand_offs_names"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/resolve/tests.rs::the_resolution_lines_are_the_hand_offs"]
+reason = "Held the names in the engine's copy of the index lines to Python's hand-off. A run writes the hand-off from its own tables; the engine's lines are left for what module resolution read, whose text the Rust test checks."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_props.py::TestTheRulesAreTheSameText::test_the_queries_are_the_ones_python_runs"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/tests.rs::the_captures_are_the_queries_in_start_and_end_order"]
+reason = "Held the engine's queries to the constants Python compiled, which are deleted with the passes that ran them. The Rust test checks what the queries capture, and in which order."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheIngestorCallsArePythons::test_on_each_corner_of_the_fold"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the rows both engines hand the store, the members' of the capture groups included. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the stored graph of the same repositories, with every capture group on, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheIngestorCallsArePythons::test_on_each_corner_of_the_read"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the rows both engines hand the store. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the stored graph of the same repositories, with every capture group on, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheIngestorCallsArePythons::test_on_every_js_ts_source_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the rows both engines hand the store. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the stored graph of the same repositories, with every capture group on, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheIngestorCallsArePythons::test_on_generated_files"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the rows both engines hand the store. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the stored graph of the same repositories, with every capture group on, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheIngestorCallsArePythons::test_with_parameters_fields_and_enum_variants_on"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the rows both engines hand the store, the members' of the capture groups included. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the stored graph of the same repositories, with every capture group on, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheIngestorCallsArePythonsWithTheMembersOn::test_on_each_corner_of_a_fact"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the rows both engines hand the store, the members' of the capture groups included. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the stored graph of the same repositories, with every capture group on, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheIngestorCallsArePythonsWithTheMembersOn::test_on_each_corner_of_the_read"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the rows both engines hand the store. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the stored graph of the same repositories, with every capture group on, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheIngestorCallsArePythonsWithTheMembersOn::test_on_every_js_ts_source_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the rows both engines hand the store. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the stored graph of the same repositories, with every capture group on, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheIngestorCallsArePythonsWithTheMembersOn::test_on_generated_files"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the rows both engines hand the store. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the stored graph of the same repositories, with every capture group on, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_run_whose_calls_python_walks_fills_what_its_passes_read"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_a_run_with_the_io_group_on_fills_what_its_passes_read"]
+reason = "The same test, renamed: Python's own passes read a JavaScript or TypeScript file only for the I/O group now, not for its calls."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_with_the_family_on_python_the_engine_writes_none"
+replaced_by = ["codebase_rag/tests/test_index_engine.py::test_js_ts_on_python_is_warned_about_once_and_runs_on_rust"]
+reason = "Checked that the engine writes no row while Python indexes the family. It never does now: the replacement asks for it and checks the warning and that the family runs on Rust."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_exports.py::TestOnPython::test_nothing_is_handed_back"
+replaced_by = ["codebase_rag/tests/test_index_engine.py::test_js_ts_on_python_is_warned_about_once_and_runs_on_rust"]
+reason = "Checked that no table is handed back while Python indexes the family. It never does now: the replacement asks for it and checks the warning and that the family runs on Rust."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_exports.py::TestTheRunsExportTablesAreTheEngines::test_js_ts_writes_no_exports_rows_on_either_engine"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_exports.py::TestTheRunsExportTablesAreTheEngines::test_js_ts_writes_no_exports_rows"]
+reason = "The same test on the one engine left."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_exports.py::TestTheRunsExportTablesAreTheEngines::test_on_each_repository_with_pythons_tables_emptied"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_exports.py::TestTheTablesAreTheFoldsAlone::test_a_run_holds_what_the_fold_names", "codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the export tables a run ends with, whose Python entries were taken away, with a run on Python. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The first replacement checks that the run holds what the fold names and nothing else, the second the graph and index of the same repositories against Python's."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_exports.py::TestTheRunsExportTablesAreTheEngines::test_python_s_entries_no_module_exports_are_dropped"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_exports.py::TestTheRunsExportTablesAreTheEngines::test_entries_no_module_exports_are_dropped"]
+reason = "The same test, renamed: the entries it plants are no longer Python's."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_files.py::TestTheRowsArePythons::test_on_damaged_sources"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared both engines on generated and on damaged files. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of files made by the same functions to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_files.py::TestTheRowsArePythons::test_on_each_corner"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared all a file writes of its calls between both engines on each corner. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graph of each corner (files/*) to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_files.py::TestTheRowsArePythons::test_on_every_js_ts_source_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared both engines on every source the JavaScript and TypeScript tests write. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the same sources (corpus) to Python's graph, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_files.py::TestTheRowsArePythons::test_on_generated_files"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared both engines on generated and on damaged files. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of files made by the same functions to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_files.py::TestWhatTheCompilerSays::test_of_an_element_is_what_it_renders"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_with_the_compilers_are_the_recorded_ones", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::an_element_refers_to_the_component_it_renders"]
+reason = "Compared both engines on elements the compiler names a component for. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The first replacement holds the same repositories to Python's graphs, the second checks the references."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_files.py::TestWhatTheCompilerSays::test_on_answers_invented_for_generated_files"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_with_the_compilers_are_the_recorded_ones"]
+reason = "Compared both engines on generated files with answers invented for the compiler. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of files of the same generator, with answers from the same function, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_files.py::TestWhatTheCompilerSays::test_on_the_real_compilers_answers"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_real_compiler.py::test_the_answers_with_the_real_compiler_are_the_recorded_ones"]
+reason = "Compared both engines with what the TypeScript compiler itself answers. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes the same files with the compiler and holds the graph to Python's, recorded with it."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_flow.py::TestAStringThatNamesWhatIsCalled::test_is_a_call_of_each_function_of_the_name"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the calls a dispatcher's strings name between both engines. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the same repositories, with the same .cgr.toml, to Python's graphs, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_flow.py::TestAStringThatNamesWhatIsCalled::test_on_generated_files"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the calls a dispatcher's strings name between both engines. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the same repositories, with the same .cgr.toml, to Python's graphs, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_flow.py::TestWhatIsFollowedIsPythons::test_on_damaged_files"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the edges to the functions one file hands to another between both engines. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of the same corners (flow/*) and of files of the same generators to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_flow.py::TestWhatIsFollowedIsPythons::test_on_each_corner"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the edges to the functions one file hands to another between both engines. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of the same corners (flow/*) and of files of the same generators to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_flow.py::TestWhatIsFollowedIsPythons::test_on_generated_files"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the edges to the functions one file hands to another between both engines. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of the same corners (flow/*) and of files of the same generators to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_hand_back.py::TestTheRunsTablesArePythons::test_on_each_repository"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the registries and tables a run holds after its fold with those of a run on Python. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graph and the project index, which are written from those tables, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_hand_back.py::TestTheRunsTablesArePythons::test_on_every_js_ts_source_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the registries and tables a run holds after its fold with those of a run on Python. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graph and the project index, which are written from those tables, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_hand_back.py::TestTheRunsTablesArePythons::test_on_generated_files"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the registries and tables a run holds after its fold with those of a run on Python. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graph and the project index, which are written from those tables, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_io_view.py::TestAfterAnEdit::test_the_engines_agree"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_io_view.py::TestAfterAnEdit::test_the_graph_is_a_fresh_indexs", "codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared both engines after an edit with the I/O groups on. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The first replacement holds the graph after the same edits to a fresh index's, the second a fresh index of the repositories as the edits leave them to Python's."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_memory.py::TestTheFoldHandsOverNoMoreThanARunReads::test_a_files_own_rows_come_with_the_index_alone"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_definition_rows.py::TestTheRunWritesTheEnginesRows::test_pythons_passes_reach_the_store_with_none_of_js_ts_rows"]
+reason = "Checked that a file's rows are handed over a second time only for the comparison with Python. The option that asked for them is gone, and the replacement checks where a run's rows come from."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_names.py::TestTheEngineIsAsked::test_a_caller_its_file_does_not_hold_has_no_answer"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_caller_no_file_holds_resolves_no_name"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The Rust test asks the same of a call's name."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_names.py::TestTheEngineIsAsked::test_a_chain_longer_than_the_bound_is_untyped"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_chain_past_the_bound_types_nothing"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The Rust test resolves the last call of a chain one link past the bound."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_names.py::TestTheEngineIsAsked::test_a_file_gone_since_the_fold_has_no_answer"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_a_file_it_cannot_read_writes_nothing"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement takes a file away between the fold and the calls and checks that it writes nothing."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_names.py::TestTheEngineIsAsked::test_an_extension_without_it_is_named"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_an_extension_without_it_is_named"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement checks the same error for the call that hands over all a file writes, which a run makes."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_names.py::TestTheEngineIsAsked::test_on_one_thread_two_and_every_core"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_on_one_thread_two_and_every_core"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement reads whole files on 1, 2 and every core, and what they write rests on what the names of calls resolve to."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_names.py::TestTheEngineIsAsked::test_the_compilers_class_of_an_expression_types_a_chain"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_with_the_compilers_are_the_recorded_ones", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::the_compilers_class_of_an_expression_comes_before_the_sources"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacements hold the graph of the same source with the same answer of the compiler to Python's, and check the class itself."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_names.py::TestTheNamesArePythons::test_on_damaged_sources"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared what the names of calls resolve to between both engines on sources with bytes changed. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of damaged files, made by the same function, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_names.py::TestTheNamesArePythons::test_on_each_corner"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared what the names of calls resolve to between Python's call pass and the engine on each corner. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes each corner as a repository of its own (names/*) and holds its whole graph and project index to the ones fixtures/js_ts_answers holds what Python answered, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_names.py::TestTheNamesArePythons::test_on_every_js_ts_source_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared what the names of calls resolve to between both engines on every source the JavaScript and TypeScript tests write. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes the same sources as one repository (corpus) and holds its graph to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_names.py::TestTheNamesArePythons::test_on_generated_calls"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared what the names of calls resolve to between both engines on files written from a seed. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes files of the same generator as repositories and holds their graphs to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_reingest_without_the_fold_writes_the_graph_python_writes"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_an_extension_without_the_fold_stops_the_run"]
+reason = "A run without the engine's fold wrote Python's graph. There is no Python to fall back on: the replacement checks that the run stops and says why."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_a_run_without_the_fold_writes_the_graph_python_writes"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_preview_fold.py::test_an_extension_without_the_fold_stops_the_run"]
+reason = "A run without the engine's fold wrote Python's graph. There is no Python to fall back on: the replacement checks that the run stops and says why."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestPythonsResolutionCasesThroughThePreview::test_on_each_case"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the graphs of the resolution tests' own cases between both engines. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the sources of those tests (corpus) to Python's graph; the tests themselves run on the engine and check each case."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheEngineResolvesAsPython::test_a_svelte_projects_library"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheAnswersAreTheRecordedOnes::test_a_svelte_projects_library"]
+reason = "The same requests; the expected answers are Python's recorded ones, as its resolution is deleted."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheEngineResolvesAsPython::test_components_and_the_aliases_of_vite_configs"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheAnswersAreTheRecordedOnes::test_components_and_the_aliases_of_vite_configs"]
+reason = "The same requests; the expected answers are Python's recorded ones, as its resolution is deleted."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheEngineResolvesAsPython::test_each_file_read_carries_the_md5_of_its_bytes"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheAnswersAreTheRecordedOnes::test_each_file_read_carries_the_md5_of_its_bytes"]
+reason = "The same requests; the expected answers are Python's recorded ones, as its resolution is deleted."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheEngineResolvesAsPython::test_on_a_manifest_nested_past_the_recursion_limit"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheAnswersAreTheRecordedOnes::test_on_a_manifest_nested_past_the_recursion_limit"]
+reason = "The same requests; the expected answers are Python's recorded ones, as its resolution is deleted."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheEngineResolvesAsPython::test_on_an_extends_past_the_root_and_baseurls_of_every_type"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheAnswersAreTheRecordedOnes::test_on_an_extends_past_the_root_and_baseurls_of_every_type"]
+reason = "The same requests; the expected answers are Python's recorded ones, as its resolution is deleted."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheEngineResolvesAsPython::test_on_configs_at_any_depth_and_bases_in_packages"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheAnswersAreTheRecordedOnes::test_on_configs_at_any_depth_and_bases_in_packages"]
+reason = "The same requests; the expected answers are Python's recorded ones, as its resolution is deleted."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheEngineResolvesAsPython::test_on_links"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheAnswersAreTheRecordedOnes::test_on_links"]
+reason = "The same requests; the expected answers are Python's recorded ones, as its resolution is deleted."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheEngineResolvesAsPython::test_on_names_that_are_not_utf8"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheAnswersAreTheRecordedOnes::test_on_names_that_are_not_utf8"]
+reason = "The same requests; the expected answers are Python's recorded ones, as its resolution is deleted."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheEngineResolvesAsPython::test_on_strings_no_path_holds"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheAnswersAreTheRecordedOnes::test_on_strings_no_path_holds"]
+reason = "The same requests; the expected answers are Python's recorded ones, as its resolution is deleted."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheEngineResolvesAsPython::test_on_the_generated_corpus"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheAnswersAreTheRecordedOnes::test_on_the_generated_corpus"]
+reason = "The same requests; the expected answers are Python's recorded ones, as its resolution is deleted."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheEngineResolvesAsPython::test_the_constants_are_pythons"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheAnswersAreTheRecordedOnes::test_the_constants_are_pythons"]
+reason = "The same requests; the expected answers are Python's recorded ones, as its resolution is deleted."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheEngineResolvesAsPython::test_two_configs_of_one_folder_the_first_governs"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_resolution.py::TestTheAnswersAreTheRecordedOnes::test_two_configs_of_one_folder_the_first_governs"]
+reason = "The same requests; the expected answers are Python's recorded ones, as its resolution is deleted."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_types.py::TestTheEngineIsAsked::test_a_caller_its_file_does_not_hold_has_no_answer"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_caller_or_a_file_the_run_does_not_hold_has_no_answer"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The Rust test asks the same of the engine's types."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_types.py::TestTheEngineIsAsked::test_a_file_gone_since_the_fold_has_no_answer"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_a_file_it_cannot_read_writes_nothing"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement takes a file away between the fold and the calls and checks that it writes nothing."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_types.py::TestTheEngineIsAsked::test_an_extension_without_it_is_named"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_an_extension_without_it_is_named"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement checks the same error for the call that hands over all a file writes, which a run makes."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_types.py::TestTheEngineIsAsked::test_on_one_thread_two_and_every_core"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_files.py::TestTheEngineIsAsked::test_on_one_thread_two_and_every_core"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The replacement reads whole files on 1, 2 and every core, and what they write rests on the types of callers' variables."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_types.py::TestTheEngineIsAsked::test_the_compilers_class_of_an_expression_comes_first"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::the_compilers_class_of_an_expression_comes_before_the_sources"]
+reason = "The entry point that asked the engine for this one part is gone, as only the comparison with Python called it. The Rust test types a variable the compiler and the source say different things of."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_types.py::TestTheEngineIsAsked::test_the_fold_leaves_nothing_for_the_calls_unasked"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_hand_back.py::test_a_fold_not_asked_for_the_calls_is_refused"]
+reason = "Checked that the fold hands over nothing to ask the calls with unless asked for it. The replacement folds without asking for the calls and checks that the run refuses such a fold, naming what is missing."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_types.py::TestTheTypesArePythons::test_on_damaged_sources"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the types of callers' variables between both engines on sources with bytes changed. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement holds the graphs of damaged files, made by the same function, to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_types.py::TestTheTypesArePythons::test_on_each_corner"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the types of callers' variables between Python's call pass and the engine on each corner. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes each corner as a repository of its own (types/*) and holds its whole graph and project index to the ones fixtures/js_ts_answers holds what Python answered, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_types.py::TestTheTypesArePythons::test_on_every_js_ts_source_the_tests_write"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the types of callers' variables between both engines on every source the JavaScript and TypeScript tests write. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes the same sources as one repository (corpus) and holds its graph to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_engine_types.py::TestTheTypesArePythons::test_on_generated_functions"
+replaced_by = ["codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Compared the types of callers' variables between both engines on files written from a seed. Python's JavaScript and TypeScript code is deleted, so there is nothing left to compare with. The replacement indexes files of the same generator as repositories and holds their graphs to Python's, recorded while it still ran."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_flow_scan.py::test_a_sync_reads_its_files_on_the_engine_and_plans_as_python_does"
+replaced_by = ["codebase_rag/tests/test_js_ts_flow_scan.py::test_a_sync_reads_its_files_on_the_engine"]
+reason = "Compared the files a sync joins with those of a sync on Python. The replacement makes the same edit and names the files that must join."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_binding_scan_is_not_repeated_per_construction"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::many_calls_of_names_written_again_and_again_write_their_edges_in_time"]
+reason = "Counted the scans of Python's call pass, which is deleted. The Rust test bounds the time a file of many such calls takes."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_new_receiver_member_call.py::test_construction_at_accepts_and_rejects_expressions"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_construction_is_a_receiver_of_its_class_and_a_call_or_a_choice_is_not"]
+reason = "Asked Python's `construction_at`, which is deleted. The Rust test calls a member on the same expressions and checks which are typed."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_program_env_cache.py::test_each_module_replays_its_top_level_once_for_all_its_callers"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_module_s_top_level_is_replayed_once_for_all_its_functions"]
+reason = "Counted Python's replays of a module's top level. The Rust test counts the engine's."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_program_env_cache.py::test_program_reassignments_are_walked_once_with_the_js_node_types"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::what_a_block_writes_is_read_once_for_all_the_functions_in_it"]
+reason = "Counted Python's walks of what a module writes. The Rust test counts the engine's."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_program_env_cache.py::test_the_cache_holds_one_tree_of_one_module"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_store_gives_a_file_read_before_again"]
+reason = "Checked what Python's cache of a module's top level holds. The Rust test checks the engine's store of read files, which stands in its place."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_reassigned_cache.py::test_an_answer_never_passes_to_another_tree"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::what_a_block_writes_is_read_once_for_all_the_functions_in_it"]
+reason = "Checked Python's cache of what a block writes, which is deleted. The engine keeps those answers with the file it reads, and the Rust test counts its reads for a file of many functions."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_reassigned_cache.py::test_only_the_file_being_read_is_kept"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::what_a_block_writes_is_read_once_for_all_the_functions_in_it"]
+reason = "Checked Python's cache of what a block writes, which is deleted. The engine keeps those answers with the file it reads, and the Rust test counts its reads for a file of many functions."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_reassigned_cache.py::test_two_blocks_of_one_tree_have_their_own_answers"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::what_a_block_writes_is_read_once_for_all_the_functions_in_it"]
+reason = "Checked Python's cache of what a block writes, which is deleted. The engine keeps those answers with the file it reads, and the Rust test counts its reads for a file of many functions."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_reassigned_cache.py::test_what_is_asked_for_is_part_of_the_question"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::what_a_block_writes_is_read_once_for_all_the_functions_in_it"]
+reason = "Checked Python's cache of what a block writes, which is deleted. The engine keeps those answers with the file it reads, and the Rust test counts its reads for a file of many functions."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_reassigned_cache.py::test_work_grows_with_the_callers_and_not_their_square"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::what_a_block_writes_is_read_once_for_all_the_functions_in_it"]
+reason = "Checked Python's cache of what a block writes, which is deleted. The engine keeps those answers with the file it reads, and the Rust test counts its reads for a file of many functions."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_ts_separate_export_class_members.py::test_export_name_scan_runs_once_per_file"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/tests.rs::many_documented_functions_one_list_exports_are_read_in_one_pass", "rust/cgr_graph_rs/src/engine/js_ts/tests.rs::a_commonjs_module_publishing_many_imports_reads_its_map_once"]
+reason = "Counted Python's scans of a file's exported names. The Rust tests read files of many exported names in one pass."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_heterogeneous_array_and_ambiguous_functions_yield_nothing"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_over_unlike_or_unknown_elements_types_nothing", "codebase_rag/tests/test_js_ts_engine_recorded.py::test_the_answers_are_the_recorded_ones"]
+reason = "Asked Python's type inference, which is deleted. The Rust test types the same loops, and the recorded repositories (types/*) hold the calls made on them."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_type_inference_integration.py::TestForOfConservativeCeilings::test_shadowed_and_same_type_for_of_bindings"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::each_blocks_declaration_holds_in_its_block", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does"]
+reason = "Asked Python's type inference, which is deleted. The Rust tests type a loop's variable and one of the same name in another block."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_for_of_and_for_in_element_typing"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loop_variable_has_the_class_of_the_containers_elements", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_loops_variable_holds_what_its_iterable_does"]
+reason = "Asked Python's type inference, which is deleted. The Rust tests type the variables of the same loops."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_type_inference_integration.py::TestTsAnnotationAndForOfTypes::test_ts_annotations_type_variables_and_arrays"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_variable_has_the_class_it_is_declared_or_constructed_as"]
+reason = "Asked Python's type inference, which is deleted. The Rust test types variables by their annotations and by what constructs them."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_visible_members_cost.py::test_a_name_nothing_defines_reads_no_import"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_member_many_classes_have_is_looked_up_in_all_imports_at_once"]
+reason = "Counted what Python's resolver read for a member many classes have. The Rust test bounds the time a file of many imports and such calls takes."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_visible_members_cost.py::test_each_candidate_is_not_compared_with_every_import"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_member_many_classes_have_is_looked_up_in_all_imports_at_once"]
+reason = "Counted what Python's resolver read for a member many classes have. The Rust test bounds the time a file of many imports and such calls takes."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_js_visible_members_cost.py::test_the_class_a_receiver_is_declared_as_is_in_view_without_an_import"
+replaced_by = ["codebase_rag/tests/test_ts_alias_receivers.py::test_only_alias_imported_binds_exact_without_importing_class"]
+reason = "Asked Python's resolver, which is deleted. The replacement indexes a receiver whose class no import names and checks its call."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_linear_definition_scans.py::test_js_export_list_scan_stays_linear"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/tests.rs::many_documented_functions_one_list_exports_are_read_in_one_pass"]
+reason = "Counted Python's scans of an export list. The Rust test reads such a file in one pass."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_linear_definition_scans.py::test_js_factory_returns_are_read_once_per_factory"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::what_a_function_returns_is_read_once_for_all_its_callers"]
+reason = "Counted Python's reads of a factory. The Rust test counts the engine's."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_linear_definition_scans.py::test_ts_for_of_call_typing_is_linear_in_functions"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::what_a_function_s_elements_are_is_read_once_for_all_the_loops_over_it"]
+reason = "Counted Python's reads of what a loop walks. The Rust test counts the engine's."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_linear_shared_passes.py::test_js_scope_memoization_and_own_scope_skip"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_module_s_top_level_is_replayed_once_for_all_its_functions", "rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::a_file_of_nested_and_repeated_functions_is_typed_in_time"]
+reason = "Counted Python's walks of the scopes around a caller. The Rust tests count the engine's replays and bound the time of a file of nested functions."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_mcp_http_auth.py::test_symlink_and_permission_error_rejection_in_extract_and_js_manifests"
+replaced_by = ["codebase_rag/tests/test_mcp_http_auth.py::test_symlink_rejection_in_extract_and_js_manifests", "rust/cgr_graph_rs/src/engine/js_ts/resolve/tests.rs::a_manifest_that_is_a_link_out_or_a_pipe_names_no_package"]
+reason = "Checked that neither the extraction nor Python's reading of package.json follows a link out of the project. The manifests are read by the engine now: the first replacement keeps the extraction's half and a run's, the second the reader's."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_scala_semanticdb.py::test_scala_handler_distinguishes_members_and_local_defs"
+replaced_by = ["codebase_rag/tests/test_scala_semanticdb.py::test_given_definitions_own_their_methods"]
+reason = "Asked a helper that only the deleted JavaScript code called whether a Scala definition is a class's member. The replacement indexes Scala files and checks which definitions their classes own and which a function holds."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_truncated_symbol_names.py::test_the_rust_engine_warns_of_the_js_and_ts_names_python_warns_of"
+replaced_by = ["codebase_rag/tests/test_truncated_symbol_names.py::test_js_and_ts_names_cut_short_are_reported"]
+reason = "Compared the names both engines warn of, and both with the names written in the test. The replacement compares the one engine left with the same names."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_ts_alias_receivers.py::test_recursive_and_union_cycle_aliases_terminate_linearly"
+replaced_by = ["rust/cgr_graph_rs/src/engine/js_ts/calls/tests.rs::aliases_that_name_each_other_type_nothing_in_time", "codebase_rag/tests/test_ts_alias_receivers.py::test_aliases_that_name_each_other_type_no_receiver"]
+reason = "Counted the steps of Python's walk of type aliases. The Rust test bounds the engine's time on the same aliases, and the other checks that their calls are left out."
+pull_request = 4466
+
+[[removed]]
+test = "codebase_rag/tests/test_ts_reexport_visibility.py::test_commonjs_module_and_binding_analysis_matrix"
+replaced_by = ["codebase_rag/tests/test_ts_reexport_visibility.py::test_which_sources_the_edit_tools_read_as_commonjs", "rust/cgr_graph_rs/src/engine/js_ts/commonjs/tests.rs::an_es_module_or_one_publishing_nothing_is_not_commonjs", "rust/cgr_graph_rs/src/engine/js_ts/commonjs/tests.rs::each_form_of_publishing_names_the_modules_own_bindings"]
+reason = "Asked Python's reading of CommonJS modules, which is deleted. The replacements ask the engine the same of the same sources."
+pull_request = 4466
+
+[[removed]]
 test = "codebase_rag/tests/test_import_parsing.py::test_stdlib_cache_utilities_and_del_safety"
 replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Checked that the stdlib cache can be read, cleared and written, and that the destructor that wrote it survives a full disk. The cache and the destructor are gone; the replacement checks that nothing is written and nothing is left to run."
-pull_request = 4422
+pull_request = 4466
 
 [[removed]]
 test = "codebase_rag/tests/test_import_parsing.py::test_import_processor_del_inside_loguru_sink_does_not_reenter_logger"
 replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Checked that the destructor that wrote the stdlib cache logs nothing while the logger holds its lock. The replacement checks that there is no destructor and no cache file."
-pull_request = 4422
+pull_request = 4466
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::test_cache_ttl_persistence_clear_and_stats"
 replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_nothing_is_kept_for_the_next_run"]
 reason = "Checked how long the stdlib cache holds an answer, and its file. The answers come from a checked-in table, and the replacement checks that nothing is kept."
-pull_request = 4422
+pull_request = 4466
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::test_stdlib_reexports_real_deps_and_wildcard_dunder_all_without_loading"
@@ -95992,19 +96988,19 @@ replaced_by = [
     "codebase_rag/tests/test_py_stdlib.py::test_the_interpreter_is_not_asked",
 ]
 reason = "Checked that names the standard library re-exports are found in its sources without importing them. The table holds the modules, so whatever else a path names is defined in one: the first replacement checks such names, the second that nothing is imported."
-pull_request = 4422
+pull_request = 4466
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::test_installed_third_party_and_companion_stubs_classify_statically"
 replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph"]
 reason = "Checked that names of installed third-party packages are found in their sources. Those are read no more: the replacement checks that an installed package changes no graph."
-pull_request = 4422
+pull_request = 4466
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::test_inaccessible_package_directory_treated_as_absent"
 replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph"]
 reason = "Checked that a folder of site-packages cgr may not read counts as absent. No folder there is read: the replacement checks that an installed package changes no graph."
-pull_request = 4422
+pull_request = 4466
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::test_dunder_all_subpackages_diamond_and_empty_wildcards"
@@ -96013,13 +97009,13 @@ replaced_by = [
     "codebase_rag/tests/test_py_stdlib.py::test_what_a_path_names_is_the_same_on_every_python",
 ]
 reason = "Checked how __all__ and star imports in a package's source decide between a submodule and a name. The generator lists the modules themselves: the replacements check that the table has each one and what paths through packages name."
-pull_request = 4422
+pull_request = 4466
 
 [[removed]]
 test = "codebase_rag/tests/test_stdlib_extractor.py::test_installed_namespace_package_and_user_site_packages"
 replaced_by = ["codebase_rag/tests/test_py_stdlib.py::test_a_package_installed_beside_cgr_changes_no_graph"]
 reason = "Checked that namespace packages and the user's site-packages are read. Neither is: the replacement checks that an installed package changes no graph."
-pull_request = 4422
+pull_request = 4466
 
 [[removed]]
 test = "rust/cgr_graph_rs/src/engine/py/fold/tests.rs::a_file_of_another_language_and_a_notebook_claim_modules_and_are_not_read"

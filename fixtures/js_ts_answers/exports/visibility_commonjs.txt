@@ -1,0 +1,50 @@
+definition	demo.svc.Svc	{"label":"Class"}
+definition	demo.svc.Svc.go	{"label":"Method"}
+definition	demo.user.Sub	{"label":"Class"}
+definition	demo.user.Sub.run	{"label":"Method"}
+definition	demo.user.use	{"label":"Function"}
+imports	demo.barrel	{"Svc":"demo.svc.Svc"}
+imports	demo.user	{"Svc":"demo.barrel.Svc","r":"demo.barrel"}
+inherits	demo.user.Sub	["demo.svc.Svc"]
+js_export	demo.barrel	{"binding":"demo.svc.Svc","kind":"member","name":"Svc"}
+js_export	demo.svc	{"binding":"demo.svc.Svc","kind":"local","name":"Svc"}
+js_export	demo.user	{"binding":"demo.user.Sub","kind":"local","name":"Sub"}
+js_export	demo.user	{"binding":"demo.user.use","kind":"local","name":"use"}
+module	demo.barrel	{"language":"javascript","path":"barrel.js"}
+module	demo.svc	{"language":"javascript","path":"svc.js"}
+module	demo.user	{"language":"javascript","path":"user.js"}
+simple_name	Sub	["demo.user.Sub"]
+simple_name	Svc	["demo.svc.Svc"]
+simple_name	go	["demo.svc.Svc.go"]
+simple_name	run	["demo.user.Sub.run"]
+simple_name	use	["demo.user.use"]
+E	CALLS	Function	"demo.user.use"	Method	"demo.svc.Svc.go"	{"arg_count":0,"col":47,"end_col":51,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Method	"demo.user.Sub.run"	Method	"demo.svc.Svc.go"	{"arg_count":0,"col":46,"end_col":50,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.barrel"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.svc"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.user"	{}
+E	DEFINES	Module	"demo.svc"	Class	"demo.svc.Svc"	{}
+E	DEFINES	Module	"demo.user"	Class	"demo.user.Sub"	{}
+E	DEFINES	Module	"demo.user"	Function	"demo.user.use"	{}
+E	DEFINES_CONSTANT	Module	"demo.barrel"	Constant	"demo.barrel.Svc"	{}
+E	DEFINES_CONSTANT	Module	"demo.user"	Constant	"demo.user.Svc"	{}
+E	DEFINES_CONSTANT	Module	"demo.user"	Constant	"demo.user.r"	{}
+E	DEFINES_METHOD	Class	"demo.svc.Svc"	Method	"demo.svc.Svc.go"	{}
+E	DEFINES_METHOD	Class	"demo.user.Sub"	Method	"demo.user.Sub.run"	{}
+E	IMPORTS	Module	"demo.barrel"	Module	"demo.svc"	{"alias":"Svc","col":0,"end_col":32,"end_line":1,"imported_name":"Svc","line":1}
+E	IMPORTS	Module	"demo.user"	Module	"demo.barrel"	{"alias":"Svc","col":0,"end_col":35,"end_line":1,"imported_name":"Svc","line":1}
+E	IMPORTS	Module	"demo.user"	Module	"demo.barrel"	{"alias":"r","col":0,"end_col":29,"end_line":2,"line":2}
+E	INHERITS	Class	"demo.user.Sub"	Class	"demo.svc.Svc"	{"base_index":0,"col":18,"end_col":23,"end_line":4,"line":4}
+E	INSTANTIATES	Function	"demo.user.use"	Class	"demo.svc.Svc"	{"arg_count":0,"col":27,"end_col":36,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	REFERENCES	Module	"demo.user"	Function	"demo.user.use"	{"col":19,"end_col":22,"end_line":5,"line":5,"resolution":"exact"}
+N	Class	"demo.svc.Svc"	{"absolute_path":"<root>/svc.js","anchor_hash":"ah1:af74f4f63a401a7c0128af0b8406e8318cfbc4fafc213d58d50623fec7bd2710","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Svc","path":"svc.js","start_col":0,"start_line":1}
+N	Class	"demo.user.Sub"	{"absolute_path":"<root>/user.js","anchor_hash":"ah1:0b147441394dd82ac74729ce404fc7cc07ace06f0cab411447077a44323bf83b","decorators":[],"end_line":4,"is_exported":true,"modifiers":["extends"],"name":"Sub","path":"user.js","start_col":0,"start_line":4}
+N	Constant	"demo.barrel.Svc"	{"absolute_path":"<root>/barrel.js","name":"Svc","path":"barrel.js","start_col":8,"start_line":1}
+N	Constant	"demo.user.Svc"	{"absolute_path":"<root>/user.js","name":"Svc","path":"user.js","start_col":8,"start_line":1}
+N	Constant	"demo.user.r"	{"absolute_path":"<root>/user.js","name":"r","path":"user.js","start_col":6,"start_line":2,"value":"require('./barrel')"}
+N	Function	"demo.user.use"	{"absolute_path":"<root>/user.js","anchor_hash":"ah1:7216ef0273848cb60a78bd7d0243a86e42844bf967058101f599594afa787df4","ast_branch_fingerprints":["5849e05978574e08","8b268d92d681086c"],"ast_fingerprint":"d17e1257f0370a63","ast_fingerprint_nodes":17,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"use","name_start_col":9,"name_start_line":3,"param_types":[],"path":"user.js","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.svc.Svc.go"	{"absolute_path":"<root>/svc.js","anchor_hash":"ah1:e4d882cd2000485c664fb05f29d43a95ab2c082814af5cbfc0ff20177bf49ddc","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"go","name_start_col":12,"name_start_line":1,"param_types":[],"path":"svc.js","positional_params":[],"start_col":12,"start_line":1}
+N	Method	"demo.user.Sub.run"	{"absolute_path":"<root>/user.js","anchor_hash":"ah1:8e9072323b40fd00a293cd9b27eee42f2f3980baf43020bb69bd005cefbb3905","ast_branch_fingerprints":["8bebb70263b21f3f"],"ast_fingerprint":"674860e1d5fe7b41","ast_fingerprint_nodes":8,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"run","name_start_col":26,"name_start_line":4,"param_types":[],"path":"user.js","positional_params":[],"start_col":26,"start_line":4}
+N	Module	"demo.barrel"	{"absolute_path":"<root>/barrel.js","flow_covered":true,"interface_fingerprint":"bc6148a417a3f17d8076880c67bc0065fdd5ed6de5d1ac7cfe7318354168af41","name":"barrel.js","path":"barrel.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.svc"	{"absolute_path":"<root>/svc.js","flow_covered":true,"interface_fingerprint":"5f5098a017f6a267c4d41c52d9901b1ef873d1be1dbd72eb5a23120e468ae716","name":"svc.js","path":"svc.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.user"	{"absolute_path":"<root>/user.js","flow_covered":true,"interface_fingerprint":"7dd3f20a2efa3d5127841f7dc46b4fe5f2c81aa12db8c99355df48a19cb720b9","name":"user.js","path":"user.js","unresolved_references":[],"unresolved_specifiers":[]}

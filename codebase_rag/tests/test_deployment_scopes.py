@@ -4,7 +4,6 @@ work a manifest can ask for."""
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 
 import pytest
@@ -17,6 +16,7 @@ from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.test_database_schema import _build, _db
 from codebase_rag.tests.test_deployment_linking import _API, _CAPTURE, _CLIENT, _STACK
 from codebase_rag.tests.test_deployment_reports import _run
+from codebase_rag.tests.time_bounds import cpu_time
 
 _READS_TOKEN = {"run.py": 'import os\ndef run(): return os.environ["TOKEN"]\n'}
 
@@ -221,9 +221,9 @@ def test_a_refresh_keeps_links_another_sync_added_meanwhile(
 
 
 def _seconds(root: Path, files: dict[str, str]) -> float:
-    start = time.process_time()
-    plan = _plan(root, files)
-    taken = time.process_time() - start
+    with cpu_time() as spent:
+        plan = _plan(root, files)
+        taken = spent()
     assert len(plan.services) > 1000
     assert plan.budget.left == 0
     return taken
@@ -288,8 +288,8 @@ class _Rows:
 
 def test_services_of_no_project_do_not_scan_every_reader() -> None:
     inventory = Inventory(_Rows(20_000))
-    start = time.process_time()
-    bound = list(inventory.bindings())
+    with cpu_time() as spent:
+        bound = list(inventory.bindings())
+        assert spent() < 5
     assert len(bound) == 20_000
     assert {binding.project for binding in bound} == {"app"}
-    assert time.process_time() - start < 5

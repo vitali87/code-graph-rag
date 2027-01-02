@@ -1,0 +1,30 @@
+definition	demo.Lid.Lid	{"label":"Class"}
+definition	demo.Lid.Lid.seal	{"label":"Method"}
+definition	demo.Lid.Other	{"label":"Class"}
+definition	demo.Lid.Other.seal	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+imports	demo.a	{"Lid":"demo.Lid"}
+module	demo.Lid	{"language":"javascript","path":"Lid.js"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	Lid	["demo.Lid.Lid"]
+simple_name	Other	["demo.Lid.Other"]
+simple_name	f	["demo.a.f"]
+simple_name	seal	["demo.Lid.Lid.seal","demo.Lid.Other.seal"]
+E	CALLS	Function	"demo.a.f"	Method	"demo.Lid.Lid.seal"	{"arg_count":0,"col":19,"end_col":25,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Lid"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.Lid"	Class	"demo.Lid.Lid"	{}
+E	DEFINES	Module	"demo.Lid"	Class	"demo.Lid.Other"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.Lid"	{}
+E	DEFINES_METHOD	Class	"demo.Lid.Lid"	Method	"demo.Lid.Lid.seal"	{}
+E	DEFINES_METHOD	Class	"demo.Lid.Other"	Method	"demo.Lid.Other.seal"	{}
+E	IMPORTS	Module	"demo.a"	Module	"demo.Lid"	{"alias":"Lid","col":0,"end_col":29,"end_line":1,"line":1}
+N	Class	"demo.Lid.Lid"	{"absolute_path":"<root>/Lid.js","anchor_hash":"ah1:d11e4cb17f1c94c682721afe1936f33e28e9d91662c4789b0126cb6e39a8286c","decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"Lid","path":"Lid.js","start_col":0,"start_line":1}
+N	Class	"demo.Lid.Other"	{"absolute_path":"<root>/Lid.js","anchor_hash":"ah1:6aa0c85638b8bf9d4533607929e40f5c70ca79bc0ba9a0eb9a244d874431c503","decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"Other","path":"Lid.js","start_col":0,"start_line":2}
+N	Constant	"demo.a.Lid"	{"absolute_path":"<root>/a.js","name":"Lid","path":"a.js","start_col":6,"start_line":1,"value":"require('./Lid')"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:7ce40049ab9d1d7d06282725db2ace4d6ea688d1c9072501796725c4562f147c","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"038cf45da6adae53","ast_fingerprint_nodes":7,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":2}
+N	Method	"demo.Lid.Lid.seal"	{"absolute_path":"<root>/Lid.js","anchor_hash":"ah1:9bf4780f38e0fa7ff53ec0f65687dcb3434b447e66e9a94a363841f587a1dddc","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":false,"modifiers":["static"],"name":"seal","name_start_col":19,"name_start_line":1,"param_types":[],"path":"Lid.js","positional_params":[],"start_col":12,"start_line":1}
+N	Method	"demo.Lid.Other.seal"	{"absolute_path":"<root>/Lid.js","anchor_hash":"ah1:9bf4780f38e0fa7ff53ec0f65687dcb3434b447e66e9a94a363841f587a1dddc","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"modifiers":["static"],"name":"seal","name_start_col":21,"name_start_line":2,"param_types":[],"path":"Lid.js","positional_params":[],"start_col":14,"start_line":2}
+N	Module	"demo.Lid"	{"absolute_path":"<root>/Lid.js","flow_covered":true,"interface_fingerprint":"372e184415da8e946ae9d4a3ccc81ab07cb8321f4cedfdcaa10ad2f2f1bd6d71","name":"Lid.js","path":"Lid.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"a2c2bf34a365ce1b4ba7d2cc4158958fe39e604dc40ab657f62439ee8a4d9a24","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}

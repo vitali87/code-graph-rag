@@ -129,6 +129,16 @@ def tsconfig_inputs(repo_path: Path, configs: Iterable[Path]) -> list[Path]:
     )
 
 
+def workspace_packages(repo_path: Path) -> list[tuple[str, Path]]:
+    """Every first-party package.json name and its folder, the longest name
+    first, so a nested package goes before an enclosing one whose name starts
+    its own."""
+    return [
+        (name, repo_path / folder)
+        for name, folder in require_engine().js_ts_packages(repo_path)
+    ]
+
+
 def _is_tsconfig_folder(name: str) -> bool:
     # Dependency, build and VCS trees hold configs of other projects, node_modules
     # thousands of them. A folder the walk leaves out for its name goes too: an
@@ -144,7 +154,7 @@ def is_js_resolution_config(key: str) -> bool:
     """Whether the rules a JS/TS import resolves by are read from the file at
     the repo-relative `key` by its name and place alone: a Vite config, tsconfig
     or jsconfig the search for them finds, or a package.json the workspace walk
-    (`discover_js_workspace`) reads. A base that only an `extends` names, and
+    (`workspace_packages`) reads. A base that only an `extends` names, and
     the file a config reached through a link resolves to, are in
     `ExtendedConfigs.keys` instead."""
     *folders, name = PurePosixPath(key).parts

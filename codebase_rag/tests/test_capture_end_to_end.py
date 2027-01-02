@@ -415,10 +415,12 @@ def test_unreadable_file_during_structure_migration_still_cleans_up_on_retry(
 
         real_hash = gu._hash_file_with_bytes
 
-        def refuse_b(path: Path) -> tuple[str, bytes] | None:
+        def refuse_b(
+            path: Path, *, root: Path | None = None
+        ) -> tuple[str, bytes] | None:
             if path == b_py:
                 return None
-            return real_hash(path)
+            return real_hash(path, root=root)
 
         monkeypatch.setattr(gu, "_hash_file_with_bytes", refuse_b)
         GraphUpdater(

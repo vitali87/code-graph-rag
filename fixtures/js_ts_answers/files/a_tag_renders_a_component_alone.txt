@@ -1,0 +1,63 @@
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.g	{"label":"Function"}
+definition	demo.kit.Color	{"label":"Enum"}
+definition	demo.kit.Item	{"label":"Function"}
+definition	demo.kit.Item@5	{"label":"Class"}
+definition	demo.kit.Item@5.Item	{"label":"Method"}
+definition	demo.kit.Panel	{"label":"Class"}
+definition	demo.kit.Row	{"label":"Function"}
+definition	demo.kit.Shape	{"label":"Interface"}
+imports	demo.a	{"Color":"demo.kit.Color","Panel":"demo.kit.Panel","Prim":"primitives","Row":"demo.kit.Row","Shape":"demo.kit.Shape"}
+js_export	demo.kit	{"binding":"demo.kit.Color","kind":"local","name":"Color"}
+js_export	demo.kit	{"binding":"demo.kit.Item","kind":"local","name":"Item"}
+js_export	demo.kit	{"binding":"demo.kit.Panel","kind":"local","name":"Panel"}
+js_export	demo.kit	{"binding":"demo.kit.Row","kind":"local","name":"Row"}
+js_export	demo.kit	{"binding":"demo.kit.Shape","kind":"local","name":"Shape"}
+module	demo.a	{"language":"tsx","path":"a.tsx"}
+module	demo.kit	{"language":"typescript","path":"kit.ts"}
+simple_name	Color	["demo.kit.Color"]
+simple_name	Item	["demo.kit.Item","demo.kit.Item@5","demo.kit.Item@5.Item"]
+simple_name	Item@5	["demo.kit.Item@5"]
+simple_name	Panel	["demo.kit.Panel"]
+simple_name	Row	["demo.kit.Row"]
+simple_name	Shape	["demo.kit.Shape"]
+simple_name	f	["demo.a.f"]
+simple_name	g	["demo.a.g"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.kit"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.g"	{}
+E	DEFINES	Module	"demo.kit"	Class	"demo.kit.Item@5"	{}
+E	DEFINES	Module	"demo.kit"	Class	"demo.kit.Panel"	{}
+E	DEFINES	Module	"demo.kit"	Enum	"demo.kit.Color"	{}
+E	DEFINES	Module	"demo.kit"	Function	"demo.kit.Item"	{}
+E	DEFINES	Module	"demo.kit"	Function	"demo.kit.Row"	{}
+E	DEFINES	Module	"demo.kit"	Interface	"demo.kit.Shape"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.f"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Item@5"	Method	"demo.kit.Item@5.Item"	{}
+E	HAS_PARAMETER	Function	"demo.a.g"	Parameter	"demo.a.g.0"	{"index":0}
+E	HAS_VARIANT	Enum	"demo.kit.Color"	EnumVariant	"demo.kit.Color.Red"	{"index":0}
+E	IMPORTS	Module	"demo.a"	ExternalModule	"primitives"	{"alias":"Prim","col":0,"end_col":35,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"Color","col":0,"end_col":49,"end_line":2,"imported_name":"Color","line":2}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"Panel","col":0,"end_col":49,"end_line":2,"imported_name":"Panel","line":2}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"Row","col":0,"end_col":49,"end_line":2,"imported_name":"Row","line":2}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"Shape","col":0,"end_col":49,"end_line":2,"imported_name":"Shape","line":2}
+E	REFERENCES	Function	"demo.a.f"	Class	"demo.kit.Panel"	{"col":32,"end_col":41,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.kit.Row"	{"col":54,"end_col":61,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.g"	Function	"demo.kit.Row"	{"col":44,"end_col":47,"end_line":4,"line":4,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.g"	Function	"demo.kit.Row"	{"col":57,"end_col":60,"end_line":4,"line":4,"resolution":"exact"}
+N	Class	"demo.kit.Item@5"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:4df09d72b2a91702f8295708b3938b924902299b057cd1420eebe789c0a5de3a","decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"Item","path":"kit.ts","start_col":7,"start_line":5}
+N	Class	"demo.kit.Panel"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:adfde293cdede33b195bfc6fa5220e1f95b7da80073eb1bfa08d547ace8594cf","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"Panel","path":"kit.ts","start_col":7,"start_line":3}
+N	Constant	"demo.a.f"	{"absolute_path":"<root>/a.tsx","name":"f","path":"a.tsx","start_col":6,"start_line":3,"value":"() => <Shape><Color /><Panel /><Prim.Item /><Row /></Shape>"}
+N	Enum	"demo.kit.Color"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:e508e66de1f368d2c9cf46ea80dcfa8db2473789326618e4dde5a4e87cb190bb","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Color","path":"kit.ts","start_col":7,"start_line":2}
+N	EnumVariant	"demo.kit.Color.Red"	{"absolute_path":"<root>/kit.ts","index":0,"name":"Red","path":"kit.ts","start_col":20,"start_line":2}
+N	ExternalModule	"primitives"	{"name":"primitives","path":"primitives"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.tsx","anchor_hash":"ah1:9c33fa1e9a472bbe11ce98772633e8b76bc74b2296d32be3cc45bb60d950e398","ast_branch_fingerprints":[],"ast_fingerprint":"29bfafe2b7ad0902","ast_fingerprint_nodes":27,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"f","name_start_col":10,"name_start_line":3,"param_types":[],"path":"a.tsx","positional_params":[],"start_col":10,"start_line":3}
+N	Function	"demo.a.g"	{"absolute_path":"<root>/a.tsx","anchor_hash":"ah1:56369879e99b61fabb5827ae80368c3b1ac4698e49352873f91cf4dce4d2f028","ast_branch_fingerprints":["398608285ca0cd78"],"ast_fingerprint":"fb36c54a769cd955","ast_fingerprint_nodes":12,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"g","name_start_col":9,"name_start_line":4,"param_types":["any"],"path":"a.tsx","positional_params":["x"],"start_col":0,"start_line":4}
+N	Function	"demo.kit.Item"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:11a552d431ca1639f30c0a2104acf7f26f966343b65cbd9068c26bdf2a6bdbff","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["export"],"name":"Item","name_start_col":16,"name_start_line":6,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":7,"start_line":6}
+N	Function	"demo.kit.Row"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:d0063db7903dc38a6b249ec5cd0d646adc9caae9e304c8c655c5ba49f299dbb7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"Row","name_start_col":16,"name_start_line":4,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":7,"start_line":4}
+N	Interface	"demo.kit.Shape"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:1ca2134a09564f7ade675c16ca67381a9e34ecc03f77672250fc824995b3ee37","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Shape","path":"kit.ts","start_col":7,"start_line":1}
+N	Method	"demo.kit.Item@5.Item"	{"absolute_path":"<root>/kit.ts","anchor_hash":"ah1:0e720cd466061d7aef59ffe3e6687f90ca797bb87d67044e16c4382eed3a9322","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["static"],"name":"Item","name_start_col":27,"name_start_line":5,"param_types":[],"path":"kit.ts","positional_params":[],"start_col":20,"start_line":5}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.tsx","flow_covered":true,"interface_fingerprint":"ec7b33cc6ffe56c3d31ece8d0c08460b4db3e6b58a7cb36d919544e352b3828f","name":"a.tsx","path":"a.tsx","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.kit"	{"absolute_path":"<root>/kit.ts","flow_covered":true,"interface_fingerprint":"ea93ec5383ff2b14ffcb7ae41ab850eeaf744699745ba1480e4b8176ce63b250","name":"kit.ts","path":"kit.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.g.0"	{"absolute_path":"<root>/a.tsx","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"a.tsx","start_col":11,"start_line":4,"type_name":"any"}

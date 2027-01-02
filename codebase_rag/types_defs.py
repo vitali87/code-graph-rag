@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from .go_engine import GoPendingFacts
     from .models import LanguageSpec
     from .parsers.frontends.protocol import CallSiteKey
-    from .parsers.js_ts.reexports import JsExport
+    from .parsers.js_exports import JsExport
     from .parsers.python_runtime_exports import PythonRuntimeExports
 
 type LanguageLoader = Callable[[], Language] | None
@@ -173,10 +173,6 @@ type CypherParams = Mapping[str, CypherParamValue]
 
 type SimpleName = str
 type QualifiedName = str
-# The workspace lookups a reader beside the import pass made in one batch of
-# its requests (`ImportProcessor._js_workspace_import_in_batch`), by
-# specifier, `require` and the importer's custom conditions.
-type JsWorkspaceMemo = dict[tuple[str, bool, frozenset[str]], str | None]
 type SimpleNameLookup = defaultdict[SimpleName, set[QualifiedName]]
 
 NodeIdentifier = tuple[NodeLabel | str, str, str | None]
@@ -477,6 +473,7 @@ class FunctionRegistryTrieProtocol(Protocol):
     def keys(self) -> KeysView[QualifiedName]: ...
     def items(self) -> ItemsView[QualifiedName, NodeType]: ...
     def find_with_prefix(self, prefix: str) -> list[tuple[QualifiedName, NodeType]]: ...
+    def names_under(self, prefix: str) -> list[QualifiedName]: ...
     def has_prefix(self, prefix: str) -> bool: ...
 
     def find_with_prefix_and_suffix(
@@ -596,18 +593,6 @@ class FunctionRegistryTrieProtocol(Protocol):
 
     def is_object_member(self, qualified_name: QualifiedName) -> bool: ...
 
-    def mark_object_binding(
-        self, qualified_name: QualifiedName, binding_qn: QualifiedName, key: str
-    ) -> None: ...
-
-    def object_binding_member(
-        self, binding_qn: QualifiedName, key: str
-    ) -> QualifiedName | None: ...
-
-    def has_object_bindings(self) -> bool: ...
-
-    def has_object_binding(self, binding_qn: QualifiedName) -> bool: ...
-
     def mark_abstract(self, qualified_name: QualifiedName) -> None: ...
 
     def is_abstract(self, qualified_name: QualifiedName) -> bool: ...
@@ -635,8 +620,6 @@ class FunctionRegistryTrieProtocol(Protocol):
     def mark_same_definition(
         self, first: QualifiedName, second: QualifiedName
     ) -> None: ...
-
-    def same_definition(self, qualified_name: QualifiedName) -> set[QualifiedName]: ...
 
     def mark_callable_params(
         self, qualified_name: QualifiedName, params: dict[str, int]
@@ -1430,7 +1413,8 @@ class JsTsDefinitionFile(NamedTuple):
     """What the Rust engine reads of a JS/TS file: its path from the root,
     the md5 of the bytes it read, as lowercase hex, its node rows in pass
     2's order, the Module's first, each as `GoDefinitionRow` holds a Go
-    node's, the module extras' tables, each class's parents, and its import
+    node's (of a fold not asked for its index none, as a run writes
+    `JsTsIndexParts.rows`), the module extras' tables, each class's parents, and its import
     tables when the read was given the import processor to resolve them."""
 
     path: str
@@ -1482,6 +1466,18 @@ class JsTsFoldedFile(NamedTuple):
     reread: bool
     prototypes: Sequence[JsTsPrototypeParent]
     registered: int
+    language: SupportedLanguage
+
+
+class JsTsEngineRead(NamedTuple):
+    """A JS/TS file the Rust engine's fold holds, as the passes after stage 6
+    ask for it: its path from the root, the md5 of the bytes read, as
+    lowercase hex, its module and its language. The rest of what the fold
+    handed over (`JsTsFoldedFile`) is in the run's tables by then."""
+
+    path: str
+    digest: str
+    module_qn: str
     language: SupportedLanguage
 
 
@@ -1612,12 +1608,15 @@ class JsTsMemberGroups(NamedTuple):
     members for, as the Rust engine's folds read them: `parameters` each
     callable's Parameter nodes, `fields` each class's and interface's Field
     nodes, `variants` (`enum_variants`) each TypeScript and Python enum's
-    EnumVariant nodes, `constants` each module's Constant nodes."""
+    EnumVariant nodes, `constants` each module's Constant nodes. And what it
+    leaves out: `no_local_methods`, the methods of a class in a function's
+    body (`CGR_CAPTURE_LOCAL_DEFINITIONS=false`)."""
 
     parameters: bool = False
     fields: bool = False
     variants: bool = False
     constants: bool = False
+    no_local_methods: bool = False
 
 
 class JsTsIndexParts(NamedTuple):
@@ -1625,139 +1624,21 @@ class JsTsIndexParts(NamedTuple):
     3): every module the run's claims name, by qualified name, with its path
     from the root; each JS/TS file folded, in walk order; each definition
     the JS/TS files registered, in order; the label each name's entry holds;
-    when the fold was asked for its index, else empty, each simple name with
-    the JS/TS definitions it finds, each class's parents and the project
-    index hand-off's JS/TS sections as the engine writes them;
     the JS/TS files it could not read; the rows of each file the fold was
-    asked to build them for (`JsTsDefinitionRows`), in walk order; and each
+    asked to build them for (`JsTsFileRows`), in walk order; and each
     manifest and tsconfig its module resolution read, by its path from the
     root, with the md5 of the bytes read, None where it could not be
     read; and, when the fold was asked for it, what the run's calls are
-    asked with (`js_ts_engine.js_ts_local_types`)."""
+    asked with (`js_ts_engine.js_ts_file_edges`)."""
 
     modules: Mapping[str, str]
     files: Sequence[JsTsFoldedFile]
     definitions: Sequence[EngineDefinition]
     labels: Mapping[str, NodeType]
-    simple_names: Mapping[str, frozenset[str]]
-    parents: Mapping[str, Sequence[str]]
-    index_text: str
     unreadable: tuple[str, ...]
-    rows: Sequence[JsTsDefinitionRows] = ()
+    rows: Sequence[JsTsFileRows] = ()
     resolution_reads: tuple[tuple[str, str | None], ...] = ()
     linked: JsTsLinkedHandle | None = None
-
-
-class JsTsLocalTypes(NamedTuple):
-    """The variables of a JS/TS caller as its calls read them: each one's
-    class, and where in the source it holds another, `(start byte, end byte,
-    variable, class)`, an empty class for one unknown there."""
-
-    types: dict[str, str]
-    spans: list[tuple[int, int, str, str]]
-
-
-class JsTsAccessorCaller(NamedTuple):
-    """A JS/TS caller whose member accesses the Rust engine reads: its node
-    by its start byte, end byte and kind, its qualified name, the class it is
-    a member of, whether the node itself is read and not its children alone
-    (a class field's value), and whether its variables' types
-    (`JsTsLocalTypes`) say what they hold."""
-
-    start: int
-    end: int
-    kind: str
-    qualified_name: str
-    class_qn: str | None = None
-    include_root: bool = False
-    typed: bool = True
-
-
-class JsTsAccessorUse(NamedTuple):
-    """A member access that runs a getter or a setter: where it is, the
-    accessor's label and qualified name, and whether several of the name
-    stand on that side of the class."""
-
-    start: int
-    end: int
-    label: str
-    qualified_name: str
-    is_overload: bool
-
-
-class JsTsNameQuery(NamedTuple):
-    """The name of a JS/TS call the Rust engine resolves: the name with its
-    receiver, the classes of the variables its caller sees, the class the
-    caller is a member of, its qualified name and its node by its start byte,
-    end byte and kind, the byte the call starts at, what the call is made on
-    (`cs.CallReceiver`), whether the declarations the module binds bare names
-    to count, and whether it is a JSX tag's name, which the resolver is asked
-    as no language's."""
-
-    name: str
-    local_types: dict[str, str] = {}
-    class_qn: str | None = None
-    caller_qn: str | None = None
-    caller: tuple[int, int, str] | None = None
-    point: int | None = None
-    receiver: str = "other"
-    binds_bare: bool = True
-    is_tag: bool = False
-
-
-class JsTsResolvedName(NamedTuple):
-    """What the name of a JS/TS call resolves to: the callee's label and
-    qualified name, or None; how it was found (`cs.EdgeResolution` or
-    `cs.HeuristicKind`); for a pick among definitions of the name, the pick
-    and how many they were; and the definition a binding named, which no
-    later step may spread over its namesakes."""
-
-    callee: tuple[str, str] | None
-    verdict: str
-    winner: tuple[str, int] | None
-    bound_member: str | None
-
-
-class JsTsCallsQuery(NamedTuple):
-    """A JS/TS caller whose calls the Rust engine resolves: its node by its
-    start byte, end byte and kind, its qualified name, the class it is a
-    member of, and its calls' nodes in the order they are resolved in."""
-
-    node: tuple[int, int, str]
-    qualified_name: str
-    class_qn: str | None
-    calls: list[tuple[int, int, str]]
-
-
-class JsTsCallee(NamedTuple):
-    """What a JS/TS call calls: the name it is written by, None for one that
-    has none, and what the call pass makes of the name, as
-    `JsTsResolvedName` has it."""
-
-    name: str | None
-    callee: tuple[str, str] | None
-    verdict: str
-    winner: tuple[str, int] | None
-    bound_member: str | None
-
-
-class JsTsCallEdge(NamedTuple):
-    """A relationship a JS/TS call writes from its caller: its type, the
-    label and qualified name of what it reaches, and the properties of the
-    call's site, how sure it is included."""
-
-    rel_type: str
-    label: str
-    qualified_name: str
-    properties: PropertyDict
-
-
-class JsTsCallEdges(NamedTuple):
-    """What a JS/TS call writes: its relationships, in order, and the names
-    it leaves unresolved, for the file that defines one later."""
-
-    edges: list[JsTsCallEdge]
-    unresolved: list[str]
 
 
 class JsTsCaller(NamedTuple):
@@ -1790,15 +1671,14 @@ class JsTsFileEdges(NamedTuple):
     digest: str | None = None
 
 
-class JsTsRunEdges(NamedTuple):
-    """What a run's JS/TS files write of their calls: each file's by its
-    module, and the rows that take all of them, from a function that calls
-    its parameter to what the parameter was given, and from the call of what
-    a factory returned to that; and what those rows take of each file walked
-    so far, which the updater's next run starts from."""
+class JsTsFollowed(NamedTuple):
+    """What takes the calls of every JS/TS file of a run: the rows from a
+    function that calls its parameter to what the parameter was given, and
+    from the call of what a factory returned to that; and what those rows
+    take of each file walked so far, which the updater's next run starts
+    from."""
 
-    files: dict[str, JsTsFileEdges]
-    followed: list[GoCallRow]
+    rows: list[GoCallRow]
     flows: JsTsFlowsHandle
 
 
@@ -1828,7 +1708,7 @@ class GoDefinitionRows(NamedTuple):
     digest: str | None = None
 
 
-class JsTsDefinitionRows(NamedTuple):
+class JsTsFileRows(Protocol):
     """A JS/TS file's rows as the Rust engine builds them (docs/reports/
     PHASE4_JSTS.md, section 3, "The rows"): its path from the root, its node
     rows as pass 2 first writes them, its members' (constants, parameters,
@@ -1839,14 +1719,38 @@ class JsTsDefinitionRows(NamedTuple):
     and CALLS and what declares each member, and the md5 of the bytes the
     engine read them from, as lowercase hex; and what its pass 2 queues for
     the passes after stage 6 (type facts, members' types, IMPORTS entries),
-    in Python's order, None where it was not read."""
+    in Python's order, None where it was not read. A list may be made anew
+    each time it is asked for: a repository's together take gigabytes."""
+
+    @property
+    def path(self) -> str: ...
+
+    @property
+    def nodes(self) -> Sequence[GoDefinitionRow]: ...
+
+    @property
+    def updates(self) -> Sequence[GoDefinitionRow]: ...
+
+    @property
+    def relationships(self) -> Sequence[GoDefinitionLink]: ...
+
+    @property
+    def digest(self) -> str: ...
+
+    @property
+    def pending(self) -> GoPendingFacts | None: ...
+
+
+class PythonFileRows(NamedTuple):
+    """A Python file's rows as the Rust engine builds them, which a run writes
+    as it does a JS/TS file's (`JsTsFileRows`)."""
 
     path: str
     nodes: Sequence[GoDefinitionRow]
     updates: Sequence[GoDefinitionRow]
     relationships: Sequence[GoDefinitionLink]
     digest: str
-    pending: GoPendingFacts | None = None
+    pending: GoPendingFacts | None
 
 
 class GoFileProps(NamedTuple):
@@ -1912,16 +1816,6 @@ class JsProjectIndex(NamedTuple):
     packages: Iterable[tuple[str, Path]]
     tsconfigs: Iterable[TsconfigRules]
     overloads: Mapping[str, frozenset[int]]
-
-
-class JsTsModuleTables(NamedTuple):
-    """The JS/TS tables pass 2 fills for each module it parses, keyed by
-    module: its ESM default export, its CommonJS whole-module export and the
-    start bytes of its folded overload signatures."""
-
-    default_exports: dict[str, str]
-    commonjs_exports: dict[str, str]
-    overloads: dict[str, frozenset[int]]
 
 
 class PyModuleTables(NamedTuple):
@@ -2248,6 +2142,28 @@ class DeleteProjectErrorResult(TypedDict):
 
 
 DeleteProjectResult = DeleteProjectSuccessResult | DeleteProjectErrorResult
+
+
+class IndexingStatusResult(TypedDict):
+    """Non-blocking snapshot of the active or most recent MCP indexing run."""
+
+    state: str
+    operation: str | None
+    project: str | None
+    phase: str | None
+    elapsed_seconds: float
+    files_processed: int | None
+    files_total: int | None
+    files_total_known: bool
+    items_processed: int | None
+    items_total: int | None
+    items_total_known: bool
+    nodes_created: int
+    relationships_created: int
+    overall_progress_known: bool
+    updates_sent: int
+    message: str
+    error: str | None
 
 
 # The server hands a result straight to json.dumps or str(), so any value is a

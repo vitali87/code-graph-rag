@@ -2,11 +2,8 @@
 
 from .ast_nodes import (
     TS_CLASS_DECLARATION,
-    TS_IDENTIFIER,
     TS_INTERFACE_DECLARATION,
-    TS_MEMBER_EXPRESSION,
     TS_PARENTHESIZED_EXPRESSION,
-    TS_STRING,
     TS_TYPE_ALIAS_DECLARATION,
 )
 
@@ -26,17 +23,7 @@ TS_LOCALS_PATTERN = """
 (identifier) @local.reference
 """
 
-# Receivers that address the MODULE itself in CommonJS code (`exports.render()`,
-# `module.exports.x()`, prototype-pattern `this`): only these bind a dotted call
-# to a same-module free function; `view.render()` is an instance call.
-JS_MODULE_RECEIVERS = frozenset({"exports", "module", "this"})
-JS_NEW_KEYWORD = "new"
-# `this.` receiver prefix of a call name; a prototype-assigned function
-# (`Date.prototype.strftime`) dispatches such calls to a sibling method of
-# the same prototype target before the module-receiver fallback applies.
-JS_THIS_CALL_PREFIX = "this."
 
-JS_TS_PARENT_REF_TYPES = (TS_IDENTIFIER, TS_MEMBER_EXPRESSION)
 # TypeScript's CommonJS export (`export = value`) is an export_statement whose
 # token after `export` is `=`.
 TS_EXPORT_ASSIGNMENT_TOKEN = "="
@@ -47,23 +34,12 @@ TS_TYPE_ONLY_TOKEN = "type"
 TS_TYPE_ONLY_EXPORT_DECLARATIONS = frozenset(
     {TS_INTERFACE_DECLARATION, TS_TYPE_ALIAS_DECLARATION}
 )
-# The callee node of a dynamic `import("./x")`.
-TS_JS_DYNAMIC_IMPORT = "import"
-JS_NODE_MODULE_SPECIFIERS = frozenset({"module", "node:module"})
 # What a `createRequire` loader resolves from: the module's own file when it
 # is given `import.meta.url`, `import.meta.filename` or CommonJS's
 # `__filename`, or the file a `new URL("../plugins/entry.js",
 # import.meta.url)` names. `import.meta`'s first token tells it from the
 # other meta property, `new.target`.
 TS_JS_IMPORT_META_KEYWORD = "import"
-JS_IMPORT_META_URL_PROPERTIES = frozenset({"url"})
-JS_IMPORT_META_FILE_PROPERTIES = JS_IMPORT_META_URL_PROPERTIES | {"filename"}
-JS_IMPORT_META_DIRECTORY_PROPERTIES = frozenset({"dirname"})
-JS_NODE_URL_SPECIFIERS = frozenset({"url", "node:url"})
-JS_URL_LOCATION_CONVERTERS = ("fileURLToPath", "pathToFileURL")
-# A `new URL()` input that is not a plain relative path: a scheme, a query, a
-# fragment, a percent escape, or a backslash the URL parser reads as `/`.
-JS_URL_NON_PATH_CHARACTERS = frozenset(":?#%\\")
 TS_JSX_OPENING_ELEMENT = "jsx_opening_element"
 
 # TS "cast" wrappers transparent for reference resolution: `x as T`,
@@ -79,11 +55,6 @@ TS_CAST_WRAPPER_TYPES = frozenset(
 # The angle-bracket cast `<T>x`: transparent too, but its value is its LAST
 # named child (the first is the type, held in its type_arguments).
 TS_TYPE_ASSERTION = "type_assertion"
-# What a call receiver passes through without changing its type: parens,
-# `x!` and `x satisfies T` (issue #2890).
-TS_TYPE_KEEPING_WRAPPERS = frozenset(
-    {"parenthesized_expression", TS_NON_NULL_EXPRESSION, TS_SATISFIES_EXPRESSION}
-)
 
 # JS/TS ingest node types
 TS_PAIR = "pair"
@@ -133,7 +104,6 @@ TS_JS_FIELD_ARGUMENT = "argument"
 TS_FIELD_PATTERN = "pattern"
 TS_FIELD_PARAMETER = "parameter"
 TS_FIELD_INITIALIZER = "initializer"
-TS_MODULE = "module"
 TS_CLASS_BODY = "class_body"
 
 TS_PROPERTY_IDENTIFIER = "property_identifier"
@@ -161,36 +131,15 @@ TS_JS_FORMAL_PARAMETERS = "formal_parameters"
 # A class field in the JS grammar (`[k] = v` in a class body); TS spells it
 # public_field_definition. Its key sits in the `property` field.
 TS_JS_FIELD_DEFINITION = "field_definition"
-# The Symbol global: `Symbol('x')` / `Symbol.for('x')` mint the unique keys
-# that symbol-keyed member dispatch (issue #989) indexes.
-JS_SYMBOL_GLOBAL = "Symbol"
 
-# JS prototype property keywords
-JS_PROTOTYPE_KEYWORD = "prototype"
-JS_UTIL_MODULES = frozenset({"util", "node:util"})
 JS_OBJECT_NAME = "Object"
 # `Object.assign(module.exports, { Svc })` publishes the keys it copies.
 JS_OBJECT_ASSIGN_METHOD = "assign"
 # The other `Object` calls the CommonJS export reader models.
 JS_OBJECT_FREEZE_METHOD = "freeze"
 TS_JS_ASYNC_KEYWORD = "async"
-JS_EQUALITY_OPERATORS = frozenset({"===", "!==", "==", "!="})
 JS_ARGUMENTS_NAME = "arguments"
 
-CAPTURE_METHOD_NAME = "method_name"
-CAPTURE_METHOD_FUNCTION = "method_function"
-
-# JS prototype inheritance query
-JS_PROTOTYPE_INHERITANCE_QUERY = """
-[
-  (assignment_expression
-    left: (member_expression property: (property_identifier) @key
-      (#any-of? @key "prototype" "__proto__")))
-  (call_expression
-    function: (member_expression property: (property_identifier) @method
-      (#any-of? @method "inherits" "setPrototypeOf")))
-] @prototype_link
-"""
 
 # JS/TS control-flow node types + fields for the path-sensitive taint walk
 # (issue #714 follow-up). Each if/else, loop, and try branch is evaluated against
@@ -215,7 +164,6 @@ JS_AWAIT_IDENTIFIER = "await"
 # await_expression `await f` (issue #2930).
 TS_JS_AWAIT_EXPRESSION = "await_expression"
 TS_JS_UNARY_EXPRESSION = "unary_expression"
-TS_JS_PREFIXED_CALLEES = frozenset({TS_JS_AWAIT_EXPRESSION, TS_JS_UNARY_EXPRESSION})
 JS_OPERATOR_LOGICAL_AND = "&&"
 JS_OPERATOR_LOGICAL_OR = "||"
 # Short-circuit operators whose result IS one of the operands, so a
@@ -243,8 +191,6 @@ TS_JS_FOR_STATEMENT = "for_statement"
 TS_JS_FOR_IN_STATEMENT = "for_in_statement"
 TS_JS_TRY_STATEMENT = "try_statement"
 TS_JS_CATCH_CLAUSE = "catch_clause"
-# `(a, b)`: the comma operator; its value is the LAST operand.
-TS_JS_SEQUENCE_EXPRESSION = "sequence_expression"
 TS_JS_SWITCH_BODY = "switch_body"
 # `for (var x of xs)` hoists x to the function; only this `kind` widens the
 # loop binding's scope past the for statement itself.
@@ -255,78 +201,9 @@ FIELD_CONSEQUENCE = "consequence"
 
 # JS/TS module system node types
 TS_TYPE_ANNOTATION = "type_annotation"
-# TypeScript type-annotation shapes (issue #1303). Arrays and array-shaped
-# generics carry their element in the canonical `list[<element>]` marker,
-# which only for-of loop-variable inference unwraps.
-TS_ARRAY_TYPE = "array_type"
-TS_UNION_TYPE = "union_type"
 TS_TYPE_IDENTIFIER = "type_identifier"
-TS_NESTED_TYPE_IDENTIFIER = "nested_type_identifier"
-# What a TS `implements` or interface `extends` entry may name (issue #2560):
-# a bare type, or a namespace member (`r.Plain`). A generic_type (`Router<T>`)
-# names one of these through its `name` field.
-TS_HERITAGE_TYPE_NAME_TYPES = (TS_TYPE_IDENTIFIER, TS_NESTED_TYPE_IDENTIFIER)
-TS_JS_OPERATOR_OF = "of"
-TS_NULLISH_TYPE_TEXTS = frozenset({"null", "undefined"})
-TS_ARRAY_GENERIC_NAMES = frozenset(
-    {"Array", "ReadonlyArray", "Set", "Iterable", "IterableIterator"}
-)
-JS_LIST_TYPE_PREFIX = "list["
-# What a `return this` (or `: this`) hands back before the receiver it is
-# called on is known: an instance of the receiver's class from an instance
-# method, the receiver class itself from a static one. A hop on the class
-# itself reaches only its static members.
-JS_RECEIVER_INSTANCE = "this"
-JS_CLASS_VALUE_PREFIX = "typeof "
-JS_RECEIVER_CLASS = f"{JS_CLASS_VALUE_PREFIX}{JS_RECEIVER_INSTANCE}"
-TS_CHAIN_OPAQUE_CALLABLE_KEYWORDS = frozenset({"async", "*", "get", "set"})
-TS_ACCESSOR_KEYWORDS = frozenset({"get", "set"})
 TS_PARENTHESIZED_TYPE = "parenthesized_type"
-# `readonly T[]` (issue #3276).
-TS_READONLY_TYPE = "readonly_type"
-# The generic containers whose `xs[i]` is an element: indexable, unlike a
-# `Set` or an `Iterable` (issue #3276).
-TS_INDEXABLE_GENERIC_NAMES = frozenset({"Array", "ReadonlyArray"})
-# An `xs["length"]` index names the array's own property, not an element
-# (issue #3276).
-TS_PROPERTY_NAME_INDEX_TYPES = frozenset({TS_STRING, TS_TEMPLATE_STRING})
-# How deep a type alias may refer to another before the chain is abandoned:
-# `type A = B; type B = A` names nothing (issue #3276).
-TS_ALIAS_MAX_DEPTH = 8
 TS_FIELD_TYPE_ARGUMENTS = "type_arguments"
-TS_TYPE_DECLARATION_NODES = frozenset(
-    {
-        "class_declaration",
-        "abstract_class_declaration",
-        "interface_declaration",
-        "type_alias_declaration",
-        "enum_declaration",
-    }
-)
-# Utility types whose value has every member of their first type argument.
-TS_MEMBER_PRESERVING_UTILITY_TYPES = frozenset(
-    {"Readonly", "Partial", "Required", "NonNullable"}
-)
-# Utility types computing a type the declaration alone does not pin down:
-# `Pick`/`Omit` keep or drop keys, the rest map or extract. Their result may
-# or may not have a method, so they neither confirm nor rule out a binding.
-TS_UNSETTLED_UTILITY_TYPES = frozenset(
-    {
-        "Pick",
-        "Omit",
-        "Record",
-        "Exclude",
-        "Extract",
-        "ReturnType",
-        "InstanceType",
-        "Awaited",
-        "ThisType",
-        "NoInfer",
-    }
-)
-# Nullable, non-null and optional marks around a JSDoc type name.
-JSDOC_TYPE_MODIFIER_CHARS = "?!="
-JSDOC_ANY_TYPES = frozenset({"*", "?", "any", "unknown"})
 TS_JS_WITH_STATEMENT = "with_statement"
 TS_CLASS_STATIC_BLOCK = "class_static_block"
 TS_OBJECT_PATTERN = "object_pattern"
@@ -376,13 +253,6 @@ JS_MODULE_KEYWORD = "module"
 # reassigned, which is what lets a request URL fold its value (issue #2521).
 JS_CONST_KEYWORD = "const"
 
-JS_EXPORT_TYPE_COMMONJS_MODULE = "CommonJS Module Export"
-
-
-CAPTURE_MODULE_OBJ = "module_obj"
-CAPTURE_EXPORTS_PROP = "exports_prop"
-CAPTURE_EXPORT_NAME = "export_name"
-CAPTURE_EXPORT_FUNCTION = "export_function"
 
 # Inline-function evaluation checks (PR #2058).
 TS_JS_YIELD_EXPRESSION = "yield_expression"

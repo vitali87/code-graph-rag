@@ -135,6 +135,16 @@ fn a_signature_or_an_overloaded_implementation_has_no_positional_list() {
 }
 
 #[test]
+fn a_rest_parameter_a_damaged_list_gives_a_default_keeps_its_spelling() {
+    let source = "function on(...fn, 'next' = own, go) {}\n";
+    let found = props_of(Grammar::JavaScript, source, "function_declaration");
+    assert_eq!(
+        value(&found, POSITIONAL_PARAMS),
+        Some(&Value::List(vec!["...fn?".to_owned(), "go".to_owned()]))
+    );
+}
+
+#[test]
 fn an_implementation_with_no_doc_takes_its_first_signatures() {
     let source = "/** first */\nfunction f(a: string): void;\n/** second */\nfunction f(a: number): void;\nfunction f(a: any) {}\n";
     let found = props_of(Grammar::TypeScript, source, "function_declaration");

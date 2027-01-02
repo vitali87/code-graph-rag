@@ -1,0 +1,51 @@
+definition	demo.a.Four	{"label":"Class"}
+definition	demo.a.Four.three	{"label":"Method"}
+definition	demo.a.Joined	{"label":"Class"}
+definition	demo.a.Joined.two	{"label":"Method"}
+definition	demo.a.One	{"label":"Class"}
+definition	demo.a.One.m	{"label":"Method"}
+definition	demo.a.Three	{"label":"Class"}
+definition	demo.a.Three.three	{"label":"Method"}
+definition	demo.a.Two	{"label":"Class"}
+definition	demo.a.Two.three	{"label":"Method"}
+definition	demo.a.Two.two	{"label":"Method"}
+inherits	demo.a.Four	["demo.a.Joined"]
+inherits	demo.a.Joined	["demo.a.One"]
+inherits	demo.a.Three	["demo.a.Joined"]
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	Four	["demo.a.Four"]
+simple_name	Joined	["demo.a.Joined"]
+simple_name	One	["demo.a.One"]
+simple_name	Three	["demo.a.Three"]
+simple_name	Two	["demo.a.Two"]
+simple_name	m	["demo.a.One.m"]
+simple_name	three	["demo.a.Four.three","demo.a.Three.three","demo.a.Two.three"]
+simple_name	two	["demo.a.Joined.two","demo.a.Two.two"]
+E	CALLS	Method	"demo.a.One.m"	Method	"demo.a.Joined.two"	{"arg_count":0,"col":23,"end_col":28,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Four"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Joined"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.One"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Three"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Two"	{}
+E	DEFINES_METHOD	Class	"demo.a.Four"	Method	"demo.a.Four.three"	{}
+E	DEFINES_METHOD	Class	"demo.a.Joined"	Method	"demo.a.Joined.two"	{}
+E	DEFINES_METHOD	Class	"demo.a.One"	Method	"demo.a.One.m"	{}
+E	DEFINES_METHOD	Class	"demo.a.Three"	Method	"demo.a.Three.three"	{}
+E	DEFINES_METHOD	Class	"demo.a.Two"	Method	"demo.a.Two.three"	{}
+E	DEFINES_METHOD	Class	"demo.a.Two"	Method	"demo.a.Two.two"	{}
+E	INHERITS	Class	"demo.a.Four"	Class	"demo.a.Joined"	{"base_index":0,"col":19,"end_col":25,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.a.Joined"	Class	"demo.a.One"	{"base_index":0,"col":21,"end_col":24,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.a.Three"	Class	"demo.a.Joined"	{"base_index":0,"col":20,"end_col":26,"end_line":4,"line":4}
+N	Class	"demo.a.Four"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:4fdef89bbc68ccf66d171c5f29613ed1661e13f28cd0a7ec2e0f36d005f7288d","decorators":[],"end_line":5,"is_exported":true,"modifiers":["extends"],"name":"Four","path":"a.js","start_col":0,"start_line":5}
+N	Class	"demo.a.Joined"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:c54fcac91e335ec0abb7a98ac1c414ef7f1c9190846ce215a7a648989ce06a7c","decorators":[],"end_line":3,"is_exported":true,"modifiers":["extends"],"name":"Joined","path":"a.js","start_col":0,"start_line":3}
+N	Class	"demo.a.One"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:5e96abe3991cf7e7cd167473a7b128d23e046d6f17f12b384b62457c1bfb2a45","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"One","path":"a.js","start_col":0,"start_line":1}
+N	Class	"demo.a.Three"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:6c15bd98386ff106a1b04b08f30005e44c1147204ab0f500d9964e41a2f2ec2d","decorators":[],"end_line":4,"is_exported":true,"modifiers":["extends"],"name":"Three","path":"a.js","start_col":0,"start_line":4}
+N	Class	"demo.a.Two"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:4e3cc6a8415d99de72ad25eea5ffd13975d6f40a2e4024cc606474ab50044aec","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Two","path":"a.js","start_col":0,"start_line":2}
+N	Method	"demo.a.Four.three"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:93bb6fad89e0d085c3ae434100c961657020b7e90d7ab2ca9981b02b8798fd71","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"three","name_start_col":28,"name_start_line":5,"param_types":[],"path":"a.js","positional_params":[],"start_col":28,"start_line":5}
+N	Method	"demo.a.Joined.two"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:717351668fa3b162d69256351825270cc20a26a8f79aa6ca2033669f3fd98c14","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"two","name_start_col":27,"name_start_line":3,"param_types":[],"path":"a.js","positional_params":[],"start_col":27,"start_line":3}
+N	Method	"demo.a.One.m"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:a961a204ed04fb9d64272f00421077d559431e330221a625320ac2d77b7713f8","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"0df03f308fcd0414","ast_fingerprint_nodes":19,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"m","name_start_col":12,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":12,"start_line":1}
+N	Method	"demo.a.Three.three"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:93bb6fad89e0d085c3ae434100c961657020b7e90d7ab2ca9981b02b8798fd71","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"three","name_start_col":29,"name_start_line":4,"param_types":[],"path":"a.js","positional_params":[],"start_col":29,"start_line":4}
+N	Method	"demo.a.Two.three"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:93bb6fad89e0d085c3ae434100c961657020b7e90d7ab2ca9981b02b8798fd71","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"three","name_start_col":21,"name_start_line":2,"param_types":[],"path":"a.js","positional_params":[],"start_col":21,"start_line":2}
+N	Method	"demo.a.Two.two"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:717351668fa3b162d69256351825270cc20a26a8f79aa6ca2033669f3fd98c14","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"two","name_start_col":12,"name_start_line":2,"param_types":[],"path":"a.js","positional_params":[],"start_col":12,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"f60112f21d070fff1f1165791e77220b194558e062451f8ae98d24d9fb12f0cd","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}

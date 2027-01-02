@@ -1,5 +1,7 @@
 use std::fs;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::{md5_file, Engine};
 
@@ -8,8 +10,14 @@ use super::{md5_file, Engine};
 pub(super) struct Scratch(pub(super) PathBuf);
 
 impl Scratch {
+    /// A folder no other test has, whatever its `name`: tests run side by
+    /// side, and two that took one name wrote over each other's files.
     pub(super) fn new(name: &str) -> Scratch {
-        let dir = std::env::temp_dir().join(format!("cgr-engine-{name}-{}", std::process::id()));
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static TAKEN: AtomicUsize = AtomicUsize::new(0);
+        let number = TAKEN.fetch_add(1, Ordering::Relaxed);
+        let process = std::process::id();
+        let dir = std::env::temp_dir().join(format!("cgr-engine-{name}-{process}-{number}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         Scratch(dir)
@@ -119,6 +127,75 @@ fn a_small_batch_runs_on_the_calling_thread_and_a_large_one_on_the_pool() {
             assert_eq!(engine.all_of(&items, below), pooled.all_of(&items, below));
         }
     }
+}
+
+#[test]
+fn results_are_taken_one_by_one_in_the_items_order() {
+    let engine = Engine::new(2).unwrap();
+    let pooled = Engine::always_pooled(3).unwrap();
+    let work = |&i: &usize| {
+        // The first of every ten comes last of those worked on beside it.
+        if i % 10 == 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        i * 7 % 13
+    };
+    for size in BATCH_SIZES {
+        let items: Vec<usize> = (0..size).collect();
+        let expected: Vec<(usize, usize)> = items.iter().map(|i| (*i, work(i))).collect();
+        for engine in [&engine, &pooled] {
+            let caller = std::thread::current().id();
+            let mut taken = Vec::new();
+            let ended = engine.each_ordered(&items, work, |&item, result| {
+                assert_eq!(std::thread::current().id(), caller);
+                taken.push((item, result));
+                Ok::<(), ()>(())
+            });
+            assert_eq!((ended, &taken), (Ok(()), &expected), "{size} items");
+        }
+    }
+}
+
+#[test]
+fn an_error_in_taking_a_result_ends_the_work_there() {
+    for engine in [Engine::new(2).unwrap(), Engine::always_pooled(2).unwrap()] {
+        for size in [5, 1000] {
+            let items: Vec<usize> = (0..size).collect();
+            let mut taken = 0;
+            let ended = engine.each_ordered(
+                &items,
+                |&i| i,
+                |_, i| {
+                    taken += 1;
+                    if i == 3 {
+                        Err("full")
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert_eq!((ended, taken), (Err("full"), 4), "{size} items");
+        }
+    }
+}
+
+#[test]
+fn a_panic_in_the_work_reaches_the_caller() {
+    let engine = Engine::always_pooled(2).unwrap();
+    let items: Vec<usize> = (0..100).collect();
+    let mut taken = 0;
+    let ended = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        engine.each_ordered(
+            &items,
+            |&i| assert!(i != 40, "a broken file"),
+            |_, ()| {
+                taken += 1;
+                Ok::<(), ()>(())
+            },
+        )
+    }));
+    assert!(ended.is_err());
+    assert_eq!(taken, 40);
 }
 
 /// A repository whose batches are `size` long: that many files in the

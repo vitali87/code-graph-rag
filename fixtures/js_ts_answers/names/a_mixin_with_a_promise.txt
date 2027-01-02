@@ -1,0 +1,51 @@
+definition	demo.a.Base	{"label":"Class"}
+definition	demo.a.Base.go	{"label":"Method"}
+definition	demo.a.Both	{"label":"Class"}
+definition	demo.a.Mix	{"label":"Class"}
+definition	demo.a.Mix.m	{"label":"Method"}
+definition	demo.a.Other	{"label":"Class"}
+definition	demo.a.Other.go	{"label":"Method"}
+definition	demo.a.Other.run	{"label":"Method"}
+definition	demo.a.Runs	{"label":"Interface"}
+definition	demo.a.Runs.run	{"label":"Method"}
+inherits	demo.a.Both	["demo.a.Mix"]
+inherits	demo.a.Mix	["demo.a.Base"]
+inherits	demo.a.Other	["demo.a.Mix"]
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	Base	["demo.a.Base"]
+simple_name	Both	["demo.a.Both"]
+simple_name	Mix	["demo.a.Mix"]
+simple_name	Other	["demo.a.Other"]
+simple_name	Runs	["demo.a.Runs"]
+simple_name	go	["demo.a.Base.go","demo.a.Other.go"]
+simple_name	m	["demo.a.Mix.m"]
+simple_name	run	["demo.a.Other.run","demo.a.Runs.run"]
+E	CALLS	Method	"demo.a.Mix.m"	Method	"demo.a.Other.go"	{"arg_count":0,"col":48,"end_col":52,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Method	"demo.a.Mix.m"	Method	"demo.a.Other.run"	{"arg_count":0,"col":36,"end_col":41,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Base"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Both"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Mix"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Other"	{}
+E	DEFINES	Module	"demo.a"	Interface	"demo.a.Runs"	{}
+E	DEFINES_METHOD	Class	"demo.a.Base"	Method	"demo.a.Base.go"	{}
+E	DEFINES_METHOD	Class	"demo.a.Mix"	Method	"demo.a.Mix.m"	{}
+E	DEFINES_METHOD	Class	"demo.a.Other"	Method	"demo.a.Other.go"	{}
+E	DEFINES_METHOD	Class	"demo.a.Other"	Method	"demo.a.Other.run"	{}
+E	DEFINES_METHOD	Interface	"demo.a.Runs"	Method	"demo.a.Runs.run"	{}
+E	IMPLEMENTS	Class	"demo.a.Both"	Interface	"demo.a.Runs"	{"col":34,"end_col":38,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.a.Both"	Class	"demo.a.Mix"	{"base_index":0,"col":19,"end_col":22,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.a.Mix"	Class	"demo.a.Base"	{"base_index":0,"col":18,"end_col":22,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.a.Other"	Class	"demo.a.Mix"	{"base_index":0,"col":20,"end_col":23,"end_line":5,"line":5}
+E	OVERRIDES	Method	"demo.a.Other.go"	Method	"demo.a.Base.go"	{}
+N	Class	"demo.a.Base"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:bebc613a45cacd1b2304ddc6437d8f1afb9777846d8097e477ff808361317b43","decorators":[],"end_line":2,"is_exported":true,"modifiers":["abstract"],"name":"Base","path":"a.ts","start_col":0,"start_line":2}
+N	Class	"demo.a.Both"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:9854af45a02fef04ac5a490e30a029fed6cb405213e4e8c466bc8d5956db717a","decorators":[],"end_line":4,"is_exported":true,"modifiers":["implements"],"name":"Both","path":"a.ts","start_col":0,"start_line":4}
+N	Class	"demo.a.Mix"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:6c7b3250228730df67cec3eaaabc689432e3b0050887ab2834fca14cc6b03737","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Mix","path":"a.ts","start_col":0,"start_line":3}
+N	Class	"demo.a.Other"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:90bbb992fccd4af55f342b0b1272dd722c569703eba3e154cdea76e65a3cb777","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Other","path":"a.ts","start_col":0,"start_line":5}
+N	Interface	"demo.a.Runs"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:79076317e1683a659c4b1c6a5029734eef46fea7655a8ac18b7e220961c7b8d6","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Runs","path":"a.ts","start_col":0,"start_line":1}
+N	Method	"demo.a.Base.go"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:1ffd3093da6a67e822521c250c028352e4d2d4df0e2ebb3abb57d801e17a3209","decorators":[],"end_line":2,"is_exported":true,"modifiers":["abstract"],"name":"go","name_start_col":31,"name_start_line":2,"param_types":[],"path":"a.ts","return_type":"void","start_col":22,"start_line":2}
+N	Method	"demo.a.Mix.m"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:af86f8ecc682558edb62d5a37594f6227b16cf623c11f6f0fcd5c7bd7e078563","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"23264cc492caef2d","ast_fingerprint_nodes":13,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"m","name_start_col":25,"name_start_line":3,"param_types":[],"path":"a.ts","positional_params":[],"start_col":25,"start_line":3}
+N	Method	"demo.a.Other.go"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:2737259ca053058affc7b31a3bc541e6c0d02487619038881b5a81c2d007de87","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"go","name_start_col":35,"name_start_line":5,"param_types":[],"path":"a.ts","positional_params":[],"start_col":35,"start_line":5}
+N	Method	"demo.a.Other.run"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:57d82263a017231af2cc1d4b8a0556d63a456b762a3192c3009acaae12da304c","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"run","name_start_col":26,"name_start_line":5,"param_types":[],"path":"a.ts","positional_params":[],"start_col":26,"start_line":5}
+N	Method	"demo.a.Runs.run"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:a92d09260edf1cc4dffa46b223cea9d7e48270354c5fdbf8dbe89f2decaac23c","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"run","name_start_col":17,"name_start_line":1,"param_types":[],"path":"a.ts","return_type":"void","start_col":17,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"c140af6dc83f339159b835b3bf272192b00df107c28594e3dca17e07fa9100b2","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}

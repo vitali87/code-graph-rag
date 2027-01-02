@@ -1,0 +1,28 @@
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.own	{"label":"Function"}
+definition	demo.dom.make	{"label":"Function"}
+imports	demo.a	{"*demo.dom":"demo.dom","make":"demo.gone.make"}
+js_export	demo.dom	{"binding":"demo.dom.make","kind":"local","name":"make"}
+js_star_export	demo.a	["demo.dom"]
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.dom	{"language":"typescript","path":"dom.ts"}
+simple_name	f	["demo.a.f"]
+simple_name	make	["demo.dom.make"]
+simple_name	own	["demo.a.own"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.a.own"	{"arg_count":0,"col":15,"end_col":20,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.dom.make"	{"arg_count":0,"col":22,"end_col":30,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.dom.make"	{"arg_count":0,"col":32,"end_col":38,"end_line":5,"heuristic_kind":"wildcard_import","kwarg_names":[],"line":5,"resolution":"heuristic"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.dom"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.own"	{}
+E	DEFINES	Module	"demo.dom"	Function	"demo.dom.make"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.shared"	{}
+E	IMPORTS	Module	"demo.a"	Module	"demo.dom"	{"col":0,"end_col":22,"end_line":2,"imported_name":"*","line":2}
+E	REFERENCES	Module	"demo.a"	Function	"demo.dom.make"	{"col":15,"end_col":19,"end_line":3,"heuristic_kind":"wildcard_import","line":3,"resolution":"heuristic"}
+N	Constant	"demo.a.shared"	{"absolute_path":"<root>/a.ts","name":"shared","path":"a.ts","start_col":6,"start_line":3,"value":"make"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:4803bbdc066c19ef52a44062c7333b60a87e77021077a112a69e2eb531ad4ed9","ast_branch_fingerprints":[],"ast_fingerprint":"3dbff45707c53c4e","ast_fingerprint_nodes":13,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":5,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.a.own"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:816f23c2b27e7c2b45d1903e6425dfa5d0ea3aa60a451a65878e258bc1120f62","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"own","name_start_col":9,"name_start_line":4,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":4}
+N	Function	"demo.dom.make"	{"absolute_path":"<root>/dom.ts","anchor_hash":"ah1:f975ebaa6632fe025a20ce1778eb49735833bbca49243b9501ca1a160ffb5b4e","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"make","name_start_col":16,"name_start_line":1,"param_types":[],"path":"dom.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"44b06481330d5406645e7604556cb93359f0c8cab260dd3e1c105b4c14622e38","name":"a.ts","path":"a.ts","unresolved_references":["demo.gone.make"],"unresolved_specifiers":["./gone"]}
+N	Module	"demo.dom"	{"absolute_path":"<root>/dom.ts","flow_covered":true,"interface_fingerprint":"2aa6d4a5655b59e9c8000470ab426551de0c6bfc77c2f294aed171d88edd816d","name":"dom.ts","path":"dom.ts","unresolved_references":[],"unresolved_specifiers":[]}

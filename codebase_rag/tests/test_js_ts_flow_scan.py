@@ -26,10 +26,10 @@ from codebase_rag.parsers.callable_flow_scope import (
     engine_file_flow,
 )
 from codebase_rag.parsers.utils import sorted_captures
-from codebase_rag.tests.js_ts_calls_harness import SELECTION, damaged, written_repo
+from codebase_rag.tests.js_ts_calls_harness import damaged, written_repo
 from codebase_rag.tests.js_ts_engine_corpus import written_snippets
+from codebase_rag.tests.js_ts_flow_corners import generated_files
 from codebase_rag.tests.test_go_engine_incremental import Synced
-from codebase_rag.tests.test_js_ts_engine_flow import _generated
 from codebase_rag.types_defs import EngineFlowScan
 from codebase_rag.utils.source_encoding import grammar_bytes
 
@@ -54,7 +54,6 @@ _LANGUAGES = {
 _SEEDS = (6101, 6102)
 _GENERATED = 40
 _DAMAGED = 400
-_PYTHON = ",".join(f"{language}=python" for language in sorted(cs.JS_TS_LANGUAGES))
 # How many differences a failure shows.
 _SHOWN = 3
 
@@ -206,7 +205,7 @@ def test_a_function_goes_by_the_name_the_graph_holds_it_under(
     # that defines a name, by these. One the graph names by its position may
     # go by another name here: an edge into such a one always counts.
     repo = written_repo(tmp_path / "repo", {name: _SOURCES[name]})
-    graph = Synced(repo, tmp_path, spec=_PYTHON).graph
+    graph = Synced(repo, tmp_path).graph
     nodes = [line.split("\t") for line in graph if line.startswith("N\t")]
     functions = [
         json.loads(qualified_name).rpartition(cs.SEPARATOR_DOT)[2]
@@ -231,7 +230,7 @@ def test_on_every_source_the_tests_write() -> None:
 
 @pytest.mark.parametrize("seed", _SEEDS)
 def test_on_generated_files(seed: int) -> None:
-    assert _assert_same(_generated(seed, _GENERATED)) > 200
+    assert _assert_same(generated_files(seed, _GENERATED)) > 200
 
 
 def test_on_damaged_sources() -> None:
@@ -288,12 +287,9 @@ _FLOW_REPO = {
 }
 
 
-def test_a_sync_reads_its_files_on_the_engine_and_plans_as_python_does(
+def test_a_sync_reads_its_files_on_the_engine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The same edit with the engine's read, with an engine from before it, and
-    # with the family on Python: the three re-parse the same files, and only
-    # the first reads them on the engine.
     batches: list[int] = []
     read: Callable[
         [Sequence[tuple[str, cs.SupportedLanguage, bytes]]],
@@ -306,23 +302,13 @@ def test_a_sync_reads_its_files_on_the_engine_and_plans_as_python_does(
         batches.append(len(sources))
         return read(sources)
 
-    def planned(name: str, spec: str, is_read: bool) -> set[str]:
-        monkeypatch.setattr(js_ts_engine, "reads_flow", lambda: is_read)
-        repo = written_repo(tmp_path / name / "repo", _FLOW_REPO)
-        synced = Synced(repo, tmp_path / name, spec=spec)
-        batches.clear()
-        # What it exports changes, so the files that call into it join.
-        written_repo(repo, {"util.ts": "export function log(text: any) {}\n"})
-        synced.run()
-        assert synced.held is not None
-        return set(synced.held._reparsed_file_keys)
-
+    repo = written_repo(tmp_path / "repo", _FLOW_REPO)
+    synced = Synced(repo, tmp_path / "run")
     monkeypatch.setattr(js_ts_engine, "js_ts_flow_scans", counted)
-    on_the_engine = planned("engine", SELECTION, is_read=True)
-    assert sum(batches) > 0
-    assert planned("before", SELECTION, is_read=False) == on_the_engine
-    assert batches == []
-    assert planned("python", _PYTHON, is_read=True) == on_the_engine
-    assert batches == []
+    # What it exports changes, so the files that call into it join.
+    written_repo(repo, {"util.ts": "export function log(text: any) {}\n"})
+    synced.run()
 
-    assert on_the_engine >= set(_FLOW_REPO) - {"reader.ts"}
+    assert sum(batches) > 0
+    assert synced.held is not None
+    assert set(synced.held._reparsed_file_keys) >= set(_FLOW_REPO) - {"reader.ts"}

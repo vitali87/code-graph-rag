@@ -1,0 +1,48 @@
+definition	demo.app.X	{"label":"Class"}
+definition	demo.app.Y	{"label":"Class"}
+definition	demo.app.Z	{"label":"Class"}
+definition	demo.barrel.own	{"label":"Function"}
+definition	demo.lib.a.B	{"label":"Class"}
+definition	demo.lib.a.C	{"label":"Function"}
+imports	demo.app	{"A":"demo.Card.vue.A","D":"demo.Card.vue.D","F":"demo.Card.vue.F","b":"demo.Card.vue"}
+imports	demo.barrel	{"A":"demo.lib.a.B","C":"demo.lib.a.C","F":"demo.lib.a.A"}
+inherits	demo.app.X	["demo.Card.vue.A"]
+inherits	demo.app.Y	["demo.lib.a.B"]
+inherits	demo.app.Z	["F"]
+js_export	demo.barrel	{"binding":"demo.barrel.own","kind":"local","name":"own"}
+js_export	demo.barrel	{"binding":"demo.lib.a.A","kind":"reexport","name":"F"}
+js_export	demo.lib.a	{"binding":"demo.lib.a.B","kind":"local","name":"B"}
+js_export	demo.lib.a	{"binding":"demo.lib.a.C","kind":"local","name":"C"}
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.barrel	{"language":"typescript","path":"barrel.ts"}
+module	demo.lib.a	{"language":"typescript","path":"lib/a.ts"}
+simple_name	B	["demo.lib.a.B"]
+simple_name	C	["demo.lib.a.C"]
+simple_name	X	["demo.app.X"]
+simple_name	Y	["demo.app.Y"]
+simple_name	Z	["demo.app.Z"]
+simple_name	own	["demo.barrel.own"]
+E	CONTAINS_MODULE	Folder	"<root>/lib"	Module	"demo.lib.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.barrel"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.X"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.Y"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.Z"	{}
+E	DEFINES	Module	"demo.barrel"	Function	"demo.barrel.own"	{}
+E	DEFINES	Module	"demo.lib.a"	Class	"demo.lib.a.B"	{}
+E	DEFINES	Module	"demo.lib.a"	Function	"demo.lib.a.C"	{}
+E	IMPORTS	Module	"demo.barrel"	Module	"demo.lib.a"	{"alias":"A","col":0,"end_col":36,"end_line":1,"imported_name":"B","line":1}
+E	IMPORTS	Module	"demo.barrel"	Module	"demo.lib.a"	{"alias":"C","col":0,"end_col":36,"end_line":1,"imported_name":"C","line":1}
+E	IMPORTS	Module	"demo.barrel"	Module	"demo.lib.a"	{"alias":"F","col":0,"end_col":33,"end_line":4,"imported_name":"A","line":4}
+E	INHERITS	Class	"demo.app.Y"	Class	"demo.lib.a.B"	{"base_index":0,"col":16,"end_col":19,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.app.Z"	ExternalModule	"F"	{"base_index":0,"col":16,"end_col":17,"end_line":5,"line":5}
+N	Class	"demo.app.X"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:d5dee595268d283b40eba1a9805d81a4b96a32486e28e77b83f73e82e79e8546","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"X","path":"app.ts","start_col":0,"start_line":3}
+N	Class	"demo.app.Y"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:00996881d0865a85ad0ef232c1045729d2841ad6224a052408e26ed1e1616519","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"Y","path":"app.ts","start_col":0,"start_line":4}
+N	Class	"demo.app.Z"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:0e59b023c2d71201d567483dbb59da649ff11b95c3e829fee7580fab6985615e","decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"Z","path":"app.ts","start_col":0,"start_line":5}
+N	Class	"demo.lib.a.B"	{"absolute_path":"<root>/lib/a.ts","anchor_hash":"ah1:13fb3ee1ea789659e3957cf1c8706a9eba3de475288fec5481a7221c3f3a196f","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"B","path":"lib/a.ts","start_col":7,"start_line":1}
+N	ExternalModule	"F"	{"name":"F","path":"F"}
+N	Function	"demo.barrel.own"	{"absolute_path":"<root>/barrel.ts","anchor_hash":"ah1:816f23c2b27e7c2b45d1903e6425dfa5d0ea3aa60a451a65878e258bc1120f62","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"own","name_start_col":16,"name_start_line":5,"param_types":[],"path":"barrel.ts","positional_params":[],"start_col":7,"start_line":5}
+N	Function	"demo.lib.a.C"	{"absolute_path":"<root>/lib/a.ts","anchor_hash":"ah1:f4771b8fcf3c46cc9b00ff671d7dd464086db55ec3b10d722918fbfa4cb3892e","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"C","name_start_col":16,"name_start_line":2,"param_types":[],"path":"lib/a.ts","positional_params":[],"start_col":7,"start_line":2}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"cc6f9f1d953ff833ba85abbb1a412a553f13879c0e09ccd9c94215b5eaae55e0","name":"app.ts","path":"app.ts","unresolved_references":["A","demo.Card.vue","demo.Card.vue.A","demo.Card.vue.D","demo.Card.vue.F"],"unresolved_specifiers":[]}
+N	Module	"demo.barrel"	{"absolute_path":"<root>/barrel.ts","flow_covered":true,"interface_fingerprint":"f2a9426ff17105fa59580b073fdd9ecadab76cba23dcbff20617a747f47917ca","name":"barrel.ts","path":"barrel.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lib.a"	{"absolute_path":"<root>/lib/a.ts","flow_covered":true,"interface_fingerprint":"a316077be78e41b27a1aca805c99d5dc5363a7cfc48a33b0a33182b3c7ba624e","name":"a.ts","path":"lib/a.ts","unresolved_references":[],"unresolved_specifiers":[]}

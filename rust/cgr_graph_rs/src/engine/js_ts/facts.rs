@@ -170,13 +170,16 @@ const TS_KEYWORDS: [&str; 5] = [
 /// callable's Parameter nodes, `fields` each class's and interface's Field
 /// nodes, `variants` (`enum_variants`) each enum's EnumVariant nodes,
 /// `constants` each module's Constant nodes, with how many characters a
-/// value may have to be kept (`cs.CONSTANT_VALUE_MAX_CHARS`).
+/// value may have to be kept (`cs.CONSTANT_VALUE_MAX_CHARS`). And what it is
+/// asked to leave out: `no_local_methods`, the methods of a class in a
+/// function's body (`CGR_CAPTURE_LOCAL_DEFINITIONS=false`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Groups {
     pub parameters: bool,
     pub fields: bool,
     pub variants: bool,
     pub constants: Option<usize>,
+    pub no_local_methods: bool,
 }
 
 /// One parameter as the source declares it (`DeclaredParameter`).

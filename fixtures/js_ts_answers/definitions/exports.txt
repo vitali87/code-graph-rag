@@ -1,0 +1,140 @@
+definition	demo.g.Abs	{"label":"Class"}
+definition	demo.g.Abs.a	{"label":"Method"}
+definition	demo.g.Abs.b	{"label":"Method"}
+definition	demo.g.Cjs	{"label":"Class"}
+definition	demo.g.Cjs.k	{"label":"Method"}
+definition	demo.g.Decl	{"label":"Class"}
+definition	demo.g.amb	{"label":"Function"}
+definition	demo.g.helper	{"label":"Function"}
+definition	demo.g.notExported	{"label":"Function"}
+definition	demo.g.notExported2	{"label":"Function"}
+definition	demo.g.other	{"label":"Function"}
+definition	demo.g.x	{"label":"Class"}
+definition	demo.g.x.m	{"label":"Method"}
+definition	demo.h.Outer	{"label":"Class"}
+definition	demo.h.Outer.Proxy	{"label":"Class"}
+definition	demo.h.Outer.Proxy.pm	{"label":"Method"}
+definition	demo.h.Outer.Proxy.pm.cb	{"label":"Function"}
+definition	demo.h.Outer.arrow	{"label":"Method"}
+definition	demo.h.Outer.arrow.inArrow	{"label":"Function"}
+definition	demo.h.Outer.field	{"label":"Method"}
+definition	demo.h.first	{"label":"Function"}
+definition	demo.h.named	{"label":"Function"}
+definition	demo.h.nested	{"label":"Function"}
+definition	demo.h.nested.deeper	{"label":"Function"}
+definition	demo.h.nested.deeper.deepest	{"label":"Function"}
+definition	demo.h.same	{"label":"Function"}
+definition	demo.h.viaVar	{"label":"Function"}
+js_default_export	demo.g	{"binding":"demo.g.notExported2"}
+js_export	demo.g	{"binding":"demo.g.Decl","kind":"local","name":"Decl"}
+js_export	demo.g	{"binding":"demo.g.helper","kind":"local","name":"h"}
+js_export	demo.g	{"binding":"demo.g.notExported2","kind":"local","name":"default"}
+js_export	demo.g	{"binding":"demo.g.other","kind":"local","name":"other"}
+module	demo.g	{"language":"typescript","path":"g.ts"}
+module	demo.h	{"language":"javascript","path":"h.js"}
+simple_name	Abs	["demo.g.Abs"]
+simple_name	Cjs	["demo.g.Cjs"]
+simple_name	Decl	["demo.g.Decl"]
+simple_name	Outer	["demo.h.Outer"]
+simple_name	Proxy	["demo.h.Outer.Proxy"]
+simple_name	a	["demo.g.Abs.a"]
+simple_name	amb	["demo.g.amb"]
+simple_name	arrow	["demo.h.Outer.arrow"]
+simple_name	b	["demo.g.Abs.b"]
+simple_name	cb	["demo.h.Outer.Proxy.pm.cb"]
+simple_name	deeper	["demo.h.nested.deeper"]
+simple_name	deepest	["demo.h.nested.deeper.deepest"]
+simple_name	field	["demo.h.Outer.field"]
+simple_name	first	["demo.h.first"]
+simple_name	helper	["demo.g.helper"]
+simple_name	inArrow	["demo.h.Outer.arrow.inArrow"]
+simple_name	k	["demo.g.Cjs.k"]
+simple_name	m	["demo.g.x.m"]
+simple_name	named	["demo.h.named"]
+simple_name	nested	["demo.h.nested"]
+simple_name	notExported	["demo.g.notExported"]
+simple_name	notExported2	["demo.g.notExported2"]
+simple_name	other	["demo.g.other"]
+simple_name	pm	["demo.h.Outer.Proxy.pm"]
+simple_name	same	["demo.h.same"]
+simple_name	viaVar	["demo.h.viaVar"]
+simple_name	x	["demo.g.x"]
+ts_overload	demo.g	[268]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.g"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.h"	{}
+E	DEFINES	Function	"demo.h.nested"	Function	"demo.h.nested.deeper"	{}
+E	DEFINES	Function	"demo.h.nested.deeper"	Function	"demo.h.nested.deeper.deepest"	{}
+E	DEFINES	Method	"demo.h.Outer.Proxy.pm"	Function	"demo.h.Outer.Proxy.pm.cb"	{}
+E	DEFINES	Module	"demo.g"	Class	"demo.g.Abs"	{}
+E	DEFINES	Module	"demo.g"	Class	"demo.g.Cjs"	{}
+E	DEFINES	Module	"demo.g"	Class	"demo.g.Decl"	{}
+E	DEFINES	Module	"demo.g"	Class	"demo.g.x"	{}
+E	DEFINES	Module	"demo.g"	Function	"demo.g.amb"	{}
+E	DEFINES	Module	"demo.g"	Function	"demo.g.helper"	{}
+E	DEFINES	Module	"demo.g"	Function	"demo.g.notExported"	{}
+E	DEFINES	Module	"demo.g"	Function	"demo.g.notExported2"	{}
+E	DEFINES	Module	"demo.g"	Function	"demo.g.other"	{}
+E	DEFINES	Module	"demo.h"	Class	"demo.h.Outer"	{}
+E	DEFINES	Module	"demo.h"	Class	"demo.h.Outer.Proxy"	{}
+E	DEFINES	Module	"demo.h"	Function	"demo.h.Outer.arrow.inArrow"	{}
+E	DEFINES	Module	"demo.h"	Function	"demo.h.first"	{}
+E	DEFINES	Module	"demo.h"	Function	"demo.h.named"	{}
+E	DEFINES	Module	"demo.h"	Function	"demo.h.nested"	{}
+E	DEFINES	Module	"demo.h"	Function	"demo.h.same"	{}
+E	DEFINES	Module	"demo.h"	Function	"demo.h.viaVar"	{}
+E	DEFINES_CONSTANT	Module	"demo.g"	Constant	"demo.g.x"	{}
+E	DEFINES_CONSTANT	Module	"demo.h"	Constant	"demo.h.nested"	{}
+E	DEFINES_CONSTANT	Module	"demo.h"	Constant	"demo.h.same"	{}
+E	DEFINES_CONSTANT	Module	"demo.h"	Constant	"demo.h.viaVar"	{}
+E	DEFINES_METHOD	Class	"demo.g.Abs"	Method	"demo.g.Abs.a"	{}
+E	DEFINES_METHOD	Class	"demo.g.Abs"	Method	"demo.g.Abs.b"	{}
+E	DEFINES_METHOD	Class	"demo.g.Cjs"	Method	"demo.g.Cjs.k"	{}
+E	DEFINES_METHOD	Class	"demo.g.x"	Method	"demo.g.x.m"	{}
+E	DEFINES_METHOD	Class	"demo.h.Outer"	Method	"demo.h.Outer.arrow"	{}
+E	DEFINES_METHOD	Class	"demo.h.Outer"	Method	"demo.h.Outer.field"	{}
+E	DEFINES_METHOD	Class	"demo.h.Outer.Proxy"	Method	"demo.h.Outer.Proxy.pm"	{}
+E	HAS_FIELD	Class	"demo.h.Outer"	Field	"demo.h.Outer.Proxy"	{}
+E	HAS_FIELD	Class	"demo.h.Outer"	Field	"demo.h.Outer.arrow"	{}
+E	HAS_FIELD	Class	"demo.h.Outer"	Field	"demo.h.Outer.field"	{}
+E	HAS_PARAMETER	Function	"demo.g.amb"	Parameter	"demo.g.amb.0"	{"index":0}
+E	REFERENCES	Module	"demo.h"	Function	"demo.h.named"	{"col":0,"end_col":35,"end_line":5,"line":5,"resolution":"exact"}
+E	REFERENCES	Module	"demo.h"	Function	"demo.h.named"	{"col":16,"end_col":35,"end_line":5,"line":5,"resolution":"exact"}
+E	REFERENCES	Module	"demo.h"	Method	"demo.h.Outer.arrow"	{"col":101,"end_col":132,"end_line":9,"line":9,"resolution":"exact"}
+E	REFERENCES	Module	"demo.h"	Method	"demo.h.Outer.field"	{"col":77,"end_col":91,"end_line":9,"line":9,"resolution":"exact"}
+N	Class	"demo.g.Abs"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:d899c6f045e848263fe2ea0d913b01270e7fe0652ecabff6350cdf212c8d56b7","decorators":[],"end_line":12,"is_exported":false,"modifiers":["abstract"],"name":"Abs","path":"g.ts","start_col":0,"start_line":12}
+N	Class	"demo.g.Cjs"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:b041ea91f552ae3022a837c91addd1441eb2cc58190170dd7a0db4e42847e805","decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"Cjs","path":"g.ts","start_col":17,"start_line":8}
+N	Class	"demo.g.Decl"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:955b9f23e196766c633447cec28cfc5817b1242b60aa0db521d2fdb683ba8a94","decorators":[],"end_line":11,"is_exported":true,"modifiers":[],"name":"Decl","path":"g.ts","start_col":15,"start_line":11}
+N	Class	"demo.g.x"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:3e26a8e9ff5889776c62264b93d0ad5aaac5abfbda6bf72581147b02e17b84e5","decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"x","path":"g.ts","start_col":10,"start_line":7}
+N	Class	"demo.h.Outer"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:d34311276af0131ef5bbfdd71a1015b7cdc3de5d58dbf3cba7e5faa7a4ea4f02","decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"Outer","path":"h.js","start_col":0,"start_line":9}
+N	Class	"demo.h.Outer.Proxy"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:ea54a300b4fc6d0d4cc57fec2e737753076b71035e44844dafaa8d9aa133daf9","decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"Proxy","path":"h.js","start_col":29,"start_line":9}
+N	Constant	"demo.g.x"	{"absolute_path":"<root>/g.ts","name":"x","path":"g.ts","start_col":6,"start_line":7,"value":"class { m() {} }"}
+N	Constant	"demo.h.nested"	{"absolute_path":"<root>/h.js","name":"nested","path":"h.js","start_col":6,"start_line":8,"value":"() => { const deeper = () => { function deepest() {} }; }"}
+N	Constant	"demo.h.same"	{"absolute_path":"<root>/h.js","name":"same","path":"h.js","start_col":6,"start_line":7,"value":"function same() {}"}
+N	Constant	"demo.h.viaVar"	{"absolute_path":"<root>/h.js","name":"viaVar","path":"h.js","start_col":6,"start_line":6,"value":"function inner() {}"}
+N	Field	"demo.h.Outer.Proxy"	{"absolute_path":"<root>/h.js","is_static":true,"modifiers":["static"],"name":"Proxy","path":"h.js","start_col":21,"start_line":9}
+N	Field	"demo.h.Outer.arrow"	{"absolute_path":"<root>/h.js","is_static":false,"modifiers":[],"name":"arrow","path":"h.js","start_col":93,"start_line":9}
+N	Field	"demo.h.Outer.field"	{"absolute_path":"<root>/h.js","is_static":false,"modifiers":[],"name":"field","path":"h.js","start_col":69,"start_line":9}
+N	Function	"demo.g.amb"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:f869028801dfae08010f757b2132cd38a361ad10c5a3bdbbb2ce6c453d8e8737","decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"amb","name_start_col":17,"name_start_line":9,"param_types":["string"],"path":"g.ts","return_type":"void","start_col":8,"start_line":9}
+N	Function	"demo.g.helper"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:08d1d9f8b702a6a694bbd5382e1783598405b6f245131669f7e42878ffcefa86","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"helper","name_start_col":9,"name_start_line":2,"param_types":[],"path":"g.ts","positional_params":[],"start_col":0,"start_line":2}
+N	Function	"demo.g.notExported"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:c1e0c025b0552b292cc881d822d8bdff467739c2af14965b88a09f05dd0bb893","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"notExported","name_start_col":9,"name_start_line":4,"param_types":[],"path":"g.ts","positional_params":[],"start_col":0,"start_line":4}
+N	Function	"demo.g.notExported2"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:4af5fd8925f6e58377ca057ed1f4c209733fe3ef519dfab4837d40759c015e56","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"notExported2","name_start_col":9,"name_start_line":6,"param_types":[],"path":"g.ts","positional_params":[],"start_col":0,"start_line":6}
+N	Function	"demo.g.other"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:2fc4e75f19a75014e62effed3389e3c4e9779adafded664836ed3df35af6474e","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"other","name_start_col":9,"name_start_line":3,"param_types":[],"path":"g.ts","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.h.Outer.Proxy.pm.cb"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:43fd1791db2922ecd472e17138839033fefa3bc2f3b42d06af54bfac8aa07c10","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"cb","name_start_col":55,"name_start_line":9,"param_types":[],"path":"h.js","positional_params":[],"start_col":55,"start_line":9}
+N	Function	"demo.h.Outer.arrow.inArrow"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:9cb0cbba0c20d35ce887f16ae6c01d1744b2c6d6851123e4db12a3e4794a1ef8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"inArrow","name_start_col":118,"name_start_line":9,"param_types":[],"path":"h.js","positional_params":[],"start_col":109,"start_line":9}
+N	Function	"demo.h.first"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:1bd59766592c8c41f70da24f1b22845e7f95f848f88b79c478aa69317bd20475","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"docstring":"Not the module's: touches the function.","end_line":4,"is_exported":false,"modifiers":[],"name":"first","name_start_col":9,"name_start_line":4,"param_types":[],"path":"h.js","positional_params":[],"start_col":0,"start_line":4}
+N	Function	"demo.h.named"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:4be0d80d3dbfcb6ea3c2ad3b69d690c84cf04cff5c93ad736db9fa19032de7bb","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"named","name_start_col":25,"name_start_line":5,"param_types":[],"path":"h.js","positional_params":[],"start_col":16,"start_line":5}
+N	Function	"demo.h.nested"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:fa5f34195b7137dc7da0f8e29cfa405b77cc1acc171e425dd74c4c8e7cbde690","ast_branch_fingerprints":["d77c9bdc932103f5","f5282e843846e6f5"],"ast_fingerprint":"ca414f1baa72aa27","ast_fingerprint_nodes":14,"decorators":[],"end_line":8,"is_exported":false,"modifiers":[],"name":"nested","name_start_col":15,"name_start_line":8,"param_types":[],"path":"h.js","positional_params":[],"start_col":15,"start_line":8}
+N	Function	"demo.h.nested.deeper"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:2e384e92ac32f980b14920632192aa441c4a382860f11b1a83c2ff9c85c21631","ast_branch_fingerprints":["d77c9bdc932103f5"],"ast_fingerprint":"94c4bf4a294581ba","ast_fingerprint_nodes":6,"decorators":[],"end_line":8,"is_exported":false,"modifiers":[],"name":"deeper","name_start_col":38,"name_start_line":8,"param_types":[],"path":"h.js","positional_params":[],"start_col":38,"start_line":8}
+N	Function	"demo.h.nested.deeper.deepest"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:59399767fd744beb62918a27e7e2e2a5a26430b01f18f9f989e37eab67653926","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":8,"is_exported":false,"modifiers":[],"name":"deepest","name_start_col":55,"name_start_line":8,"param_types":[],"path":"h.js","positional_params":[],"start_col":46,"start_line":8}
+N	Function	"demo.h.same"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:aa75c39d2cfd4623efc57b297167c77734da5f002b8d2e8f57383fff4aab99c9","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"same","name_start_col":22,"name_start_line":7,"param_types":[],"path":"h.js","positional_params":[],"start_col":13,"start_line":7}
+N	Function	"demo.h.viaVar"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:c75ee5613db5bfaaa287cb58cc9d87b6a2e969f78b893a3449b88bccee04e965","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"viaVar","name_start_col":24,"name_start_line":6,"param_types":[],"path":"h.js","positional_params":[],"start_col":15,"start_line":6}
+N	Method	"demo.g.Abs.a"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:fcfcaef77dba362e5a549f42e5315688a3c74be7103aa5a7d6b3d1ef3953dfbc","decorators":[],"end_line":12,"is_exported":false,"modifiers":["abstract"],"name":"a","name_start_col":30,"name_start_line":12,"param_types":[],"path":"g.ts","return_type":"void","start_col":21,"start_line":12}
+N	Method	"demo.g.Abs.b"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:af346db3c26a7d2e39880c9aaa298d886afeac7f06d303f57f95339a6d55c0b5","decorators":[],"end_line":12,"is_exported":false,"modifiers":["protected","abstract"],"name":"b","name_start_col":89,"name_start_line":12,"param_types":[],"path":"g.ts","return_type":"string","start_col":70,"start_line":12}
+N	Method	"demo.g.Cjs.k"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:4b054547248fca79f61136ab81fd4a4e26f81aa58f5ae245f70987deadfd0246","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"k","name_start_col":29,"name_start_line":8,"param_types":[],"path":"g.ts","positional_params":[],"start_col":29,"start_line":8}
+N	Method	"demo.g.x.m"	{"absolute_path":"<root>/g.ts","anchor_hash":"ah1:436614ae9f7d9e40c5068af19f83eed77f1257637b3e1dde7c36d54d09744208","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"m","name_start_col":18,"name_start_line":7,"param_types":[],"path":"g.ts","positional_params":[],"start_col":18,"start_line":7}
+N	Method	"demo.h.Outer.Proxy.pm"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:b824d1faed8bc40fd98eec102241cc81eb76347a933d16050fbda0a3f383fc22","ast_branch_fingerprints":["59f4077f8b79c5ac"],"ast_fingerprint":"04b68b628a1afb19","ast_fingerprint_nodes":9,"decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"pm","name_start_col":37,"name_start_line":9,"param_types":[],"path":"h.js","positional_params":[],"start_col":37,"start_line":9}
+N	Method	"demo.h.Outer.arrow"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:cc8b324e1e3622c8ff1a5055159a6cbc87ce2fbb9cf1eb686c484d49c71f61bf","ast_branch_fingerprints":["d77c9bdc932103f5"],"ast_fingerprint":"94c4bf4a294581ba","ast_fingerprint_nodes":6,"decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"arrow","name_start_col":101,"name_start_line":9,"param_types":[],"path":"h.js","positional_params":[],"start_col":101,"start_line":9}
+N	Method	"demo.h.Outer.field"	{"absolute_path":"<root>/h.js","anchor_hash":"ah1:9ab5bb91e150b642e2c22d851ce5b86640d647437615da9e18d9f0f80ff6ded8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"field","name_start_col":77,"name_start_line":9,"param_types":[],"path":"h.js","positional_params":[],"start_col":77,"start_line":9}
+N	Module	"demo.g"	{"absolute_path":"<root>/g.ts","flow_covered":true,"interface_fingerprint":"5c173daaa0eda44249c222951de2a914d6d707a8c5e0c732acc1b56e79504627","name":"g.ts","path":"g.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.h"	{"absolute_path":"<root>/h.js","flow_covered":true,"interface_fingerprint":"4ae4c5e07df0e21a9ca821f8616b0c88bf8652d83e2ba89007bf17978756e5a7","name":"h.js","path":"h.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.g.amb.0"	{"absolute_path":"<root>/g.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"g.ts","start_col":21,"start_line":9,"type_name":"string"}

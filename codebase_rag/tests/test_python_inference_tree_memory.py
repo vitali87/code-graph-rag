@@ -18,8 +18,6 @@ from codebase_rag.parsers.py.type_inference import PythonTypeInferenceEngine
 from codebase_rag.tests.conftest import create_and_run_updater, get_relationships
 
 _FILES = 3 * cs.PY_DEFINITION_INDEX_TREES
-# The run's own structures, which other engines share.
-_SHARED = frozenset({"_js_type_inference_getter"})
 
 _ONE = "class One:\n    def go(self):\n        return 1\n"
 _TWO = "class Two:\n    def go(self):\n        return 2\n"
@@ -65,7 +63,7 @@ def _trees_held(engine: PythonTypeInferenceEngine) -> set[Node]:
     caches = [
         getattr(engine, name)
         for name in PythonTypeInferenceEngine.__slots__
-        if name.startswith("_") and name not in _SHARED
+        if name.startswith("_")
     ]
     queue = deque(caches)
     while queue:

@@ -16,12 +16,19 @@ class FilteringIngestor:
         self._inner = inner
         self._selection = selection
         self.observe_node: Callable[[str, PropertyDict], None] | None = None
+        self.nodes_emitted: int = 0
+        self.relationships_emitted: int = 0
+
+    def reset_counts(self) -> None:
+        self.nodes_emitted = 0
+        self.relationships_emitted = 0
 
     def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
         if self._selection.node_enabled(NodeLabel(label)):
             if self.observe_node is not None:
                 self.observe_node(label, properties)
             self._inner.ensure_node_batch(label, properties)
+            self.nodes_emitted += 1
 
     def ensure_relationship_batch(
         self,
@@ -39,6 +46,7 @@ class FilteringIngestor:
             self._inner.ensure_relationship_batch(
                 from_spec, rel_type, to_spec, *args, **kwargs
             )
+            self.relationships_emitted += 1
 
     def flush_all(self) -> None:
         self._inner.flush_all()

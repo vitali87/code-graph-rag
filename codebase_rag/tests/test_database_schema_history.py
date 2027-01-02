@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +15,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.test_database_schema import _build, _db
 from codebase_rag.tests.test_database_schema_reports import _run
+from codebase_rag.tests.time_bounds import cpu_time
 
 pytest.importorskip("tree_sitter_sql")
 
@@ -188,12 +188,12 @@ def test_text_that_never_closes_is_read_in_linear_time(
     sql: SQLReader, opening: str
 ) -> None:
     text = opening * 60_000
-    start = time.process_time()
     from codebase_rag.database_schema import sql as module
 
-    module._lexeme(text).sub(lambda match: match[0], text)
-    # Quadratic scans of these texts took from ten seconds to minutes.
-    assert time.process_time() - start < 2
+    with cpu_time() as spent:
+        module._lexeme(text).sub(lambda match: match[0], text)
+        # Quadratic scans of these texts took from ten seconds to minutes.
+        assert spent() < 2
 
 
 def test_a_backslash_ends_a_standard_string(sql: SQLReader) -> None:

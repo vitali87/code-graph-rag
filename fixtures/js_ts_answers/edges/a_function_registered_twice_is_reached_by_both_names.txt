@@ -1,0 +1,36 @@
+definition	demo.old.View	{"label":"Function"}
+definition	demo.old.View.lookup	{"label":"Function"}
+definition	demo.old.View.render	{"label":"Function"}
+definition	demo.old.draw	{"label":"Function"}
+definition	demo.old.f	{"label":"Function"}
+definition	demo.old.lookup	{"label":"Function"}
+module	demo.old	{"language":"javascript","path":"old.js"}
+simple_name	View	["demo.old.View"]
+simple_name	draw	["demo.old.draw"]
+simple_name	f	["demo.old.f"]
+simple_name	lookup	["demo.old.View.lookup","demo.old.lookup"]
+simple_name	render	["demo.old.View.render"]
+E	CALLS	Function	"demo.old.draw"	Function	"demo.old.View.lookup"	{"arg_count":0,"col":47,"end_col":55,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.old.draw"	Function	"demo.old.lookup"	{"arg_count":0,"col":47,"end_col":55,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.old.f"	Function	"demo.old.View"	{"arg_count":0,"col":15,"end_col":25,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.old.f"	Function	"demo.old.View"	{"arg_count":0,"col":36,"end_col":46,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.old.f"	Function	"demo.old.View.lookup"	{"arg_count":0,"col":26,"end_col":34,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.old.f"	Function	"demo.old.View.render"	{"arg_count":0,"col":47,"end_col":55,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.old.f"	Function	"demo.old.lookup"	{"arg_count":0,"col":26,"end_col":34,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.old"	{}
+E	DEFINES	Function	"demo.old.View"	Function	"demo.old.View.lookup"	{}
+E	DEFINES	Function	"demo.old.View"	Function	"demo.old.View.render"	{}
+E	DEFINES	Module	"demo.old"	Function	"demo.old.View"	{}
+E	DEFINES	Module	"demo.old"	Function	"demo.old.draw"	{}
+E	DEFINES	Module	"demo.old"	Function	"demo.old.f"	{}
+E	DEFINES	Module	"demo.old"	Function	"demo.old.lookup"	{}
+E	REFERENCES	Module	"demo.old"	Function	"demo.old.draw"	{"col":24,"end_col":58,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Module	"demo.old"	Function	"demo.old.lookup"	{"col":0,"end_col":44,"end_line":2,"line":2,"resolution":"exact"}
+E	REFERENCES	Module	"demo.old"	Function	"demo.old.lookup"	{"col":24,"end_col":44,"end_line":2,"line":2,"resolution":"exact"}
+N	Function	"demo.old.View"	{"absolute_path":"<root>/old.js","anchor_hash":"ah1:5777a5e3582bf6c2c841b54a03f816b16164dd3f32c8cd53884a62f379152ace","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"View","name_start_col":9,"name_start_line":1,"param_types":[],"path":"old.js","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.old.View.lookup"	{"absolute_path":"<root>/old.js","anchor_hash":"ah1:004cc6aef0dc6182937508bfe1f86630f4e171250927178f16d2f1a21da37cf3","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"lookup","name_start_col":33,"name_start_line":2,"path":"old.js","positional_params":[],"start_col":24,"start_line":2}
+N	Function	"demo.old.View.render"	{"absolute_path":"<root>/old.js","anchor_hash":"ah1:77613479b4af8374a54c1418f71fd0ad2d494efed45e16dbc44e4fcc36d582e4","ast_branch_fingerprints":["f86248fe66216cb3"],"ast_fingerprint":"7b9d35dab490af39","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"render","name_start_col":33,"name_start_line":3,"path":"old.js","positional_params":[],"start_col":24,"start_line":3}
+N	Function	"demo.old.draw"	{"absolute_path":"<root>/old.js","anchor_hash":"ah1:77613479b4af8374a54c1418f71fd0ad2d494efed45e16dbc44e4fcc36d582e4","ast_branch_fingerprints":["f86248fe66216cb3"],"ast_fingerprint":"7b9d35dab490af39","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_body_scoped_name":true,"is_exported":true,"modifiers":[],"name":"draw","name_start_col":33,"name_start_line":3,"param_types":[],"path":"old.js","positional_params":[],"start_col":24,"start_line":3}
+N	Function	"demo.old.f"	{"absolute_path":"<root>/old.js","anchor_hash":"ah1:b3dd501dbaf66bc54e9e2c81be99493e655575780ca63d70b9d79c7185692be3","ast_branch_fingerprints":["1dcda3d7c47ba628"],"ast_fingerprint":"78d89487b74a554f","ast_fingerprint_nodes":19,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":4,"param_types":[],"path":"old.js","positional_params":[],"start_col":0,"start_line":4}
+N	Function	"demo.old.lookup"	{"absolute_path":"<root>/old.js","anchor_hash":"ah1:004cc6aef0dc6182937508bfe1f86630f4e171250927178f16d2f1a21da37cf3","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"lookup","name_start_col":33,"name_start_line":2,"param_types":[],"path":"old.js","positional_params":[],"start_col":24,"start_line":2}
+N	Module	"demo.old"	{"absolute_path":"<root>/old.js","flow_covered":true,"interface_fingerprint":"9dc6330c908a711415e639171834bc370fe47447451d3c0042eadff586ce7646","name":"old.js","path":"old.js","unresolved_references":[],"unresolved_specifiers":[]}

@@ -1,0 +1,51 @@
+definition	demo.src.alias.short	{"label":"Function"}
+definition	demo.src.app.show	{"label":"Function"}
+definition	demo.src.cart.total	{"label":"Function"}
+definition	demo.src.lib.util.formatPrice	{"label":"Function"}
+imports	demo.src.alias	{"fp":"demo.src.lib.index.formatPrice"}
+imports	demo.src.app	{"formatPrice":"demo.src.lib.index.formatPrice"}
+imports	demo.src.cart	{"formatPrice":"demo.src.lib.util.formatPrice","u":"demo.src.lib.util"}
+imports	demo.src.lib.index	{"formatPrice":"demo.src.lib.util.formatPrice"}
+js_export	demo.src.alias	{"binding":"demo.src.alias.short","kind":"local","name":"short"}
+js_export	demo.src.app	{"binding":"demo.src.app.show","kind":"local","name":"show"}
+js_export	demo.src.cart	{"binding":"demo.src.cart.total","kind":"local","name":"total"}
+js_export	demo.src.lib.index	{"binding":"demo.src.lib.util.formatPrice","kind":"reexport","name":"formatPrice"}
+js_export	demo.src.lib.util	{"binding":"demo.src.lib.util.formatPrice","kind":"local","name":"formatPrice"}
+module	demo.src.alias	{"language":"typescript","path":"src/alias.ts"}
+module	demo.src.app	{"language":"typescript","path":"src/app.ts"}
+module	demo.src.cart	{"language":"typescript","path":"src/cart.ts"}
+module	demo.src.lib.index	{"language":"typescript","path":"src/lib/index.ts"}
+module	demo.src.lib.util	{"language":"typescript","path":"src/lib/util.ts"}
+simple_name	formatPrice	["demo.src.lib.util.formatPrice"]
+simple_name	short	["demo.src.alias.short"]
+simple_name	show	["demo.src.app.show"]
+simple_name	total	["demo.src.cart.total"]
+E	CALLS	Function	"demo.src.alias.short"	Function	"demo.src.lib.util.formatPrice"	{"arg_count":1,"col":9,"end_col":14,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.show"	Function	"demo.src.lib.util.formatPrice"	{"arg_count":1,"col":9,"end_col":23,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.src.cart.total"	Function	"demo.src.lib.util.formatPrice"	{"arg_count":1,"col":29,"end_col":43,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.src.cart.total"	Function	"demo.src.lib.util.formatPrice"	{"arg_count":1,"col":9,"end_col":24,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.alias"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.app"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.cart"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/lib"	Module	"demo.src.lib.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/lib"	Module	"demo.src.lib.util"	{}
+E	DEFINES	Module	"demo.src.alias"	Function	"demo.src.alias.short"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.show"	{}
+E	DEFINES	Module	"demo.src.cart"	Function	"demo.src.cart.total"	{}
+E	DEFINES	Module	"demo.src.lib.util"	Function	"demo.src.lib.util.formatPrice"	{}
+E	HAS_PARAMETER	Function	"demo.src.lib.util.formatPrice"	Parameter	"demo.src.lib.util.formatPrice.0"	{"index":0}
+E	IMPORTS	Module	"demo.src.alias"	Module	"demo.src.lib.index"	{"alias":"fp","col":0,"end_col":42,"end_line":1,"imported_name":"formatPrice","line":1}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.lib.index"	{"alias":"formatPrice","col":0,"end_col":36,"end_line":1,"imported_name":"formatPrice","line":1}
+E	IMPORTS	Module	"demo.src.cart"	Module	"demo.src.lib.util"	{"alias":"formatPrice","col":0,"end_col":41,"end_line":1,"imported_name":"formatPrice","line":1}
+E	IMPORTS	Module	"demo.src.cart"	Module	"demo.src.lib.util"	{"alias":"u","col":0,"end_col":32,"end_line":2,"imported_name":"*","line":2}
+E	IMPORTS	Module	"demo.src.lib.index"	Module	"demo.src.lib.util"	{"alias":"formatPrice","col":0,"end_col":37,"end_line":1,"imported_name":"formatPrice","line":1}
+N	Function	"demo.src.alias.short"	{"absolute_path":"<root>/src/alias.ts","anchor_hash":"ah1:33f5351b9a2d5e12bc4c0a997964c3e1be633528d1094fea38244613b0e68c62","ast_branch_fingerprints":["de7d4d8e234d745e"],"ast_fingerprint":"ab900897c13645cd","ast_fingerprint_nodes":7,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"short","name_start_col":16,"name_start_line":3,"param_types":[],"path":"src/alias.ts","positional_params":[],"return_type":"string","start_col":7,"start_line":3}
+N	Function	"demo.src.app.show"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:4a090dd0c7e5936093a63bb6597a45e9816a8b5184f941ca29c149b6ccf3d33c","ast_branch_fingerprints":["de7d4d8e234d745e"],"ast_fingerprint":"ab900897c13645cd","ast_fingerprint_nodes":7,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"show","name_start_col":16,"name_start_line":3,"param_types":[],"path":"src/app.ts","positional_params":[],"return_type":"string","start_col":7,"start_line":3}
+N	Function	"demo.src.cart.total"	{"absolute_path":"<root>/src/cart.ts","anchor_hash":"ah1:3b70257dd0704cb16932ade2365637c14ae2f7229bcc1f18a409e3149cc6b08d","ast_branch_fingerprints":["c8b2b7f458b5d831"],"ast_fingerprint":"59b6067a7b2fa117","ast_fingerprint_nodes":15,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["export"],"name":"total","name_start_col":16,"name_start_line":4,"param_types":[],"path":"src/cart.ts","positional_params":[],"return_type":"string","start_col":7,"start_line":4}
+N	Function	"demo.src.lib.util.formatPrice"	{"absolute_path":"<root>/src/lib/util.ts","anchor_hash":"ah1:31c6d9be8f0fa4a567f703c81ee6893253e4131cba2fa25073a999edba31ad0e","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"formatPrice","name_start_col":16,"name_start_line":1,"param_types":["number"],"path":"src/lib/util.ts","positional_params":["cents"],"return_type":"string","start_col":7,"start_line":1}
+N	Module	"demo.src.alias"	{"absolute_path":"<root>/src/alias.ts","flow_covered":true,"interface_fingerprint":"1945d8a86c4fd1d3ccde4c40816e97105c9cbaae1c35a9caed7413f70935f6f0","name":"alias.ts","path":"src/alias.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.app"	{"absolute_path":"<root>/src/app.ts","flow_covered":true,"interface_fingerprint":"3a11ee9df79c542ee39c97c1c95ecbd5d1446db7d434c501ec207ca3292a7b99","name":"app.ts","path":"src/app.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.cart"	{"absolute_path":"<root>/src/cart.ts","flow_covered":true,"interface_fingerprint":"521c8ebee393cc22e5e6ec3dc5f83ed32ce2fbae8ff00c4c02d8f8eddddc02a0","name":"cart.ts","path":"src/cart.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.lib.index"	{"absolute_path":"<root>/src/lib/index.ts","flow_covered":true,"interface_fingerprint":"65a1fbd3ea5c34306519602d1ee7147b3cf3afa7ba7927cce3d3d0517aaa5be7","name":"index.ts","path":"src/lib/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.lib.util"	{"absolute_path":"<root>/src/lib/util.ts","flow_covered":true,"interface_fingerprint":"c6723405dc474315e90a1dc88379f4e2ee44438059f9cca38c154a519eac74da","name":"util.ts","path":"src/lib/util.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.src.lib.util.formatPrice.0"	{"absolute_path":"<root>/src/lib/util.ts","has_default":false,"index":0,"is_variadic":false,"name":"cents","path":"src/lib/util.ts","start_col":28,"start_line":1,"type_name":"number"}

@@ -14,6 +14,7 @@ use super::extract::{
     body_captures, extract, object_member_marks, Captures, Extracted, FileWrites, Kind, Names,
 };
 use super::extras::{mark_exported, natural_qn, PrototypeLink};
+use super::facts::Groups;
 use super::loader::LocalBindings;
 use super::parents::ParentRef;
 use super::*;
@@ -40,12 +41,16 @@ fn parse(grammar: Grammar, source: &str) -> Tree {
 
 /// Everything the extraction reads of `source`.
 fn extracted(grammar: Grammar, source: &str) -> Extracted {
+    extracted_for(Groups::default(), grammar, source)
+}
+
+fn extracted_for(groups: Groups, grammar: Grammar, source: &str) -> Extracted {
     let tree = parse(grammar, source);
     let trees = rules();
     let walk = WalkRules {
         trees: &trees,
         interface: None,
-        groups: Default::default(),
+        groups,
     };
     extract(
         tree.root_node(),
@@ -1113,6 +1118,25 @@ fn many_documented_functions_one_list_exports_are_read_in_one_pass() {
     }
 }
 
+#[test]
+fn a_script_of_many_functions_is_told_from_a_module_in_one_pass() {
+    // A script exports each function it declares, and whether a file is one
+    // is told from all its statements: a look per function takes the square
+    // of their number.
+    const FUNCTIONS: usize = 10_000;
+    let source: String = (0..FUNCTIONS)
+        .map(|k| format!("function f{k}() {{}}\n"))
+        .collect();
+
+    let rows = timed(|| read(Grammar::JavaScript, &source));
+
+    assert_eq!(rows.len(), FUNCTIONS + 1);
+    let exported = (IS_EXPORTED, Value::Bool(true));
+    assert!(rows[1..]
+        .iter()
+        .all(|row| row.properties.contains(&exported)));
+}
+
 /// Every node of `root`'s tree, the anonymous ones too.
 fn every_node(root: Node<'_>) -> Vec<Node<'_>> {
     let mut found = Vec::new();
@@ -1775,4 +1799,24 @@ fn an_aliased_scheme_is_one_no_external_scheme_names() {
     assert!(!has_aliased_scheme("@scope/pkg"));
     assert!(!has_aliased_scheme("./a:b"));
     assert!(!has_aliased_scheme("1x:y"));
+}
+
+#[test]
+fn a_class_in_a_function_s_body_registers_no_method_when_none_is_asked_for() {
+    let source = "class Outer {\n  own() { class Local { dropped() {} } }\n\
+        \x20 static Inner = class { kept() {} };\n}\n\
+        const f = () => { class Local { dropped() {} } };\n";
+    let groups = Groups {
+        no_local_methods: true,
+        ..Groups::default()
+    };
+
+    let methods: Vec<String> = extracted_for(groups, Grammar::TypeScript, source)
+        .rows
+        .into_iter()
+        .filter(|row| row.label == "Method")
+        .map(|row| row.qualified_name)
+        .collect();
+
+    assert_eq!(methods, ["proj.m.Outer.own", "proj.m.Outer.Inner.kept"]);
 }
