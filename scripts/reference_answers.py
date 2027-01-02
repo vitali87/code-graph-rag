@@ -48,14 +48,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
+from codebase_rag import constants as cs
 from codebase_rag.types_defs import (
     ExportRecord,
     JsonValue,
     ReferenceCase,
     ReferenceRepo,
 )
-
-from codebase_rag import constants as cs
 from scripts.reference_graphs import (
     DEFAULT_CACHE,
     PROJECT_ROOT,

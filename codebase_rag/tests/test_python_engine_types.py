@@ -27,6 +27,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
+from tree_sitter import Node
+
+from codebase_rag import engine_frame, python_engine
+from codebase_rag import exceptions as ex
 from codebase_rag.engine_frame import PythonLinkedHandle, RawPythonCaller
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -39,10 +43,6 @@ from codebase_rag.tests.python_types_corpus import (
     generated_typed_sources,
 )
 from evals.cgr_graph import _StatefulIngestor
-from tree_sitter import Node
-
-from codebase_rag import engine_frame, python_engine
-from codebase_rag import exceptions as ex
 
 PROJECT = "demo"
 _LID, _BOX = f"{PROJECT}.shapes.Lid", f"{PROJECT}.shapes.Box"

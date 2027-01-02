@@ -57,6 +57,7 @@ from functools import cache
 from pathlib import Path
 from typing import NamedTuple
 
+from codebase_rag import constants as cs
 from codebase_rag.canonical_graph import (
     canonical,
     difference,
@@ -64,8 +65,6 @@ from codebase_rag.canonical_graph import (
     write_graph,
 )
 from codebase_rag.types_defs import ExportRecord, ReferenceRepo
-
-from codebase_rag import constants as cs
 
 # The environment as the caller set it, read before anything imports cgr's
 # settings: that import merges the working directory's `.env` into
