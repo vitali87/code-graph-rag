@@ -38,6 +38,14 @@ _NAMES_NORMAL_FORM = "NFKC"
 _WORD = re.compile(r"[^\x00-/:-@\[-^`{-\x7f]+")
 
 
+# The one field of an expression that holds more of them.
+_ONLY_WITHIN = {
+    cs.TS_PY_NAMED_EXPRESSION: cs.FIELD_VALUE,
+    cs.TS_PY_ATTRIBUTE: cs.FIELD_OBJECT,
+    cs.TS_PY_KEYWORD_ARGUMENT: cs.FIELD_VALUE,
+}
+
+
 class Held(ast.expr):
     """An expression, as the nodes in it that the reader asks about. Code the
     grammar could not put together may hold statements too."""
@@ -84,18 +92,17 @@ def spells_dunder_all(node: Node) -> bool:
     whole or between two of an f-string's expressions."""
     parts = _named(node) if node.type == cs.TS_PY_CONCATENATED_STRING else [node]
     held = ""
-    for part in parts:
-        for child in part.children:
-            if child.type == cs.TS_PY_STRING_START:
-                if "b" in _text(child).lower():
-                    return False
-            elif child.type == cs.TS_PY_STRING_CONTENT:
-                held += _text(child)
-            elif child.type == cs.TS_PY_INTERPOLATION:
-                if held == cs.PY_DUNDER_ALL:
-                    # `{name=}` writes the name into the text before it.
-                    return not _holds_token(child, cs.CHAR_EQUALS)
-                held = ""
+    for child in (child for part in parts for child in part.children):
+        kind = child.type
+        if kind == cs.TS_PY_STRING_START and "b" in _text(child).lower():
+            return False
+        if kind == cs.TS_PY_STRING_CONTENT:
+            held += _text(child)
+        elif kind == cs.TS_PY_INTERPOLATION:
+            if held == cs.PY_DUNDER_ALL:
+                # `{name=}` writes the name into the text before it.
+                return not _holds_token(child, cs.CHAR_EQUALS)
+            held = ""
     return held == cs.PY_DUNDER_ALL
 
 
@@ -124,6 +131,12 @@ class _Lowering:
             cs.TS_PY_TYPE_ALIAS_STATEMENT: self._type_alias,
             cs.TS_PY_WHILE_STATEMENT: self._while,
             cs.TS_PY_WITH_STATEMENT: self._with,
+        }
+        # What is one node of `ast` with all that is in it.
+        self.whole: dict[str, Callable[[Node], ast.AST]] = {
+            **self.statements,
+            **dict.fromkeys(cs.PY_COMPREHENSION_TYPES, self._comprehension),
+            cs.TS_PY_LAMBDA: self._lambda,
         }
 
     def at(self, node: Node, end: Node | None = None) -> _At:
@@ -155,41 +168,37 @@ class _Lowering:
         pending = [top]
         while pending:
             node = pending.pop()
-            kind = node.type
-            if (lower := self.statements.get(kind)) is not None:
-                if (statement := self.nested(lower, node)) is not None:
-                    found.append(statement)
-            elif kind == cs.TS_PY_LAMBDA:
-                if (made := self.nested(self._lambda, node)) is not None:
-                    found.append(made)
-            elif kind in cs.PY_COMPREHENSION_TYPES:
-                if (made := self.nested(self._comprehension, node)) is not None:
-                    found.append(made)
-            elif kind == cs.TS_PY_IDENTIFIER:
-                if _text(node) == cs.PY_DUNDER_ALL:
-                    found.append(ast.Name(cs.PY_DUNDER_ALL, ast.Load()))
-            elif kind == cs.TS_PY_NAMED_EXPRESSION:
-                name = node.child_by_field_name(cs.FIELD_NAME)
-                value = node.child_by_field_name(cs.FIELD_VALUE)
-                if name is not None:
-                    found.append(self.target(name))
-                if value is not None:
-                    pending.append(value)
-            elif kind == cs.TS_PY_ATTRIBUTE:
-                owner = node.child_by_field_name(cs.FIELD_OBJECT)
-                pending.extend([] if owner is None else [owner])
-            elif kind == cs.TS_PY_KEYWORD_ARGUMENT:
-                value = node.child_by_field_name(cs.FIELD_VALUE)
-                pending.extend([] if value is None else [value])
-            else:
-                if kind in (cs.TS_PY_CALL, cs.TS_PY_AWAIT):
-                    # Only that there is one is asked: what it holds stands
-                    # beside it, so a long chain of calls is not a deep one.
-                    found.append(ast.Call(Held([]), [], []))
-                elif kind in cs.PY_STRING_LITERAL_TYPES and spells_dunder_all(node):
-                    found.append(ast.Constant(cs.PY_DUNDER_ALL))
-                pending.extend(_named(node))
+            if (made := self._made(node)) is not None:
+                found.append(made)
+            pending.extend(self._inside(node))
         return found
+
+    def _made(self, node: Node) -> ast.AST | None:
+        """What `found` has for `node` itself."""
+        kind = node.type
+        if (lower := self.whole.get(kind)) is not None:
+            return self.nested(lower, node)
+        if kind == cs.TS_PY_NAMED_EXPRESSION:
+            name = node.child_by_field_name(cs.FIELD_NAME)
+            return None if name is None else self.target(name)
+        if kind in (cs.TS_PY_CALL, cs.TS_PY_AWAIT):
+            # Only that there is one is asked: what it holds stands beside it,
+            # so a long chain of calls is not a deep one.
+            return ast.Call(Held([]), [], [])
+        if kind == cs.TS_PY_IDENTIFIER and _text(node) == cs.PY_DUNDER_ALL:
+            return ast.Name(cs.PY_DUNDER_ALL, ast.Load())
+        if kind in cs.PY_STRING_LITERAL_TYPES and spells_dunder_all(node):
+            return ast.Constant(cs.PY_DUNDER_ALL)
+        return None
+
+    def _inside(self, node: Node) -> list[Node]:
+        """What of `node` stands beside it in `found`."""
+        if node.type in self.whole:
+            return []
+        if (field := _ONLY_WITHIN.get(node.type)) is None:
+            return _named(node)
+        within = node.child_by_field_name(field)
+        return [] if within is None else [within]
 
     def nested[T: ast.AST](self, lower: Callable[[Node], T], node: Node) -> T | None:
         if self.depth >= MOST_NESTED:
