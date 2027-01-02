@@ -1819,7 +1819,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      a definition that took a second qualified name was not found by its name
      when that had been searched for before, and a C++ `typedef` gave its name
      to the Python classes beside it.
-   - Which definitions a call can reach (#PRREC): what `_ingest_named_call`
+   - Which definitions a call can reach (#4468): what `_ingest_named_call`
      decides before anything is written (`engine::py::calls::reached`, asked
      through `Engine.python_reached`). The type the receiver has where the
      call stands comes first (a test, a cast, an item, a name a comprehension
