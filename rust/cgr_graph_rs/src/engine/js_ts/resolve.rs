@@ -104,10 +104,7 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
             "VITE_CONFIG_FILENAMES",
             vite::VITE_CONFIG_FILENAMES.to_vec(),
         ),
-        ("JS_EXTERNAL_IMPORT_SCHEMES", EXTERNAL_SCHEMES.to_vec()),
         ("EXT_SVELTE", vec![EXT_SVELTE]),
-        ("SVELTE_LIB_PREFIX", vec![SVELTE_LIB_PREFIX]),
-        ("SVELTE_LIB_DIRECTORY", vec![SVELTE_LIB_DIRECTORY]),
         ("JS_INDEX_STEM", vec![INDEX_STEM]),
         ("IMPORT_TARGET_UNREACHABLE", vec![own_language::UNREACHABLE]),
         (
@@ -128,28 +125,6 @@ pub fn names() -> Vec<(&'static str, Vec<&'static str>)> {
             "DEP_FILE_PACKAGE_JSON",
             vec![workspace::DEP_FILE_PACKAGE_JSON],
         ),
-        ("JS_PACKAGE_NAME_KEY", vec![workspace::JS_PACKAGE_NAME_KEY]),
-        (
-            "JS_PACKAGE_EXPORTS_KEY",
-            vec![workspace::JS_PACKAGE_EXPORTS_KEY],
-        ),
-        (
-            "JS_PACKAGE_ENTRY_KEYS",
-            workspace::JS_PACKAGE_ENTRY_KEYS.to_vec(),
-        ),
-        (
-            "JS_EXPORT_CONDITIONS",
-            workspace::JS_EXPORT_CONDITIONS.to_vec(),
-        ),
-        (
-            "JS_REQUIRE_CONDITIONS",
-            workspace::JS_REQUIRE_CONDITIONS.to_vec(),
-        ),
-        (
-            "JS_BUILD_OUTPUT_DIRS",
-            workspace::JS_BUILD_OUTPUT_DIRS.to_vec(),
-        ),
-        ("JS_SOURCE_DIR", vec![workspace::JS_SOURCE_DIR]),
     ]
 }
 

@@ -282,6 +282,10 @@ EMBEDDINGS_STORE_PROJECT_TEMPLATE = ".cgr-embeddings-store-{digest}"
 # that live under graph-excluded directories, so edits to them trigger a JS/TS
 # refresh without indexing the excluded config itself.
 JS_CONFIG_STATE_FILENAME = ".cgr-js-config-hashes.json"
+# How a project's Python imports were resolved when its graph was written: the
+# source roots and top-level names (`python_layout.py`), one file per project,
+# since the project's name takes part. Likewise never written into the tree.
+PYTHON_LAYOUT_PROJECT_TEMPLATE = ".cgr-python-layout-{digest}.json"
 # The runtime observations a sync took off the graph and has not put back yet,
 # one file per project for the same reason; likewise never written into the
 # tree. They have no other copy, so one found here is from a sync that was
@@ -523,6 +527,9 @@ PARSER_FINGERPRINT_SOURCE_FILES: tuple[str, ...] = (
     # in a declared-encoding file depends on it (issue #2445).
     "utils/source_encoding.py",
     "utils/component_source.py",
+    # Python's standard library: which imports name a module of it, and which
+    # methods override one of it.
+    "parsers/py_stdlib.txt",
 )
 # The bundled Roslyn C# frontend tool is parser code too, though .cs/.csproj
 # rather than Python: an edit changes the semantic edges it produces, so its
@@ -571,7 +578,6 @@ PREFIX_ANONYMOUS = "anonymous_"
 PREFIX_IIFE = "iife_"
 PREFIX_IIFE_DIRECT = "iife_direct_"
 PREFIX_FUNC = "func"
-
 
 IMPORT_DEFAULT_SUFFIX = ".default"
 # The simple name of a JS/TS module's default export: an unnamed

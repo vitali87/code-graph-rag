@@ -39,7 +39,7 @@ from ..types_defs import EngineFlowScan, JsonValue, ResultRow
 from .cpp import utils as cpp_utils
 from .go_bindings import binds_locally, extract_receiver_type_name, is_receiver_method
 from .handlers import get_handler
-from .js_ts.utils import registered_function_name
+from .js_bindings import registered_function_name
 from .py.constructor_fields import (
     constructor_fields,
     has_init_method,

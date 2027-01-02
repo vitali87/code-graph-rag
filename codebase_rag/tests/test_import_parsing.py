@@ -3,14 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
-import pytest
 import tree_sitter_python as tsp
 from tree_sitter import Language, Parser
 
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import FunctionRegistryTrie, GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers import import_processor as import_processor_module
 from codebase_rag.parsers.import_processor import ImportProcessor
 
 
@@ -45,7 +43,6 @@ def test_python_alias_imports_and_empty_resolution(tmp_path: Path) -> None:
     ip = updater.factory.import_processor
     for method in (
         "_parse_python_imports",
-        "_parse_js_ts_imports",
         "_parse_java_imports",
         "_parse_rust_imports",
         "_parse_generic_imports",
@@ -85,76 +82,6 @@ def test_python_alias_imports_and_empty_resolution(tmp_path: Path) -> None:
             ip._handle_python_import_from_statement(node, module_qn)
         for local, full in expected.items():
             assert ip.import_mapping[module_qn][local] == full, stmt
-
-
-def test_stdlib_cache_utilities_and_del_safety(monkeypatch: pytest.MonkeyPatch) -> None:
-    ip = ImportProcessor(
-        repo_path=Path("/test"),
-        project_name="test_project",
-        ingestor=None,
-        function_registry=None,
-    )
-    assert isinstance(ImportProcessor.get_stdlib_cache_stats(), dict)
-    ImportProcessor.clear_stdlib_cache()
-    ImportProcessor.flush_stdlib_cache()
-    assert isinstance(ImportProcessor.get_stdlib_cache_stats(), dict)
-
-    monkeypatch.setattr(
-        import_processor_module,
-        "save_persistent_cache",
-        lambda: (_ for _ in ()).throw(OSError("disk full")),
-    )
-    ip.__del__()
-
-
-def test_import_processor_del_inside_loguru_sink_does_not_reenter_logger(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """GC running ImportProcessor.__del__ while loguru holds its handler lock must not error."""
-    from unittest.mock import patch
-
-    from loguru import logger
-
-    from codebase_rag.parsers import stdlib_extractor as se
-
-    with patch.object(Path, "home", return_value=tmp_path):
-        ip = ImportProcessor(
-            repo_path=tmp_path,
-            project_name="test_project",
-            ingestor=None,
-            function_registry=None,
-        )
-        capsys.readouterr()
-
-        calls = 0
-
-        def sink(_message: object) -> None:
-            nonlocal calls
-            if calls == 0:
-                calls += 1
-                ip.__del__()
-            elif calls == 1:
-                calls += 1
-                with monkeypatch.context() as mp:
-                    mp.setattr(
-                        se,
-                        "_write_persistent_cache",
-                        lambda: (_ for _ in ()).throw(OSError("read-only")),
-                    )
-                    ip.__del__()
-
-        sink_id = logger.add(sink, level="DEBUG")
-        try:
-            logger.debug("trigger gc finalizer success during emit")
-            logger.debug("trigger gc finalizer OSError during emit")
-        finally:
-            logger.remove(sink_id)
-
-        assert calls == 2
-        assert (tmp_path / cs.IMPORT_CACHE_DIR / cs.IMPORT_CACHE_FILE).exists()
-        assert "Logging error in Loguru Handler" not in capsys.readouterr().err
 
 
 def test_external_module_nodes_and_project_prefix_matching() -> None:

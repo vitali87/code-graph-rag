@@ -198,7 +198,7 @@ language cgr is written in. Where the two meet (the `python` engine of
   - It has no `__all__`, no star import, no stub, no notebook and no
     declared encoding.
 - **The evaluations.** Python has more than any other language. Each one
-  exists and is type-checked in CI, and no job runs any of them:
+  exists and is type-checked in CI, and no job ran any of them before step 0:
   - L1 structure against a scope-aware `ast` oracle (`evals.cli`);
   - module-load calls (`evals.module_calls`);
   - static calls (`evals.static_calls`);
@@ -212,7 +212,7 @@ language cgr is written in. Where the two meet (the `python` engine of
     dataset fetched at a pinned commit).
 
   Their default target is `codebase_rag`, this repository's own package:
-  455 files, 12.5 MB. None takes `--preview`.
+  455 files, 12.5 MB. None took `--preview`.
 - **Time** (section 9).
   - A fresh index of django 5.2 (2,818 Python files) takes 156 s, 80% of it
     in the call pass.
@@ -458,18 +458,33 @@ rule for rule:
   OF_TYPE, as #3974 did for Go.
 
 Python's return-type inference is lazy and recursive. A caller's question
-asks the callee's return statements, which may ask another callee. The
-answers are memoised per run (`_method_return_type_cache`), and a cycle is
-cut by `recursion_guard`, which answers None for a question already open.
-An answer computed under a cut cycle is memoised too, so in a cycle of
-return types the answer can depend on which function was asked first. The
-engine resolves calls on many threads, each with its own caches, and must
-answer as Python does. Step 0 settles it:
+asks the callee's return statements, which may ask another callee, or the
+class of a `self.x`, which asks what was assigned to it. The answers are
+memoised per run. A cycle used to be cut by answering None for a question
+already open, and an answer computed under a cut was memoised too, so in a
+cycle of return types the answer depended on which function was asked first.
+The engine resolves calls on many threads, each with its own caches, and must
+answer as Python does. Step 0 settled the rule, in
+`codebase_rag/parsers/py/answers.py`:
 
-- a test asks a cycle's members in two orders and compares;
-- if the answers differ, Python memoises only answers whose walk met no
-  open cycle below its own place, as the JS/TS re-export walk does;
-- the same step removes the recursion itself (lesson 1).
+- A question in no cycle is answered from final answers alone.
+- A cycle's questions are answered together, in rounds. In the first round
+  none of them knows anything of the others. Each later round asks again those
+  that asked for an answer which changed, until none does. An answer once
+  given stays, and a table of types by name keeps each name it knows.
+- Memoising only the answers whose walk met no open cycle, as the JS/TS
+  re-export walk does, is not enough here. `def a(): return b() or C()` with
+  `def b(): return a() or D()` still gives both functions the answer of the
+  one asked first.
+- Where an answer decides which question comes next (`x = a()`, then
+  `x.b()`), the start can also decide what belongs to the cycle. So a cycle is
+  always entered from its least question, by kind and then by name.
+- Questions wait on a stack of their own. Past a dozen inside one another the
+  next is put off, the interpreter's stack is unwound, and the ones that
+  waited are asked again once it has its answer (lesson 1).
+
+The engine follows the same rule with the same entry question.
+`test_python_type_answers.py` asks generated cycles in many orders.
 
 ### Jedi
 
@@ -516,16 +531,24 @@ depend on one anyway. The same repository gives a different graph:
 Step 0 changes Python's engine first, so the reference graphs and answers
 record the new behaviour before any Python code moves.
 
-- **The standard library becomes a table.** A script generates it from each
-  CPython release cgr supports and checks it in. Today that is 3.12, 3.13
-  and 3.14 (`requires-python >=3.12`). It holds:
-  - each module's top-level names and submodules, read statically as
-    `_collect_module_exports_recursive` reads them, C extensions included;
-  - each builtin and standard-library class's members (`dir()`).
+- **The standard library becomes a table.** A script
+  (`scripts/generate_python_stdlib.py`) generates it from each CPython
+  release cgr supports and it is checked in
+  (`codebase_rag/parsers/py_stdlib.txt`). Today that is 3.12, 3.13 and 3.14
+  (`requires-python >=3.12`). It holds:
+  - every module's name, C extensions and other platforms' modules
+    included, and the few names a package binds to something else than its
+    submodule (`unittest.main`). What a path names is its module when the
+    table has it, else something its parent defines, so a module's other
+    names need no line;
+  - each builtin class and each class of a public module, private ones like
+    `argparse._SubParsersAction` included: its bases, the names its body
+    binds, and the other paths it is imported by.
 
-  A module is in the table if any of those releases has it, with its names
-  from the newest that does. Both engines read the same table. Its size is
-  measured in step 0; it is compressed into the crate.
+  A module or class is in the table if any of those releases has it, a class
+  with the bases of the newest that does and the names of all of them. Both
+  engines read the same table. It is 367 KB, 82 KB compressed, and read in
+  10 ms.
 - **No `site-packages` is read.** A third-party import is classified by the
   rule an uninstalled one meets today: a name that starts upper-case is
   something its module defines; any other name is a submodule. That moves
@@ -877,21 +900,47 @@ Each manifest and package initialiser the resolver asks about joins the
 digest check. One edited between the run's walk and the engine's read marks
 the run's Python files to be read again (lesson 4).
 
-One difference is known before the port starts, as JS/TS's tsconfig rules
-were (#3983, #3985). Python computes these once per updater, when the
-factory first builds its `ImportProcessor`, and never clears them:
+One difference was known before the port started, as JS/TS's tsconfig rules
+were (#3983, #3985). Python computed these once per updater, when the
+factory first built its `ImportProcessor`, and never cleared them:
 
 - the source roots;
 - `repo_is_package`;
 - the project-named package;
 - the `lru_cache`s of the local-module and source-root lookups.
 
-The watcher and the MCP server hold one updater across runs. They keep
-their first run's layout after `src/newpkg/__init__.py`, a root
-`__init__.py` or a `package-dir` entry is added. The engine reads them on
-every run. Step 0 settles which is right, with a held-updater test and a
-sync test, and fixes Python first if a sync then differs from a fresh
-index.
+The watcher and the MCP server hold one updater across runs, and kept their
+first run's layout after a `src/newpkg/__init__.py`, a root `__init__.py` or
+a `package-dir` entry was added. A new updater read the new layout, but its
+sync differed from a fresh index too: the files whose imports the change
+moves are unchanged, and no edge leads from them to what changed. Of 28
+kinds of change tried, 15 left old edges on a new updater, and 25 on a held
+one.
+
+Step 0 settled it in Python (#4425), in `parsers/python_layout.py`:
+
+- The layout is one value: whether the root is a package, whether it holds a
+  folder with the project's name, the names the root answers for, and the
+  source roots. Each run reads it again, and a re-ingest does when a Python
+  file, a `pyproject.toml` or a folder at the root came or went.
+- A run keeps the layout its graph was written by, in the checkout's state
+  directory, one file per project. It is written after the graph is.
+- A sync that finds another layout asks which import names moved, and
+  re-parses the Python files whose text imports one. It asks the text and
+  not the graph's edges, because an import that led to a module the project
+  lacks has no edge.
+- With no layout kept, or when the project's own name changed its meaning,
+  every Python file is re-parsed.
+
+The engine takes the same rule: its layout joins the index's sections, and
+the names come from each file's own import section instead of its text.
+
+Two differences between a sync and a fresh index are older than this and are
+no matter of the layout. An import that names no module of the project still
+finds the only one its path ends like (`_verify_internal_import_target`), and
+a second such module, once added, does not make the first one's importers be
+read again. And a re-ingest that deletes a package's last file leaves its
+Package node until the next sync.
 
 A differential test holds the port to Python while Python's exists. It runs
 a generated corpus of layouts against requests from files at every depth:
@@ -1027,7 +1076,7 @@ Phase 5 removes this view with the I/O group's move.
     (`_typing_compat.pyi`) stands alone.
   - It has decorators and class-body fields throughout, and imports under
     `if` (`if PY_3_14_PLUS: import annotationlib`) and in function bodies.
-  - Its index writes 2,452 node rows and 4,973 relationship rows.
+  - Its graph has 2,132 nodes and 5,633 relationships.
 
   It covers what itsdangerous does not, and is recorded on Python, after
   step 0's interpreter change, before any Python code moves. It has no
@@ -1048,7 +1097,7 @@ first. Four are known before any engine code exists; step 0 lands them.
 | Section 2 | Reads the interpreter it runs in: its standard library, its `site-packages` and an hour-long cache shared across processes | The engine has no interpreter, and the same repository gives different graphs on two installations |
 | Lesson 1 | Drops a caller's whole type map when return-type inference passes the recursion limit (a chain of 300 functions on this commit) | The engine's own stack resolves what Python gives up on |
 | Section 2 | Memoises return types computed under a cut cycle | The engine's per-worker caches ask in another order |
-| Section 4 | Keeps a held updater's source roots, package flags and lookups for its life | The engine reads them on every run |
+| Section 4 | Kept a held updater's source roots, package flags and lookups for its life | Python reads them on every run since #4425, and the engine does |
 
 Others are likely:
 
@@ -1270,22 +1319,48 @@ What the numbers say:
 - **Memory.** Python's django index held about 1.4 GB resident during its
   call pass, read from `ps`, not a measured peak.
 
-The gates and the targets, on the baseline step 0 records:
+### Recorded again after step 0
+
+The same runs once #4422, #4424, #4425 and #4426 are in, which is the Python
+the port is measured against. Medians of three; django's two runs are both
+given. The machine ran other work of this project's beside some of them.
+
+| | itsdangerous | attrs | flask | click | django |
+|---|---:|---:|---:|---:|---:|
+| Fresh | 0.80 s | 4.76 s | 6.07 s | 5.91 s | 187.6 s, 191.5 s |
+| of which pass 2 | 0.20 s | 0.90 s | 0.82 s | 0.88 s | 20.5 s, 20.3 s |
+| of which pass 3 | 0.33 s | 3.50 s | 4.85 s | 4.60 s | 161.0 s, 165.0 s |
+| Sync after one edit | 0.82 s | 5.00 s | 6.20 s | 6.62 s | 208.6 s, 213.2 s |
+| of which change detection and pass 2 | 0.20 s | 1.15 s | 1.23 s | 1.37 s | 45.7 s, 46.3 s |
+| of which pass 3 | 0.32 s | 3.41 s | 4.54 s | 4.75 s | 155.7 s, 159.9 s |
+| Sync with nothing changed | 0.09 s | 0.10 s | 0.10 s | 0.10 s | 0.25 s, 0.21 s |
+| Peak resident memory | 187 MB | 274 MB | 286 MB | 298 MB | 1,430 MB |
+
+- **django's sync lost a quarter of its time**, 274 s to about 211 s: change
+  detection and pass 2 take a third of what they took. #3977's changes to the
+  shared incremental machinery came in between.
+- **Pass 3 takes longer than in the first table**, on every repository. It is
+  not step 0's doing: on flask, `main` without step 0 takes 5.9 s and 6.5 s
+  fresh, #4422 6.5 s and 6.0 s, and #4424 6.0 s and 6.3 s. Whether an earlier
+  commit of `main` or the machine is behind it was not looked into. The gate
+  compares the two engines side by side, so it does not depend on it.
+
+The gates and the targets, on that baseline:
 
 - **Gate** (section 7): no pinned repository and no run type slower on
   Rust.
-- **Target, fresh:** django under 30 s on this container, about 5 times
+- **Target, fresh:** django under 30 s on this container, about 6 times
   faster.
   - The writer stays Python's ingestor at about 30 µs a row
     (PHASE2_FRAME.md, section 9). That is about 9 s of django's 301,714
     rows, the largest part of what is left besides the analysis in Rust.
   - Parsing on four cores is about 0.6 s.
 - **Target, sync:** django after the `functional.py` edit under 45 s, about
-  6 times faster. Re-reading every Python file is about a second on four
+  5 times faster. Re-reading every Python file is about a second on four
   cores. What bounds the sync is the shared incremental machinery that
-  stays in Python until phase 5, with #3977's fixes in. On this commit the
-  closure and the deletes alone are 74 s of it. If, with #3977 merged, they
-  still pass the target on django, step 8 revisits the target with that
+  stays in Python until phase 5. With #3977's fixes in, change detection and
+  pass 2 together still take 46 s, part of which moves to the engine. If what
+  stays passes the target on django, step 8 revisits the target with a
   profile. It does not port phase 5's machinery early to meet it.
 - **Medium repositories** (click, flask, attrs): under a second fresh and
   after an edit.
@@ -1357,7 +1432,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    - attrs pinned: its entry in `repos.json`, its graph and its recorded
      answers, recorded on Python after the interpreter change below.
      *Worked when:* the reference-graphs job passes three runs alike, with
-     no other fixture changed.
+     no other fixture changed. Done in #4426.
    - The interpreter (section 2). Adds:
      - the standard library's table, generated from CPython 3.12, 3.13 and
        3.14 by a script, checked in, with a test that regenerates it and
@@ -1368,20 +1443,28 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      - the cache file and its TTL deleted;
      - a breaking-change note.
 
+     Done in #4422.
+
      *Tests:* one snippet importing a module only 3.12 has, one only 3.13
      has, and an installed third-party package. Each gives the same graph
      in the 3.12 and 3.13 cells, and with the package installed or not.
      The reference graphs recorded again if they change, with why.
    - Return-type inference without recursion and with the cycle rule
-     (section 2). *Tests:* the 300-long chain resolves; a cycle's members
-     asked in two orders give one answer.
+     (section 2), done in #4424. *Tests:* the 300-long chain resolves; a
+     cycle's members asked in two orders give one answer.
    - The held updater's layout (section 4) settled with a held-updater
-     test and a sync test, Python fixed if they differ.
+     test and a sync test, Python fixed where they differed. Done in #4425.
    - The Python evaluations take `--preview` and a target, and run in
-     Toolchain Tests on Python on the pinned checkouts and on
-     `codebase_rag`, numbers recorded.
+     Toolchain Tests on Python on the pinned checkouts, numbers recorded.
+     Done in #4426: one command (`evals.python_suite`) runs them on one
+     index, and `fixtures/python_evaluations` holds the scores CI compares.
+     `codebase_rag` itself joins that job once Python is on Rust: with its
+     tests it is 2,022 files, which take Python 11 minutes. Its scores then
+     were: nodes 37,292 found, 6 too many and 8 missed; module calls 0.928
+     precision; static calls 0.999, traced calls 0.972 and overrides 1.0
+     recall; imports 0.9999 and instantiations 0.994 both ways.
    - The baselines of section 9 recorded again on the commit those land
-     on, so the port is measured against an honest one.
+     on, so the port is measured against an honest one. Done in #4426.
    - Throughout the phase, a difference the comparison traces to a Python
      bug is fixed in Python first, in its own pull request, with a test
      that fails first.

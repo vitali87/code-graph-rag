@@ -1,0 +1,47 @@
+$ cgr -q stats --project attrs
+status: 0
+--- stdout
+Scoped to: attrs
+    Node Statistics    
+┏━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Node Type   ┃ Count ┃
+┡━━━━━━━━━━━━━╇━━━━━━━┩
+│ Method      │   779 │
+│ Class       │   599 │
+│ Function    │   272 │
+│ Section     │   202 │
+│ File        │   123 │
+│ Module      │    73 │
+│ Folder      │     7 │
+│ Package     │     4 │
+│ Project     │     1 │
+├─────────────┼───────┤
+│ Total Nodes │ 2,060 │
+└─────────────┴───────┘
+
+    Relationship Statistics    
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━┓
+┃ Relationship Type   ┃ Count ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━┩
+│ CALLS               │ 2,228 │
+│ DEFINES             │   871 │
+│ DEFINES_METHOD      │   779 │
+│ INSTANTIATES        │   470 │
+│ IMPORTS             │   410 │
+│ REFERENCES          │   287 │
+│ CONTAINS_SECTION    │   202 │
+│ INHERITS            │   136 │
+│ CONTAINS_FILE       │   123 │
+│ CONTAINS_MODULE     │    73 │
+│ DEPENDS_ON_EXTERNAL │    22 │
+│ OVERRIDES           │     7 │
+│ CONTAINS_FOLDER     │     7 │
+│ ACCEPTS             │     7 │
+│ LINKS_TO            │     5 │
+│ CONTAINS_PACKAGE    │     4 │
+│ RETURNS             │     2 │
+├─────────────────────┼───────┤
+│ Total Relationships │ 5,633 │
+└─────────────────────┴───────┘
+--- stderr
+Fetching graph statistics...

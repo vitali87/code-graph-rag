@@ -254,22 +254,30 @@ def test_capture_engine_and_rust_extension_are_parser_identity(
     assert compute_parser_fingerprint() != t_fp
 
     # Equivalent resolved index engines share a fingerprint: this build lists
-    # Go, which has no other engine, and the JavaScript family, so only a
-    # selection that moves the family has one of its own.
-    family_on_rust = "javascript=rust,typescript=rust,tsx=rust"
-    by_family = []
-    for specs in (
-        ("python", "python,java=rust", "python,go=python"),
-        ("auto", "go=rust", "auto,go=python", "rust", family_on_rust),
+    # Go and the JavaScript family, which have no other engine, so only a
+    # selection that moves another language, here under a preview, has one of
+    # its own.
+    fps = set()
+    for spec in (
+        "auto",
+        "python",
+        "rust",
+        "go=rust",
+        "auto,go=python",
+        "python,java=rust",
+        "javascript=python,typescript=python,tsx=python",
+        "javascript=rust,typescript=rust,tsx=rust",
     ):
-        fps = set()
-        for spec in specs:
-            monkeypatch.setattr(config.settings, "INDEX_ENGINE", spec)
-            fps.add(compute_parser_fingerprint())
-            fps.add(compute_parser_fingerprint(engines=_engines(spec)))
-        assert len(fps) == 1, specs
-        by_family.append(fps)
-    assert by_family[0] != by_family[1]
+        monkeypatch.setattr(config.settings, "INDEX_ENGINE", spec)
+        fps.add(compute_parser_fingerprint())
+        fps.add(compute_parser_fingerprint(engines=_engines(spec)))
+    assert len(fps) == 1
+    with monkeypatch.context() as previewed:
+        previewed.setattr(
+            index_engine, "PREVIEW", frozenset({cs.SupportedLanguage.JAVA})
+        )
+        assert compute_parser_fingerprint(engines=_engines("java=rust")) not in fps
+        assert compute_parser_fingerprint(engines=_engines("java=python")) in fps
     monkeypatch.setattr(config.settings, "INDEX_ENGINE", "auto")
 
     # Rust extension version is an input and changes the fingerprint.

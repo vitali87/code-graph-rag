@@ -17,6 +17,7 @@ from . import logs as ls
 from .ast_oracle import _from_base_parts
 from .cgr_graph import _capture
 from .module_calls import _callee_name, _is_dunder
+from .preview import Preview, use_preview
 from .retrieval import parse_py_trees
 from .score import _prf
 from .structure_report import render, write_outputs
@@ -119,6 +120,17 @@ def score_instantiations(
     return ScoreResult(rows=rows, location=_EMPTY_LOCATION, diff=diff)
 
 
+def evaluate(target: Path, project: str) -> ScoreResult:
+    logger.info(ls.INSTANTIATION_TARGET.format(target=target, project=project))
+
+    oracle = oracle_instantiations(target, project)
+    logger.success(ls.INSTANTIATION_ORACLE_DONE.format(count=len(oracle)))
+    cgr = cgr_instantiations(target, project)
+    logger.success(ls.INSTANTIATION_CGR_DONE.format(count=len(cgr)))
+
+    return score_instantiations(cgr, oracle)
+
+
 def main(
     target: Annotated[
         Path, typer.Option(help="cgr source to evaluate instantiation for.")
@@ -129,17 +141,11 @@ def main(
     out_dir: Annotated[
         Path, typer.Option(help="Directory for instantiation_scores.csv and diff json.")
     ] = Path(ec.DEFAULT_OUT_DIR),
+    preview: Preview = "",
 ) -> None:
+    use_preview(preview)
     target = target.resolve()
-    project = project_name or target.name
-    logger.info(ls.INSTANTIATION_TARGET.format(target=target, project=project))
-
-    oracle = oracle_instantiations(target, project)
-    logger.success(ls.INSTANTIATION_ORACLE_DONE.format(count=len(oracle)))
-    cgr = cgr_instantiations(target, project)
-    logger.success(ls.INSTANTIATION_CGR_DONE.format(count=len(cgr)))
-
-    result = score_instantiations(cgr, oracle)
+    result = evaluate(target, project_name or target.name)
     write_outputs(
         result,
         out_dir,

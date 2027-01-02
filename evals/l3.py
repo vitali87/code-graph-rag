@@ -1,11 +1,8 @@
-import json
 from pathlib import Path
 from typing import Annotated
 
 import typer
 from loguru import logger
-from rich.console import Console
-from rich.table import Table
 
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
@@ -15,8 +12,14 @@ from . import constants as ec
 from . import logs as ls
 from .calls_trace import trace_calls
 from .cgr_graph import extract_cgr_calls
+from .preview import Preview, no_preview, use_preview
+from .score import _prf
+from .structure_report import render, write_outputs
+from .types_defs import DiffBucket, LocationStats, ScoreResult, ScoreRow
 
-console = Console()
+CallPair = tuple[str, str]
+
+_EMPTY_LOCATION = LocationStats(0, 0, 0, 0.0, 0)
 
 FIXTURE_A = """class Animal:
     def speak(self) -> str:
@@ -465,23 +468,30 @@ def _write_fixture(root: Path) -> None:
     (pkg / "Shapes.scala").write_text(FIXTURE_SCALA)
 
 
-def main(
-    target: Annotated[
-        Path, typer.Option(help="cgr source to evaluate CALLS recall for.")
-    ] = Path(ec.DEFAULT_TARGET),
-    project_name: Annotated[str, typer.Option(help="cgr project name.")] = "",
-    out_dir: Annotated[Path, typer.Option(help="Directory for the calls diff.")] = Path(
-        ec.DEFAULT_OUT_DIR
-    ),
-) -> None:
-    target = target.resolve()
-    project = project_name or target.name
+def score_trace(static: set[CallPair], traced: set[CallPair]) -> ScoreResult:
+    """Recall alone: what the workload does not reach is no false positive."""
+    rows: list[ScoreRow] = []
+    diff: dict[str, DiffBucket] = {}
+    explicit = {(a, b) for a, b in traced if not _is_dunder_callee(b)}
+    for label, edges in ((ec.L3_ALL_LABEL, traced), (ec.L3_EXPLICIT_LABEL, explicit)):
+        row = _prf(ec.Category.EDGE.value, label, edges & static, edges)
+        if row is not None:
+            rows.append(row)
+        diff[ec.L3_DIFF_PREFIX + label] = DiffBucket(
+            missing=[
+                ec.STATIC_CALL_EDGE_REPR.format(caller=a, callee=b)
+                for a, b in sorted(edges - static)
+            ],
+            extra=[],
+        )
+    return ScoreResult(rows=rows, location=_EMPTY_LOCATION, diff=diff)
 
+
+def evaluate(target: Path, project: str, workspace: Path) -> ScoreResult:
     logger.info(ls.L3_STATIC.format(target=target, project=project))
     static_calls = extract_cgr_calls(target, project)
     logger.success(ls.L3_STATIC_DONE.format(count=len(static_calls)))
 
-    workspace = out_dir / ec.L3_WORKSPACE
     _write_fixture(workspace)
     parsers, queries = load_parsers()
 
@@ -495,37 +505,28 @@ def main(
         ).run(force=True)
 
     logger.info(ls.L3_TRACING.format(target=target))
-    traced = trace_calls(workload, target, project)
+    # The calls to find are those Python makes, whichever engine finds them.
+    with no_preview():
+        traced = trace_calls(workload, target, project)
     logger.success(ls.L3_TRACED_DONE.format(count=len(traced)))
+    return score_trace(static_calls, traced)
 
-    missed = sorted(traced - static_calls)
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    diff_path = out_dir / ec.L3_DIFF_FILENAME
-    diff_path.write_text(
-        json.dumps({"missing": [f"{a} -> {b}" for a, b in missed]}, indent=2),
-        encoding="utf-8",
-    )
-    logger.success(ls.WROTE_DIFF.format(path=diff_path))
-
-    explicit = {(a, b) for (a, b) in traced if not _is_dunder_callee(b)}
-    table = Table(title="cgr L3 CALLS recall (execution-traced ground truth)")
-    table.add_column("scope")
-    table.add_column("traced", justify="right")
-    table.add_column("captured", justify="right")
-    table.add_column("missed", justify="right")
-    table.add_column("recall", justify="right")
-    for label, edges in (("all calls", traced), ("explicit (no dunders)", explicit)):
-        captured = edges & static_calls
-        recall = len(captured) / len(edges) if edges else 1.0
-        table.add_row(
-            label,
-            str(len(edges)),
-            str(len(captured)),
-            str(len(edges) - len(captured)),
-            f"{recall:.4f}",
-        )
-    console.print(table)
+def main(
+    target: Annotated[
+        Path, typer.Option(help="cgr source to evaluate CALLS recall for.")
+    ] = Path(ec.DEFAULT_TARGET),
+    project_name: Annotated[str, typer.Option(help="cgr project name.")] = "",
+    out_dir: Annotated[
+        Path, typer.Option(help="Directory for calls_scores.csv and calls_diff.json.")
+    ] = Path(ec.DEFAULT_OUT_DIR),
+    preview: Preview = "",
+) -> None:
+    use_preview(preview)
+    target = target.resolve()
+    result = evaluate(target, project_name or target.name, out_dir / ec.L3_WORKSPACE)
+    write_outputs(result, out_dir, ec.L3_SCORES_FILENAME, ec.L3_DIFF_FILENAME)
+    render(result, ec.L3_TITLE)
 
 
 if __name__ == "__main__":

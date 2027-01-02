@@ -60,13 +60,9 @@ from .types_defs import (
     GoCallRow,
     GoLinkNode,
     GoLinkRelationship,
-    JsTsAccessorCaller,
-    JsTsCallsQuery,
     JsTsCompilerCalls,
     JsTsCompilerLinks,
-    JsTsNameQuery,
     NodeIdentifier,
-    PropertyDict,
     PropertyValue,
     TreeRules,
 )
@@ -512,9 +508,6 @@ type RawJsTsIndex = tuple[
     list[tuple[str, str, str]],
     list[RawJsTsFolded],
     list[RawJsTsDefinition],
-    list[tuple[str, list[str]]],
-    list[tuple[str, list[str]]],
-    str | None,
     list[str],
     JsTsRowsHandle | None,
     list[tuple[str, str | None]],
@@ -532,37 +525,15 @@ type RawJsTsSlots = tuple[
     str, str, str, list[RawJsTsSlot], list[RawJsTsLocation], list[str]
 ]
 # `JsTsLinked.js_ts_tables`: each module's locations, each mark's
-# definitions, the object literals' members `(member, binding, key)`, the
-# definitions their modules do not export, each two names of one function,
-# and each function's invoked parameters.
+# definitions, the definitions their modules do not export, each two names of
+# one function, and each function's invoked parameters.
 type RawJsTsTables = tuple[
     list[tuple[str, list[RawJsTsLocation]]],
     list[tuple[str, list[str]]],
-    list[tuple[str, str, str]],
     list[str],
     list[tuple[str, str]],
     list[tuple[str, list[tuple[str, int]]]],
 ]
-# `Engine.js_ts_local_types`: a caller of a JS/TS file by its node's start
-# byte, end byte and kind; and its variables' types, with where they hold
-# another, `(start byte, end byte, variable, type)`.
-type RawJsTsCaller = tuple[int, int, str]
-type RawJsTsLocalTypes = tuple[dict[str, str], list[tuple[int, int, str, str]]]
-# `Engine.js_ts_accessor_uses`: an access that runs an accessor, `(start byte,
-# end byte, label, qualified name, is one of several)`.
-type RawJsTsAccessorUse = tuple[int, int, str, str, bool]
-# `Engine.js_ts_resolved_names`: what a call's name resolves to,
-# `JsTsResolvedName`'s fields.
-type RawJsTsResolvedName = tuple[
-    tuple[str, str] | None, str, tuple[str, int] | None, str | None
-]
-# `Engine.js_ts_callees`: what a call calls, `JsTsCallee`'s fields.
-type RawJsTsCallee = tuple[
-    str | None, tuple[str, str] | None, str, tuple[str, int] | None, str | None
-]
-# `Engine.js_ts_call_edges`: what a call writes, `JsTsCallEdges`' fields, an
-# edge as `JsTsCallEdge`'s.
-type RawJsTsCallEdges = tuple[list[tuple[str, str, str, PropertyDict]], list[str]]
 # One JS/TS caller as the I/O group's walks read it, as
 # `Engine.js_ts_file_edges` hands it back: `JsTsCaller`'s fields, its callees
 # as `((start byte, end byte), (label, qn) or None)`.
@@ -665,7 +636,7 @@ class JsTsFlowsHandle(Protocol):
 
 class JsTsLinkedHandle(Protocol):
     """What the JS/TS fold leaves for the run's call pass, held for
-    `Engine.js_ts_local_types`: the project index as stage 6 left it and the
+    `Engine.js_ts_file_edges`: the project index as stage 6 left it and the
     import processor's tables."""
 
     def missing_modules(self) -> set[str]: ...
@@ -895,7 +866,6 @@ class Engine(Protocol):
     # not read or parse. `JS_TS_DEFINITION_NAMES` holds the graph's names
     # its rows carry beyond Go's and each language's highlights query.
     JS_TS_DEFINITION_NAMES: tuple[list[tuple[str, str]], list[tuple[str, str]]]
-    JS_TS_QUERIES: list[tuple[str, str]]
     JS_TS_NODE_KINDS: list[str]
     JS_TS_TOKENS: list[str]
     JS_TS_FIELDS: list[str]
@@ -942,9 +912,8 @@ class Engine(Protocol):
     # `parameters`, `fields` and `variants` name, with `constant_limit` each
     # module's constants, and what their pass 2 queues for after stage 6; with
     # `no_local_methods`, less the methods of the classes in functions' bodies;
-    # with `index`, the simple names, the parents and the index text come back
-    # too, which no run reads; with `calls`, the handle
-    # the run's calls are asked with comes last; with `read`, the files
+    # with `calls`, the handle the run's calls are asked with comes last; with
+    # `read`, the files
     # `js_ts_read_ahead` read, folded as it read them.
     # Protocol stub mirroring Engine::js_ts_index in rust/cgr_graph_rs (python:S107 accepted).
     def js_ts_index(
@@ -965,62 +934,12 @@ class Engine(Protocol):
         parameters: bool = False,
         fields: bool = False,
         variants: bool = False,
-        index: bool = False,
         calls: bool = False,
         compiler: JsTsCompilerLinks | None = None,
         constant_limit: int | None = None,
         no_local_methods: bool = False,
         read: JsTsReadHandle | None = None,
     ) -> RawJsTsIndex | RawJsTsLinkedIndex: ...
-
-    # The types of the variables of JS/TS callers (phase 4, step 7), each
-    # module's in the order asked, None for a caller its file does not hold;
-    # `expression_types` is the TypeScript compiler's class of each
-    # expression by `(path from the root, line, byte column)`.
-    def js_ts_local_types(
-        self,
-        linked: JsTsLinkedHandle,
-        expression_types: Mapping[tuple[str, int, int], str],
-        callers: Sequence[tuple[str, Sequence[RawJsTsCaller]]],
-    ) -> list[list[RawJsTsLocalTypes | None]]: ...
-
-    # The getters and setters JS/TS callers run, each module's callers in the
-    # order asked (`JsTsAccessorCaller`), None as above.
-    def js_ts_accessor_uses(
-        self,
-        linked: JsTsLinkedHandle,
-        expression_types: Mapping[tuple[str, int, int], str],
-        callers: Sequence[tuple[str, Sequence[JsTsAccessorCaller]]],
-    ) -> list[list[list[RawJsTsAccessorUse] | None]]: ...
-
-    # What the names of JS/TS calls resolve to, each module's in the order
-    # asked, which is the order its calls are resolved in (`JsTsNameQuery`);
-    # None as above, or for a name whose lookup gave up.
-    def js_ts_resolved_names(
-        self,
-        linked: JsTsLinkedHandle,
-        expression_types: Mapping[tuple[str, int, int], str],
-        asked: Sequence[tuple[str, Sequence[JsTsNameQuery]]],
-    ) -> list[list[RawJsTsResolvedName | None]]: ...
-
-    # What JS/TS callers call, each module's callers in the order asked, which
-    # is the order their calls are resolved in (`JsTsCallsQuery`), and each
-    # call in its caller's: None as above.
-    def js_ts_callees(
-        self,
-        linked: JsTsLinkedHandle,
-        expression_types: Mapping[tuple[str, int, int], str],
-        asked: Sequence[tuple[str, Sequence[JsTsCallsQuery]]],
-    ) -> list[list[list[RawJsTsCallee | None] | None]]: ...
-
-    # The edges the calls of JS/TS callers write, asked for and answered as
-    # above.
-    def js_ts_call_edges(
-        self,
-        linked: JsTsLinkedHandle,
-        compiler: JsTsCompilerCalls,
-        asked: Sequence[tuple[str, Sequence[JsTsCallsQuery]]],
-    ) -> list[list[list[RawJsTsCallEdges | None] | None]]: ...
 
     # What JS/TS files write of their calls and of what they refer to, handed
     # to `written` by their modules, in the order asked, while the next are

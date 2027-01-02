@@ -528,31 +528,6 @@ def test_unencodable_tsconfig_extends_is_ignored_without_raising(
     assert index.extended.keys == frozenset()
 
 
-def test_workspace_manifest_lstat_permission_error_is_marked_unreadable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from codebase_rag.parsers.js_ts import module_paths
-
-    pkg_dir = tmp_path / "packages" / "a"
-    pkg_dir.mkdir(parents=True)
-    manifest = pkg_dir / cs.DEP_FILE_PACKAGE_JSON
-    manifest.write_text('{"name": "@acme/a"}', encoding="utf-8")
-
-    real_read = module_paths.read_checkout_bytes
-
-    def deny_manifest(
-        read_root: Path, path: Path | str, *args: object, **kwargs: object
-    ) -> bytes:
-        if Path(path) == manifest:
-            raise PermissionError(13, "Permission denied", str(path))
-        return real_read(read_root, path, *args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(module_paths, "read_checkout_bytes", deny_manifest)
-    workspace = module_paths.discover_js_workspace(tmp_path)
-    assert workspace.packages == []
-    assert workspace.unread == [manifest]
-
-
 def test_extensionless_extends_recorded_even_after_visit_budget_exhausted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

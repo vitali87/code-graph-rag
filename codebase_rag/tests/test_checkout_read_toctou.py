@@ -40,7 +40,7 @@ from codebase_rag.graph_updater import (
     _read_regular_bytes,
 )
 from codebase_rag.parsers import js_configs
-from codebase_rag.parsers.js_ts import module_paths as js_mp
+from codebase_rag.parsers.js_configs import workspace_packages
 from codebase_rag.types_defs import LanguageQueries
 
 needs_symlinks = pytest.mark.skipif(
@@ -225,7 +225,7 @@ def test_tsconfig_and_vite_config_readers_refuse_outside_links_and_keep_in_root_
 def test_workspace_package_json_readers_refuse_swapped_outside_and_parent_links(
     tmp_path: Path,
 ) -> None:
-    """#3983 / #3985: workspace package.json readers (_read_workspace_manifest, _read_manifest)."""
+    """#3983 / #3985: the reader of the workspace's package.json files."""
     root = tmp_path / "repo"
     pkg_dir = root / "packages" / "ui"
     pkg_dir.mkdir(parents=True)
@@ -239,15 +239,14 @@ def test_workspace_package_json_readers_refuse_swapped_outside_and_parent_links(
     # Swap package.json leaf to outside symlink.
     manifest = pkg_dir / "package.json"
     manifest.write_text('{"name":"@safe/ui"}\n', encoding="utf-8")
+    assert workspace_packages(root) == [("@safe/ui", pkg_dir)]
     _swap_for_outside_link(manifest, outside_pkg)
-    assert js_mp._read_workspace_manifest(pkg_dir, root.resolve()).name is None
-    assert js_mp._read_manifest(pkg_dir, root) == {}
+    assert workspace_packages(root) == []
 
     # Swap parent directory component below root to outside symlink.
     linked_pkg_dir = root / "packages" / "linked_out"
     linked_pkg_dir.symlink_to(outside_dir)
-    assert js_mp._read_workspace_manifest(linked_pkg_dir, root.resolve()).name is None
-    assert js_mp._read_manifest(linked_pkg_dir, root) == {}
+    assert workspace_packages(root) == []
 
 
 @needs_symlinks
@@ -438,10 +437,7 @@ def test_aliased_parent_root_reads_regular_file_and_keeps_in_root_confinement(
         )
         == b'{"name":"@demo/ui"}\n'
     )
-    assert (
-        js_mp._read_workspace_manifest(aliased_pkg_dir, resolved_root).name
-        == "@demo/ui"
-    )
+    assert workspace_packages(alias_parent / "repo") == [("@demo/ui", aliased_pkg_dir)]
 
     # Symlinks below root are still refused when disallowed, even via an aliased parent.
     in_root_link = repo / "packages" / "link.json"

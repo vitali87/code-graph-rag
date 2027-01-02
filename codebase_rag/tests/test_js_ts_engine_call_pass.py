@@ -1,26 +1,24 @@
-"""JavaScript's and TypeScript's calls written by the Rust engine
+"""JavaScript's and TypeScript's calls, which the Rust engine writes
 (docs/reports/PHASE4_JSTS.md, step 7, part 4c, and step 8).
 
 A run asks the engine for what each JS/TS file it parses writes of its calls
 (`GraphUpdater._run_js_ts_calls_on_the_engine`), and Python's call pass walks
-and parses none of them. The graph is Python's to the byte: what the engine
-answers is held to Python's pass file by file in `test_js_ts_engine_files.py`
-and `test_js_ts_engine_flow.py`, and what the whole run stores here.
-
-A sync and a re-ingest ask it for the files they parse again, and hold what
-the walks before them read of the functions one file hands to another
-(`JsTsFollowed.flows`).
+and parses none of them. What the engine answers is held by the recorded
+answers (`js_ts_recorded.py`), and what a sync and a re-ingest leave by a
+fresh index of the edited repository. They ask it for the files they parse
+again, and hold what the walks before them read of the functions one file
+hands to another (`JsTsFollowed.flows`).
 
 What the engine walks is what it read of the files before pass 2: a file
-edited or made while the run goes on is the next run's. Python's pass still
-walks the JS/TS files of a run where the engine's own pass failed. What a run
-that captures the I/O group asks of the engine besides is in
+edited or made while the run goes on is the next run's. What a run that
+captures the I/O group asks of the engine besides is in
 `test_js_ts_engine_io_view.py`.
 """
 
 from __future__ import annotations
 
 import random
+import tempfile
 from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import ExitStack
@@ -42,21 +40,17 @@ from codebase_rag.js_ts_engine import CallWriter
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.services import IngestorProtocol
 from codebase_rag.tests.engine_modes import SCRATCH_RUN_KEY, not_compared
-from codebase_rag.tests.js_ts_calls_harness import SELECTION, written_repo
+from codebase_rag.tests.js_ts_calls_harness import written_repo
+from codebase_rag.tests.js_ts_edges_corners import invented_calls
+from codebase_rag.tests.js_ts_files_corners import (
+    generated_files as generated_whole_files,
+)
+from codebase_rag.tests.js_ts_flow_corners import (
+    generated_files as generated_flow_files,
+)
 from codebase_rag.tests.test_engine_discovery import needs_permissions
-from codebase_rag.tests.test_go_engine_incremental import (
-    Synced,
-    _assert_engines_agree,
-    _assert_same,
-)
-from codebase_rag.tests.test_js_ts_engine_call_edges import _invented
+from codebase_rag.tests.test_go_engine_incremental import Synced, _assert_fresh
 from codebase_rag.tests.test_js_ts_engine_compiler_links import _answering
-from codebase_rag.tests.test_js_ts_engine_files import (
-    _generated as generated_whole_files,
-)
-from codebase_rag.tests.test_js_ts_engine_flow import (
-    _generated as generated_flow_files,
-)
 from codebase_rag.types_defs import (
     GoCallRow,
     JsTsCompilerCalls,
@@ -66,7 +60,6 @@ from codebase_rag.types_defs import (
 from evals.cgr_graph import _StatefulIngestor
 
 _PROJECT = "demo"
-_PYTHON = cs.IndexEngine.PYTHON.value
 _GENERATED = 25
 _SEED = 4801
 # The files of a repository that is synced, and the edits that do it.
@@ -192,7 +185,6 @@ def walked(monkeypatch: pytest.MonkeyPatch) -> Walked:
 
     for name in (
         "collect_callable_field_bindings",
-        "collect_js_symbol_bindings",
         "process_calls_in_file",
     ):
         monkeypatch.setattr(CallProcessor, name, walking(getattr(CallProcessor, name)))
@@ -275,57 +267,22 @@ def _modules(files: Collection[str]) -> list[str]:
     )
 
 
-def _on_both(repo: Path, scratch: Path, held_open: ExitStack) -> tuple[Synced, Synced]:
-    """`repo` indexed on Python, then on the engine, each with an updater held
-    for the runs that follow."""
-    return (
-        Synced(repo, scratch / "python", held_open, spec=_PYTHON),
-        Synced(repo, scratch / "rust", held_open, spec=SELECTION),
-    )
-
-
 class TestTheEngineWritesTheCalls:
     def test_python_walks_and_parses_no_js_ts_file(
         self, tmp_path: Path, walked: Walked
     ) -> None:
         repo = written_repo(tmp_path / "repo", _FILES)
         with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
+            run = Synced(repo, tmp_path / "run", held_open)
 
-            _assert_engines_agree(python, rust, fresh=True)
-            assert _calls(rust) >= _CALLS
-            assert walked.on_python(python) == sorted(_JS_TS)
-            assert walked.on_the_engine(python) == []
-            assert walked.on_python(rust) == []
-            assert walked.on_the_engine(rust) == [_modules(_JS_TS)]
-            # The other languages are Python's as before.
-            processor = _held(rust).factory.call_processor
+            assert _calls(run) >= _CALLS
+            assert walked.on_python(run) == []
+            assert walked.on_the_engine(run) == [_modules(_JS_TS)]
+            # Python's own languages are walked as ever.
+            processor = _held(run).factory.call_processor
             assert repo / "c/work.py" in {
                 path for by, path in walked.python if by is processor
             }
-
-    @pytest.mark.parametrize(
-        "sources",
-        [
-            pytest.param(generated_whole_files, id="files"),
-            pytest.param(generated_flow_files, id="flow"),
-        ],
-    )
-    def test_on_generated_files(
-        self,
-        sources: Callable[[int, int], dict[str, str]],
-        tmp_path: Path,
-        walked: Walked,
-    ) -> None:
-        files = sources(_SEED, _GENERATED)
-        repo = written_repo(tmp_path / "repo", files)
-        with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
-
-            _assert_engines_agree(python, rust, fresh=True)
-            assert walked.on_python(rust) == []
-            (asked,) = walked.on_the_engine(rust)
-            assert len(asked) == len(files)
 
     def test_with_what_the_compiler_says(
         self,
@@ -337,18 +294,13 @@ class TestTheEngineWritesTheCalls:
         # hold: that member's name waits for a file that assigns it another,
         # so it is left on the caller's Module for a later sync.
         files = generated_whole_files(_SEED, _GENERATED)
-        _answering(monkeypatch, _invented(files, _SEED))
+        _answering(monkeypatch, invented_calls(files, _SEED))
         repo = written_repo(tmp_path / "repo", files)
         with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
+            run = Synced(repo, tmp_path / "run", held_open)
 
-            _assert_engines_agree(python, rust, fresh=True)
-            assert walked.on_python(rust) == []
-            noted, expected = (
-                _held(run).factory.import_processor.unresolved_references
-                for run in (rust, python)
-            )
-            assert noted == expected
+            assert walked.on_python(run) == []
+            noted = _held(run).factory.import_processor.unresolved_references
             assert any(noted.values())
 
 
@@ -397,6 +349,13 @@ _HANDED = {
         "export function list() { each(note); }\n"
     ),
 }
+# The files read again with each one edited, in this order.
+_READ_AGAIN = {
+    "a/apply.ts": ["a/apply.ts", "a/relay.ts", "a/start.ts"],
+    "a/relay.ts": ["a/relay.ts"],
+    "a/start.ts": ["a/start.ts"],
+    "b/panel.js": ["b/panel.js"],
+}
 _RUNS = ("held", "re-ingest", "afresh")
 
 
@@ -425,9 +384,6 @@ def _meanwhile(
     real = getattr(GraphUpdater, during)
 
     def edited(updater: GraphUpdater, *args: object) -> None:
-        if not updater._js_ts_read_by_engine:
-            real(updater, *args)
-            return
         before()
         try:
             real(updater, *args)
@@ -437,90 +393,84 @@ def _meanwhile(
     patch.setattr(GraphUpdater, during, edited)
 
 
-class Pair(NamedTuple):
-    """One repository indexed on each engine, and synced on both alike."""
+class Edited(NamedTuple):
+    """An indexed repository, synced or re-ingested as it is edited."""
 
-    repo: Path
-    python: Synced
-    rust: Synced
+    run: Synced
     how: str
+    scratch: Path
 
     def edit(self, files: Mapping[str, str], gone: Collection[str] = ()) -> None:
-        written_repo(self.repo, dict(files))
+        """Edits it, and holds the graph that leaves to a fresh index's."""
+        self.edit_alone(files, gone)
+        with tempfile.TemporaryDirectory(dir=self.scratch) as fresh:
+            _assert_fresh(self.run, Path(fresh))
+
+    def edit_alone(self, files: Mapping[str, str], gone: Collection[str] = ()) -> None:
+        written_repo(self.run.repo, dict(files))
         for rel in gone:
-            (self.repo / rel).unlink()
-        for run in (self.python, self.rust):
-            if self.how == "re-ingest":
-                run.reingest(sorted(files), sorted(gone))
-            else:
-                run.run()
+            (self.run.repo / rel).unlink()
+        if self.how == "re-ingest":
+            self.run.reingest(sorted(files), sorted(gone))
+        else:
+            self.run.run()
 
 
 @pytest.fixture(params=_RUNS)
-def pair(
+def indexed(
     request: pytest.FixtureRequest, tmp_path: Path, walked: Walked
-) -> Generator[Callable[[Mapping[str, str]], Pair]]:
-    """Files indexed on both engines, then synced or re-ingested by one
-    updater that lives on, or synced by a new one each time."""
+) -> Generator[Callable[[Mapping[str, str]], Edited]]:
+    """Files indexed, then synced or re-ingested by one updater that lives on,
+    or synced by a new one each time."""
     how = request.param
     with ExitStack() as opened:
         held_open = None if how == "afresh" else opened
 
-        def indexed(files: Mapping[str, str]) -> Pair:
+        def index(files: Mapping[str, str]) -> Edited:
             repo = written_repo(tmp_path / "repo", dict(files))
-            made = Pair(
-                repo,
-                Synced(repo, tmp_path / "python", held_open, spec=_PYTHON),
-                Synced(repo, tmp_path / "rust", held_open, spec=SELECTION),
-                how,
-            )
+            made = Edited(Synced(repo, tmp_path / "run", held_open), how, tmp_path)
             walked.forget()
             return made
 
-        yield indexed
+        yield index
 
 
 class TestASyncAndAReIngest:
     def test_the_engine_walks_the_files_parsed_again_alone(
-        self, pair: Callable[[Mapping[str, str]], Pair], walked: Walked
+        self, indexed: Callable[[Mapping[str, str]], Edited], walked: Walked
     ) -> None:
         # Those that hand `show` on or call what the edited file defines are
         # read again with it, and no other.
-        runs = pair(_FILES)
-        for rel in ("a/apply.ts", "a/relay.ts", "a/start.ts", "b/panel.js"):
+        kept = indexed(_FILES)
+        for rel, again in _READ_AGAIN.items():
             walked.forget()
-            text = (runs.repo / rel).read_text(encoding=cs.ENCODING_UTF8)
-            runs.edit({rel: f"\n{text}"})
+            text = (kept.run.repo / rel).read_text(encoding=cs.ENCODING_UTF8)
+            kept.edit({rel: f"\n{text}"})
 
-            _assert_same(runs.python.graph, runs.rust.graph, f"graph after {rel}")
-            assert _calls(runs.rust) >= _CALLS
-            assert walked.on_python(runs.rust) == []
-            again = walked.on_python(runs.python)
-            assert rel in again
-            assert walked.on_the_engine(runs.rust) == [_modules(again)]
+            assert _calls(kept.run) >= _CALLS
+            assert walked.on_python(kept.run) == []
+            assert walked.on_the_engine(kept.run) == [_modules(again)]
 
     def test_a_run_that_parses_none_asks_for_none(
-        self, pair: Callable[[Mapping[str, str]], Pair], walked: Walked
+        self, indexed: Callable[[Mapping[str, str]], Edited], walked: Walked
     ) -> None:
-        runs = pair(_FILES)
-        runs.edit({"c/work.py": f"\n{_FILES['c/work.py']}"})
+        kept = indexed(_FILES)
+        kept.edit({"c/work.py": f"\n{_FILES['c/work.py']}"})
 
-        _assert_same(runs.python.graph, runs.rust.graph, "graph")
-        assert _calls(runs.rust) >= _CALLS
-        assert not any(walked.on_the_engine(runs.rust))
-        assert walked.on_python(runs.rust) == []
+        assert _calls(kept.run) >= _CALLS
+        assert not any(walked.on_the_engine(kept.run))
+        assert walked.on_python(kept.run) == []
 
         # What the first run's walks read of the functions handed on is still
         # there for the next.
         rel = "b/panel.js"
-        runs.edit({rel: f"\n{_FILES[rel]}"})
-        _assert_same(runs.python.graph, runs.rust.graph, "graph after both")
-        assert walked.on_python(runs.rust) == []
+        kept.edit({rel: f"\n{_FILES[rel]}"})
+        assert walked.on_python(kept.run) == []
 
     def test_after_a_file_is_made_and_deleted(
-        self, pair: Callable[[Mapping[str, str]], Pair], walked: Walked
+        self, indexed: Callable[[Mapping[str, str]], Edited], walked: Walked
     ) -> None:
-        runs = pair(_FILES)
+        kept = indexed(_FILES)
         closing = {
             "a/apply.ts": (
                 "import { late } from './late';\n"
@@ -534,98 +484,94 @@ class TestASyncAndAReIngest:
             ({"b/panel.js": _FILES["b/panel.js"]}, ("a/late.ts",)),
             ({"a/apply.ts": _FILES["a/apply.ts"]}, ()),
         ):
-            runs.edit(made, gone)
-            _assert_same(runs.python.graph, runs.rust.graph, f"{[*made]} {gone}")
-            assert walked.on_python(runs.rust) == []
-        assert _calls(runs.rust) >= _CALLS
+            kept.edit(made, gone)
+            assert walked.on_python(kept.run) == []
+        assert _calls(kept.run) >= _CALLS
 
     def test_on_generated_files(
-        self, pair: Callable[[Mapping[str, str]], Pair], walked: Walked
+        self, indexed: Callable[[Mapping[str, str]], Edited], walked: Walked
     ) -> None:
         files = generated_flow_files(_SEED, _SYNCED)
-        runs = pair(files)
+        kept = indexed(files)
         rng = random.Random(_SEED)
         for at, rel in enumerate(rng.sample(sorted(files), _EDITS)):
             added = f"\nexport function added{at}(cb) {{ cb(); }}\n"
-            runs.edit({rel: files[rel] + added})
-            _assert_same(runs.python.graph, runs.rust.graph, f"graph after {rel}")
-            assert walked.on_python(runs.rust) == []
+            kept.edit({rel: files[rel] + added})
+            assert walked.on_python(kept.run) == []
 
     def test_a_function_handed_on_in_a_file_left_alone(
-        self, pair: Callable[[Mapping[str, str]], Pair], walked: Walked
+        self, indexed: Callable[[Mapping[str, str]], Edited], walked: Walked
     ) -> None:
-        runs = pair(_HANDED)
-        before = _calls(runs.rust)
+        kept = indexed(_HANDED)
+        before = _calls(kept.run)
         handed = {("user.use", "make.show"), ("each.each", "list.note")}
         assert before >= handed
 
         for rel in ("user.js", "list.ts"):
-            runs.edit({rel: f"{_HANDED[rel]}\nexport function late() {{}}\n"})
+            kept.edit({rel: f"{_HANDED[rel]}\nexport function late() {{}}\n"})
 
-        _assert_same(runs.python.graph, runs.rust.graph, "graph")
-        assert walked.on_python(runs.rust) == []
+        assert walked.on_python(kept.run) == []
         # An updater that lives on knows what `pick` returns from the run that
         # walked its file; a new one reads that file again to learn it.
-        assert _calls(runs.rust) >= handed
+        assert _calls(kept.run) >= handed
         # The callee's own edge has its place, and none stands beside it.
-        assert _calls_lines(runs.rust, "each.each") == _calls_lines(
-            runs.python, "each.each"
-        )
+        assert len(_calls_lines(kept.run, "each.each")) == 1
 
-    def test_after_a_run_on_pythons_pass(
+    def test_after_a_run_whose_call_pass_failed(
         self,
-        pair: Callable[[Mapping[str, str]], Pair],
+        indexed: Callable[[Mapping[str, str]], Edited],
         walked: Walked,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # What the engine held of the file is of its text before Python's pass
-        # took the edit: nothing says that `pick` still returns `show`.
-        runs = pair(_HANDED)
+        # What the engine held of the file is of its text before the edit, and
+        # the run that read the new one stopped: nothing says that `pick`
+        # still returns `show`.
+        kept = indexed(_HANDED)
+        other = _HANDED["make.js"].replace("return show", "return hide")
+        edited = {"make.js": f"{other}function hide() {{}}\n"}
         with monkeypatch.context() as patch:
             patch.setattr(js_ts_engine, "js_ts_file_edges", _refusing)
-            other = _HANDED["make.js"].replace("return show", "return hide")
-            runs.edit({"make.js": f"{other}function hide() {{}}\n"})
-        _assert_same(runs.python.graph, runs.rust.graph, "graph on Python's pass")
-        assert "make.js" in walked.on_python(runs.rust)
-        assert ("user.use", "make.hide") in _calls(runs.rust)
+            with pytest.raises(RuntimeError, match=_REFUSED):
+                kept.edit_alone(edited)
 
-        walked.forget()
-        runs.edit({"user.js": f"\n{_HANDED['user.js']}"})
-        assert walked.on_python(runs.rust) == []
-        assert ("user.use", "make.show") not in _calls(runs.rust)
+        # No line moves: a held store still has the stopped run's rows to write.
+        kept.edit({**edited, "user.js": f"{_HANDED['user.js']}\n"})
+
+        assert walked.on_python(kept.run) == []
+        assert ("user.use", "make.hide") in _calls(kept.run)
+        assert ("user.use", "make.show") not in _calls(kept.run)
 
     def test_a_file_edited_while_the_run_goes_on(
         self,
-        pair: Callable[[Mapping[str, str]], Pair],
+        indexed: Callable[[Mapping[str, str]], Edited],
         walked: Walked,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # The calls are those of the text the run read, as its definitions
         # are.
-        runs = pair(_FILES)
+        kept = indexed(_FILES)
         rel = "a/apply.ts"
         edited = f"\n{_FILES[rel]}"
         with monkeypatch.context() as patch:
             _meanwhile(
                 patch,
-                lambda: written_repo(runs.repo, {rel: "export const applied = 1;\n"}),
-                lambda: written_repo(runs.repo, {rel: edited}),
+                lambda: written_repo(
+                    kept.run.repo, {rel: "export const applied = 1;\n"}
+                ),
+                lambda: written_repo(kept.run.repo, {rel: edited}),
             )
-            runs.edit({rel: edited})
+            kept.edit({rel: edited})
 
-        _assert_same(runs.python.graph, runs.rust.graph, "graph")
-        assert _calls(runs.rust) >= _CALLS
-        assert walked.on_python(runs.rust) == []
-        assert walked.on_the_engine(runs.rust) == [
-            _modules(walked.on_python(runs.python))
-        ]
+        assert _calls(kept.run) >= _CALLS
+        assert walked.on_python(kept.run) == []
+        assert walked.on_the_engine(kept.run) == [_modules(_READ_AGAIN[rel])]
 
     def test_each_run_resolves_by_the_files_it_walked(
-        self, pair: Callable[[Mapping[str, str]], Pair], walked: Walked
+        self, indexed: Callable[[Mapping[str, str]], Edited], walked: Walked
     ) -> None:
         # `./fmt.js` names no file, only a folder, until the second edit makes
         # it one: each run takes the files of its own walk alone.
-        runs = pair(
+        kept = indexed(
             {
                 "fmt/index.js": "export function trim(s) { return s; }\n",
                 "a.js": (
@@ -641,42 +587,40 @@ class TestASyncAndAReIngest:
             ({"fmt.js": "export function trim(s) { return s + 1; }\n"}, ("a.js",)),
             ({"b.js": "import { trim } from './fmt.js';\ntrim(1);\n"}, ()),
         ):
-            runs.edit(made, gone)
-            _assert_same(runs.python.graph, runs.rust.graph, f"graph after {[*made]}")
-            assert walked.on_python(runs.rust) == []
-        assert ("b", "fmt.trim") in _calls(runs.rust)
+            kept.edit(made, gone)
+            assert walked.on_python(kept.run) == []
+        assert ("b", "fmt.trim") in _calls(kept.run)
 
 
-class TestPythonsPassWalksThem:
-    @pytest.mark.parametrize("captured", [[], ["+io"]], ids=["default", "with_io"])
-    def test_where_the_engines_own_pass_fails(
-        self,
-        captured: list[str],
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        walked: Walked,
-        warnings: list[str],
-    ) -> None:
-        capture = resolve_capture(captured)
-        monkeypatch.setattr(graph_updater, "default_capture", lambda: capture)
-        monkeypatch.setattr(js_ts_engine, "js_ts_file_edges", _refusing)
-        repo = written_repo(tmp_path / "repo", _FILES)
-        with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
+@pytest.mark.parametrize("captured", [[], ["+io"]], ids=["default", "with_io"])
+def test_an_engine_that_cannot_answer_ends_the_run_and_the_next_one_mends_it(
+    captured: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    walked: Walked,
+) -> None:
+    capture = resolve_capture(captured)
+    monkeypatch.setattr(graph_updater, "default_capture", lambda: capture)
+    repo = written_repo(tmp_path / "repo", _FILES)
+    run = Synced(repo, tmp_path / "run")
+    edited = {rel: f"\n{_FILES[rel]}" for rel in ("a/apply.ts", "b/panel.js")}
+    written_repo(repo, edited)
+    with monkeypatch.context() as patch:
+        patch.setattr(js_ts_engine, "js_ts_file_edges", _refusing)
+        with pytest.raises(RuntimeError, match=_REFUSED):
+            run.run()
 
-            _assert_engines_agree(python, rust, fresh=True)
-            refused = ls.JS_TS_ENGINE_CALLS_FAILED.format(error=_REFUSED)
-            assert warnings.count(refused) == 1
-            assert walked.on_the_engine(rust) == []
-            assert walked.on_python(rust) == sorted(_JS_TS)
+    run.run()
+
+    assert not [path for _, path in walked.python if path.suffix != cs.EXT_PY]
+    _assert_fresh(run, tmp_path / "fresh")
 
 
 def test_a_row_the_graph_refuses_ends_the_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, walked: Walked
 ) -> None:
     # The rows are written while the engine reads on, so what the graph raises
-    # comes through the engine: no failure of the engine's, and no reason to
-    # have Python's pass write the same rows.
+    # comes through the engine.
     def refusing(rows: Sequence[GoCallRow], sink: IngestorProtocol) -> int:
         raise RuntimeError(_REFUSED)
 
@@ -684,7 +628,7 @@ def test_a_row_the_graph_refuses_ends_the_run(
     monkeypatch.setattr(js_ts_engine, "write_call_rows", refusing)
 
     with pytest.raises(RuntimeError, match=_REFUSED), not_compared():
-        Synced(repo, tmp_path / "rust", spec=SELECTION)
+        Synced(repo, tmp_path / "run")
 
     assert not [path for _, path in walked.python if path.suffix != cs.EXT_PY]
 
@@ -703,12 +647,12 @@ class TestAnEditWhileTheRunGoesOn:
             lambda: written_repo(repo, _FILES),
         )
         with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
+            run = Synced(repo, tmp_path / "run", held_open)
 
-            _assert_same(python.graph, rust.graph, "graph")
-            assert _calls(rust) >= _CALLS
-            assert walked.on_python(rust) == []
-            assert walked.on_the_engine(rust) == [_modules(_JS_TS)]
+            _assert_fresh(run, tmp_path / "fresh")
+            assert _calls(run) >= _CALLS
+            assert walked.on_python(run) == []
+            assert walked.on_the_engine(run) == [_modules(_JS_TS)]
 
     def test_a_tsconfig_edited_before_the_engine_read_it(
         self,
@@ -730,23 +674,20 @@ class TestAnEditWhileTheRunGoesOn:
                     lambda: written_repo(repo, config),
                     during="_read_js_ts_ahead",
                 )
-                python, rust = _on_both(repo, tmp_path, held_open)
+                run = Synced(repo, tmp_path / "run", held_open)
 
-            _assert_same(python.graph, rust.graph, "graph")
             changed = ls.JS_TS_RESOLUTION_READ_CHANGED.format(
                 count=1, path="tsconfig.json"
             )
             assert changed in warnings
-            assert walked.on_python(rust) == []
+            assert walked.on_python(run) == []
 
             walked.forget()
             warnings.clear()
-            for run in (python, rust):
-                run.run()
-            _assert_same(python.graph, rust.graph, "graph of the next run")
+            run.run()
+            _assert_fresh(run, tmp_path / "fresh")
             assert changed not in warnings
-            assert walked.on_the_engine(rust) == [_modules(_JS_TS)]
-            assert walked.on_python(python) == []
+            assert walked.on_the_engine(run) == [_modules(_JS_TS)]
 
     @needs_permissions
     @pytest.mark.parametrize("unreadable", sorted(_CONFIGURED_BY))
@@ -762,25 +703,22 @@ class TestAnEditWhileTheRunGoesOn:
             tmp_path / "repo", _CONFIGURED | {"web/tsconfig.json": "{}"}
         )
         with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
-            _assert_engines_agree(python, rust, fresh=True)
-            before = rust.graph
-            assert _CONFIGURED_BY[unreadable] in _calls(rust)
+            run = Synced(repo, tmp_path / "run", held_open)
+            before = run.graph
+            assert _CONFIGURED_BY[unreadable] in _calls(run)
 
             written_repo(repo, edited)
             (repo / unreadable).chmod(0)
-            for run in (python, rust):
-                if reingested:
-                    run.reingest(list(edited), [])
-                else:
-                    run.run()
-            (repo / unreadable).chmod(0o644)
-            for run in (python, rust):
+            if reingested:
+                run.reingest(list(edited), [])
+            else:
                 run.run()
+            (repo / unreadable).chmod(0o644)
+            run.run()
 
-            _assert_same(python.graph, rust.graph, "graph once it can be read")
-            assert _CONFIGURED_BY[unreadable] in _calls(rust)
-            assert len(rust.graph) == len(before)
+            _assert_fresh(run, tmp_path / "fresh")
+            assert _CONFIGURED_BY[unreadable] in _calls(run)
+            assert len(run.graph) == len(before)
 
     @pytest.mark.parametrize(
         ("made", "files"),
@@ -828,12 +766,13 @@ class TestAnEditWhileTheRunGoesOn:
                 _meanwhile(
                     patch, lambda: written_repo(repo, text), (repo / made).unlink
                 )
-                python, rust = _on_both(repo, tmp_path, held_open)
+                run = Synced(repo, tmp_path / "run", held_open)
 
-            _assert_engines_agree(python, rust, fresh=True)
-            assert walked.on_python(rust) == []
+            _assert_fresh(run, tmp_path / "fresh")
+            assert walked.on_python(run) == []
 
-            written_repo(repo, text)
-            for run in (python, rust):
-                run.run()
-            _assert_same(python.graph, rust.graph, "graph once the file is there")
+            # The importer is edited as well: a sync does not read a file again
+            # when a new one takes over what it imports.
+            written_repo(repo, {**text, **{rel: f"{files[rel]}\n" for rel in files}})
+            run.run()
+            _assert_fresh(run, tmp_path / "fresh_again")

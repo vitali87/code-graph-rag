@@ -203,7 +203,8 @@ edit tools phase 7's, and the analyses (`structural_delta.py`,
 | The shared code JS/TS files run (function and class ingest, the generic call resolution, imports, docstrings, export detection, type facts) | Ported for JS/TS; what phase 3 ported for Go is reused (section 3); Python's stays for the other languages | Each language's move |
 | `constants/ast_js.py` | Moved to Rust, each node kind and field checked against the compiled grammars | |
 | JS/TS's tables in the I/O group's passes (`flow_access`, `endpoint_routes.py`, `io_access`) | Kept; they read JS/TS's facts from Rust (section 6) | Phase 5 |
-| What the edit tools and analyses import from `parsers/js_ts/`: `overload_signatures` (`editing/rename.py`), `is_commonjs_module` (`structural_delta.py`, `unresolved_references.py`), `this_names_class_at` (`structural_delta.py`) | The first two called through the extension, from the Rust port; `this_names_class_at` (22 lines) moved into `structural_delta.py` | Phase 7 |
+| What the edit tools, the analyses and the I/O group read of a JS/TS tree: `overload_signatures` (`editing/rename.py`), `this_names_class_at` (`structural_delta.py`), the names a function is held under and a pattern binds | `parsers/js_overloads.py` and `parsers/js_bindings.py`; whether a module is CommonJS (`structural_delta.py`, `unresolved_references.py`) is asked of the engine | Phases 5 and 7 |
+| The imports, bases and re-exports of the run's files, which Python's passes after stage 6 still join | The engine hands them back; `import_processor.py` and `parsers/js_exports.py` write their edges | Phase 9 |
 | `parsers/py/ast_analyzer.py`'s JS/TS branches (`find_js_method_in_ast`, the `JsTypeInferenceEngine` getter) | Deleted with the rest: no JS/TS file reaches them on the engine | |
 | `package.json` as a dependency manifest (the `manifest` route) | Unchanged | Phase 5, with the other manifests |
 | `editing/signature_*.py`, `trace/sourcemap.py`, `unresolved_references.py`'s own tsconfig and barrel readers | Unchanged: they parse with py-tree-sitter and read the graph | Phase 7 |
@@ -665,12 +666,25 @@ on the first sync the fingerprint records.
 ### The deletion
 
 Once that release is published and no report of a JS/TS difference is
-open, one pull request deletes section 1's code and the markers left. The
+open, one pull request deletes section 1's code and the markers left
+(step 13). The
 `tree-sitter-javascript` and `tree-sitter-typescript` packages stay, with
 their exact pins, until phase 5 removes the grammar packages: the edit
 tools, the analyses and the tests load them. After the deletion,
 `javascript=python` warns once and runs the family on Rust, as `go=python`
 does after phase 3's.
+
+What compared the two engines on JS/TS then has one side, as Go's had:
+
+- **The `both` cells** compare the languages Python still indexes, and until
+  the next one is ported there is none. The Ubuntu 3.13 cells go back to
+  quarters. The recorded answers (`fixtures/js_ts_answers`), a sync held to a
+  fresh index of the same files, and the tests of each rule hold the engine.
+- **`scripts/handoff.py compare`** has no pinned repository to compare and
+  leaves the workflow until the next port's preview. The reference graphs and
+  answers of body-parser, ky and zustand are what they were on Python.
+- **The four JS/TS evaluations** run once, and the job fails when a score is
+  not the one in `fixtures/js_ts_evals`, which both engines reached.
 
 ## 8. What the port reaches
 
@@ -803,8 +817,8 @@ No new gating job was planned. One was added until step 10: **JS/TS Engine
 Comparison** ran every test file that writes JavaScript or TypeScript with
 `--engine-mode both` under the preview. Between steps 6 and 7 changes to Python
 alone had parted the two (30 of 6,935 tests), and only a run by hand showed it.
-Since step 10 the `both` cells compare them on every test, and Reference Graphs
-compares the engines on the pinned repositories.
+From step 10 to step 13 the `both` cells compared them on every test, and
+Reference Graphs compared the engines on the pinned repositories.
 
 - **Rust Graph Core** runs the JS/TS engine's `cargo test`, the module
   resolution corpus and the grammar checks among them.
@@ -814,12 +828,12 @@ compares the engines on the pinned repositories.
   check that the installed extension parses JavaScript, TypeScript and TSX,
   as it checks C and C++ today.
 - **The unit cells.** The Ubuntu 3.13 `both` cells become six shards in the
-  step that lists the family (section 7).
+  step that lists the family (section 7), and four again with the deletion.
 - **Reference Graphs** gains zustand: one more repository indexed in each
   of its checks.
 - **Toolchain Tests** has the four JS/TS evaluations, each on
-  Python and on Rust (under `--preview` until step 10), run
-  on the pinned checkouts (fetched through the reference graphs' cache)
+  Python and on Rust (under `--preview` until step 10) until the deletion,
+  run on the pinned checkouts (fetched through the reference graphs' cache)
   and diffed. tsc is already installed there.
 - **Fuzzing.** Three cargo-fuzz targets join `fuzz_targets/` and the Rust
   job's budget: `js_ts_extract` (any bytes as a `.js`, `.ts` or `.tsx`
@@ -847,6 +861,11 @@ Every step that changes `rust/cgr_graph_rs/` bumps the crate's version and
 the `cgr-graph-rs` floor, as CI requires. To keep stacked steps from
 re-bumping each other (lesson 7), a step takes its patch number only when
 it is next to merge, in a commit of its own on top.
+
+The tests a step names as finding no difference compared the engine's answers
+with Python's. Step 13 deleted them with Python's side; the recorded answers
+hold the same sources, and `removed_tests.toml` names for each what checks it
+now.
 
 0. **Python first.**
    - zustand pinned: its entry in `repos.json`, its graph and its recorded
@@ -1255,8 +1274,15 @@ it is next to merge, in a commit of its own on top.
       (`questions.rs`, `Resolver::awaiting`).
     - Adds, third: section 1's deletions; what `editing/rename.py`, the I/O
       group and `structural_delta.py` read of a JS/TS tree moved out of
-      `parsers/js_ts/`; `javascript=python` warns once and runs the family
-      on Rust.
+      `parsers/js_ts/` (`parsers/js_bindings.py`, `js_overloads.py`), and
+      with them the re-export tables' walk (`js_exports.py`), which the
+      bases and imports Python still joins follow; `javascript=python` warns
+      once and runs the family on Rust; the workflow compares the engines no
+      more (section 7).
+    - Leaves in Python, as Go's deletion did: the JS/TS entries of tables the
+      shared passes read for every language (`field_nodes.py`,
+      `parameter_nodes.py`, the docstring and type-fact readers), which the
+      edit tools and the analyses ask of one file.
     - Worked when: `scripts/test_removals.py check` passes, no file is left
       under `parsers/js_ts/`, the reference graphs and answers are
       unchanged, and no test is marked.

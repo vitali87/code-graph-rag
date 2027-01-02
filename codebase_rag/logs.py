@@ -260,7 +260,6 @@ IMP_DROPPED_PHANTOM_TARGET = (
     "  Dropped IMPORTS edge to unverifiable internal target: "
     "{from_module} -> {to_module}"
 )
-IMP_JS_REQUIRE = "JS require: {var} -> {module}"
 
 
 # ast-grep tier and finding analyzer logs. Without the extra the tier speaks
@@ -282,7 +281,6 @@ JAVA_OBJ_TYPE_UNKNOWN = "Could not determine type of object: {object}"
 JAVA_OBJ_TYPE_RESOLVED = "Object type resolved to: {type}"
 JAVA_CATCH_PARAMETER = "Catch parameter: {name} -> {type}"
 
-JS_VAR_INFERRED = "Inferred JS variable: {var_name} -> {var_type}"
 
 LUA_TYPE_INFERENCE_RETURN = (
     "Lua type inference: {class_name}:{method_name}() returns {class_qn}"
@@ -294,8 +292,6 @@ PY_TYPE_SIMPLE = "Inferred type (simple): {var} -> {type}"
 PY_TYPE_COMPLEX = "Inferred type (complex): {var} -> {type}"
 PY_TYPE_WITH = "Inferred type (with target): {var} -> {type}"
 
-
-JS_COMMONJS_EXPORTS_QUERY_FAILED = "Failed to process CommonJS exports query: {error}"
 
 # MCP tool logs
 MCP_INDEXING_REPO = "[MCP] Indexing repository at: {path}"
@@ -558,16 +554,6 @@ GO_ENGINE_READ_APART = (
     "The Rust engine read {count} Go file(s) other than this update read them "
     "(changed or unreadable in between): their definition rows are the "
     "engine's read, and the next update reads them again"
-)
-# Asked before the update's first write (`GraphUpdater._js_ts_engine_ready`).
-JS_TS_ENGINE_FOLD_MISSING = (
-    "A preview puts JavaScript, TypeScript and TSX on the Rust engine, but this "
-    "cgr-graph-rs does not read their files ahead: this update indexes them on "
-    "Python. Rebuild the extension from this checkout."
-)
-JS_TS_ENGINE_CALLS_FAILED = (
-    "The Rust engine's JS/TS calls failed ({error}): Python's call pass walks the "
-    "JS/TS files instead"
 )
 JS_TS_ENGINE_DEFINITIONS_WRITTEN = (
     "The Rust engine wrote JS/TS's definition rows: {files} files, "

@@ -8,13 +8,13 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from functools import lru_cache, partial
+from functools import lru_cache
 from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple, Self
 
 from loguru import logger
-from tree_sitter import Language, Node, Parser
+from tree_sitter import Node, Parser
 
 from .. import constants as cs
 from .. import logs as ls
@@ -34,9 +34,7 @@ from ..types_defs import (
     FunctionRegistryTrieProtocol,
     FunctionSpanKey,
     JavaStaticImport,
-    JsonValue,
     JsTsImports,
-    JsWorkspaceMemo,
     LanguageFamily,
     LanguageQueries,
     LuaMemberAlias,
@@ -51,8 +49,6 @@ from ..types_defs import (
     StemSiblingModules,
     TsconfigRules,
 )
-from ..utils import js_ts_ast as jt
-from ..utils import tsconfig as tc
 from ..utils.path_utils import (
     base_module_qn,
     cached_relative_path,
@@ -85,26 +81,14 @@ from .js_configs import (
     TsconfigIndex,
     is_js_resolution_config,
     load_tsconfig_index,
+    workspace_packages,
 )
-from .js_ts.commonjs_exports import (
-    LocalBindings,
-    commonjs_export_bindings,
-    is_commonjs_module,
-    is_object_export_assignment,
-)
-from .js_ts.module_paths import (
-    discover_js_workspace,
-    names_js_workspace_package,
-    resolve_js_workspace_import,
-)
-from .js_ts.reexports import (
+from .js_exports import (
     JsExport,
-    JsMemberExport,
     JsNamespaceExport,
     follow_js_reexports,
     js_ts_module_qn,
 )
-from .js_ts.utils import get_js_ts_language_obj
 from .lean import utils as lean_utils
 from .lean.names import LeanNames
 from .lua import utils as lua_utils
@@ -112,11 +96,12 @@ from .lua_frontend.bindings import LuaBindings
 from .module_names import build_module_qn_map
 from .php.namespaces import declared_namespace
 from .php.symbols import PhpFunctions
+from .python_layout import PythonLayout, read_python_layout
 from .python_runtime_exports import (
     PythonRuntimeExports,
     eval_python_runtime_exports,
 )
-from .python_source_roots import discover_python_source_roots, resolve_via_source_roots
+from .python_source_roots import resolve_via_source_roots
 from .rs import cargo_semver
 from .rs import utils as rs_utils
 from .rs.item_macros import macro_wrapped_uses
@@ -133,21 +118,12 @@ from .scala import (
     scan_scala_packages,
 )
 from .scala_frontend.bindings import ScalaBindings
-from .stdlib_extractor import (
-    StdlibCacheStats,
-    StdlibExtractor,
-    clear_stdlib_cache,
-    flush_stdlib_cache,
-    get_stdlib_cache_stats,
-    load_persistent_cache,
-    save_persistent_cache,
-)
+from .stdlib_extractor import StdlibExtractor
 from .systemverilog.imports import Project as SystemVerilogProject
 from .ts_frontend.bindings import TsBindings
 from .utils import (
     PythonStarRules,
     follow_reexports,
-    get_cached_query,
     get_query_cursor,
     module_qn_for_entity,
     node_site_properties,
@@ -157,7 +133,6 @@ from .utils import (
     unparenthesized,
 )
 
-_JS_SCHEME_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9.+-]*):")
 # A module known to declare no Scala package: not a Scala file, or unreadable.
 _EMPTY_SCALA_SCAN = ScalaPackageScan(
     packages={},
@@ -478,110 +453,6 @@ def _rs_top_level_char(c: str, depth: int, in_macro: bool) -> str:
     return c + "\n" if c == ";" else c
 
 
-def _js_destructured_names(pattern: Node) -> list[tuple[str, str]]:
-    # (local, imported) name pairs bound by an object destructuring pattern:
-    # `{ writeFileSync }` -> (writeFileSync, writeFileSync); `{ x: y }` -> (y, x).
-    # A default stands in only for a missing key, so `{ x = d }` reads `x`
-    # as `{ x }` does (issue #3252).
-    out: list[tuple[str, str]] = []
-    for entry in pattern.named_children:
-        child = (
-            entry.child_by_field_name(cs.FIELD_LEFT)
-            if entry.type == cs.TS_OBJECT_ASSIGNMENT_PATTERN
-            else entry
-        )
-        if child is None:
-            continue
-        if child.type == cs.TS_SHORTHAND_PROPERTY_IDENTIFIER_PATTERN:
-            if name := safe_decode_text(child):
-                out.append((name, name))
-        elif child.type == cs.TS_PAIR_PATTERN and (pair := _js_pair_binding(child)):
-            out.append(pair)
-    return out
-
-
-def _js_pair_binding(pair: Node) -> tuple[str, str] | None:
-    # `{ x: y }` and `{ x: y = d }` bind local `y` to imported `x`; any
-    # other value shape (a nested pattern) binds nothing this reader tracks.
-    key = pair.child_by_field_name(cs.FIELD_KEY)
-    value = pair.child_by_field_name(cs.FIELD_VALUE)
-    if value is not None and value.type == cs.TS_ASSIGNMENT_PATTERN:
-        value = value.child_by_field_name(cs.FIELD_LEFT)
-    if key is None or value is None or value.type != cs.TS_IDENTIFIER:
-        return None
-    imported = safe_decode_text(key)
-    local = safe_decode_text(value)
-    if imported and local:
-        return local, imported
-    return None
-
-
-def js_declared_value(declarator: Node, name: str) -> tuple[bytes, str] | None:
-    """(the value, the key of it) a declarator binds `name` to. Two that agree
-    bind the same import, whatever else each of them takes from it."""
-    target = declarator.child_by_field_name(cs.FIELD_NAME)
-    value = declarator.child_by_field_name(cs.FIELD_VALUE)
-    if target is None or value is None or value.text is None:
-        return None
-    if target.type != cs.TS_OBJECT_PATTERN:
-        return value.text, ""
-    key = dict(_js_destructured_names(target)).get(name)
-    return (value.text, key) if key else None
-
-
-def _js_at_module_level(declaration: Node) -> bool:
-    # A declaration at the program's top level, an exported one included.
-    holder = declaration.parent
-    if holder is not None and holder.type == cs.TS_EXPORT_STATEMENT:
-        holder = holder.parent
-    return holder is not None and holder.type == cs.TS_PROGRAM
-
-
-def _js_default_export_local(statement: Node) -> str | None:
-    # The local name `export default` publishes: a named function or class
-    # declaration, or a bare identifier. An anonymous function or any other
-    # expression is known by no name a binding could hold.
-    declaration = statement.child_by_field_name(cs.FIELD_DECLARATION)
-    if declaration is not None:
-        return safe_decode_text(declaration.child_by_field_name(cs.FIELD_NAME))
-    value = statement.child_by_field_name(cs.FIELD_VALUE)
-    if value is not None and value.type == cs.TS_IDENTIFIER:
-        return safe_decode_text(value)
-    return None
-
-
-def _js_export_specifiers(statement: Node) -> Iterator[tuple[str, str]]:
-    # The (local, exported) names of each `export { local as exported }` specifier.
-    for clause in statement.named_children:
-        if clause.type == cs.TS_EXPORT_CLAUSE:
-            yield from jt.clause_specifier_pairs(clause)
-
-
-def _js_namespace_export_name(namespace_export: Node) -> str | None:
-    # The `ns` of `export * as ns from "./x"`.
-    return next(jt.namespace_identifier_names(namespace_export), None)
-
-
-def _js_declared_export_names(statement: Node) -> Iterator[str]:
-    # The names `export function f`, `export class C`, `export const f = ...`
-    # (and TypeScript's `export declare function f`) declare and export.
-    # `export default function f` exports `default`, recorded on its own.
-    if jt.is_default_export(statement):
-        return
-    declaration = statement.child_by_field_name(cs.FIELD_DECLARATION)
-    pending = [declaration] if declaration is not None else []
-    while pending:
-        node = pending.pop()
-        if (name := node.child_by_field_name(cs.FIELD_NAME)) is not None:
-            if node.type == cs.TS_VARIABLE_DECLARATOR and name.type != cs.TS_IDENTIFIER:
-                # A destructuring pattern names no single binding here.
-                continue
-            if text := safe_decode_text(name):
-                yield text
-            continue
-        pending.extend(node.named_children)
-
-
 def _names_js_module(site: PropertyDict | None) -> bool:
     # `export * from` and `import * as ns` record `*` as their imported name,
     # and `const m = require("./m")` records none: each names the module
@@ -603,98 +474,32 @@ def _is_js_side_effect_import(site: PropertyDict | None) -> bool:
     )
 
 
-def _js_clause_binds(clause: Node) -> bool:
-    # Whether an import clause binds a name: a default, a namespace or a
-    # specifier. `import {} from "./x"` binds none and, like `import "./x"`,
-    # imports the module for its side effects (issue #3267).
-    return any(
-        child.type in (cs.TS_IDENTIFIER, cs.TS_NAMESPACE_IMPORT)
-        or (
-            child.type == cs.TS_NAMED_IMPORTS
-            and any(
-                spec.type == cs.TS_IMPORT_SPECIFIER for spec in child.named_children
-            )
-        )
-        for child in clause.named_children
+def _js_binding_source(
+    full_name: str, site: PropertyDict | None
+) -> tuple[str, str | None]:
+    """A JS/TS binding's source module and the member it takes from it.
+
+    The member is `""` for a whole-module binding and None where the site
+    does not say, which leaves the split to the modules the name crosses.
+    """
+    if site is None:
+        return full_name, None
+    if _js_binds_whole_module(site):
+        return full_name, ""
+    member = f"{cs.SEPARATOR_DOT}{site.get(cs.KEY_IMPORTED_NAME)}"
+    if full_name.endswith(member):
+        return full_name[: -len(member)], member
+    return full_name, None
+
+
+def _is_known_js_module(qn: str, known_module_paths: Mapping[str, str]) -> bool:
+    # A registered module whose FILE is JS/TS. Another language can own the
+    # same qn (`pkg/__init__.py` is `proj.pkg`), and a JS/TS import must never
+    # bind to it.
+    path = known_module_paths.get(qn)
+    return path is not None and path.endswith(
+        (*cs.JS_TS_MODULE_EXTENSIONS, *cs.COMPONENT_EXTENSIONS)
     )
-
-
-def _js_required_member(value: Node) -> tuple[Node, str | None]:
-    """What `require("./shape").Shape` reads its member of, and the member; a
-    value that reads none is itself."""
-    if value.type != cs.TS_MEMBER_EXPRESSION:
-        return value, None
-    member = safe_decode_text(value.child_by_field_name(cs.FIELD_PROPERTY))
-    owner = value.child_by_field_name(cs.FIELD_OBJECT)
-    return (owner, member) if owner is not None and member else (value, None)
-
-
-def _js_required_module(value: Node) -> tuple[Node, str] | None:
-    """The `require` a value calls and the specifier it names."""
-    if value.type != cs.TS_CALL_EXPRESSION:
-        return None
-    loader = value.child_by_field_name(cs.FIELD_FUNCTION)
-    arguments = value.child_by_field_name(cs.FIELD_ARGUMENTS)
-    if (
-        loader is None
-        or arguments is None
-        or loader.type != cs.TS_IDENTIFIER
-        or safe_decode_text(loader) != cs.IMPORT_REQUIRE
-    ):
-        return None
-    for argument in arguments.children:
-        if argument.type == cs.TS_STRING:
-            return loader, safe_decode_with_fallback(argument).strip("'\"")
-    return None
-
-
-def _js_side_effect_call(statement: Node) -> tuple[str, Node | None] | None:
-    # (specifier, the `require` callee or None for `import()`) of a statement
-    # that is only `require("./db")` or `import("./cache")`, awaited or not;
-    # None for anything else.
-    if statement.type != cs.TS_EXPRESSION_STATEMENT:
-        return None
-    call = statement.named_child(0)
-    if (
-        call is not None
-        and call.type == cs.TS_JS_UNARY_EXPRESSION
-        and _js_unary_operator(call) == "void"
-    ):
-        call = call.child_by_field_name(cs.TS_FIELD_ARGUMENT)
-    if call is not None and call.type == cs.TS_AWAIT_EXPRESSION:
-        call = call.named_child(0)
-    if call is None or call.type != cs.TS_CALL_EXPRESSION:
-        return None
-    func = call.child_by_field_name(cs.FIELD_FUNCTION)
-    args = call.child_by_field_name(cs.FIELD_ARGUMENTS)
-    if func is None or args is None:
-        return None
-    is_require = (
-        func.type == cs.TS_IDENTIFIER and safe_decode_text(func) == cs.IMPORT_REQUIRE
-    )
-    if not is_require and func.type != cs.TS_JS_DYNAMIC_IMPORT:
-        return None
-    # The loader reads its first argument; `require(name, "./db")` loads
-    # `name`, whatever string follows (CodeRabbit, PR #3284).
-    arg = next((a for a in args.named_children if a.type != cs.TS_COMMENT), None)
-    if arg is None or arg.type != cs.TS_STRING:
-        return None
-    return safe_decode_with_fallback(arg).strip("'\""), func if is_require else None
-
-
-def _rebased_js_specifier(specifier: str, base: str) -> str:
-    # A relative specifier a loader resolves from `base`, a directory
-    # relative to the importer's own, respelled relative to the importer:
-    # `require("./setup")` from a loader for `../plugins/entry.js` is
-    # `../plugins/./setup`. A package resolves the same from anywhere.
-    if base == cs.PATH_CURRENT_DIR or not specifier.startswith(cs.PATH_CURRENT_DIR):
-        return specifier
-    return f"{base}{cs.SEPARATOR_SLASH}{specifier}"
-
-
-def _js_unary_operator(expression: Node) -> str | None:
-    operator = expression.child_by_field_name(cs.FIELD_OPERATOR)
-    return safe_decode_text(operator) if operator is not None else None
 
 
 def _is_js_whole_module_import(entry: DeferredImportEdge) -> bool:
@@ -703,31 +508,6 @@ def _is_js_whole_module_import(entry: DeferredImportEdge) -> bool:
     return entry.language in cs.JS_TS_LANGUAGES and (
         _names_js_module(entry.site) or _is_js_side_effect_import(entry.site)
     )
-
-
-def _has_aliased_scheme(specifier: str) -> bool:
-    # Non-standard URI schemes (`ext:deno_node/x`) alias first-party code;
-    # standard schemes (node:/npm:/jsr:/http(s):) and bare/scoped packages stay
-    # external (tsconfig `paths` aliases are resolved precisely upstream).
-    match = _JS_SCHEME_RE.match(specifier)
-    return bool(match) and match.group(1).lower() not in cs.JS_EXTERNAL_IMPORT_SCHEMES
-
-
-class JsImportTarget(NamedTuple):
-    """The module qn a JS/TS specifier resolves to, and whether it is a package."""
-
-    module_qn: str
-    # Recorded at resolution time because an external package name can collide
-    # with the project name or a repo-root module stem.
-    is_package: bool
-    # A bare specifier a project rule maps to a path in the repository (a
-    # `paths` alias, the importer's `baseUrl`, a workspace package it names)
-    # where no module is yet. Adding the file there moves the import into
-    # the project with the importer unchanged, so the specifier is recorded
-    # for a sync to match the files it adds against. No other bare specifier
-    # can move that way: only a config edit can, and that re-parses every
-    # JS/TS file.
-    awaits_file: bool = False
 
 
 def _is_conditional_import_node(import_node: Node) -> bool:
@@ -1396,34 +1176,6 @@ def _js_binds_whole_module(site: PropertyDict | None) -> bool:
     if site is None:
         return True
     return site.get(cs.KEY_IMPORTED_NAME) in (None, cs.IMPORTED_NAME_WILDCARD)
-
-
-def _js_binding_source(
-    full_name: str, site: PropertyDict | None
-) -> tuple[str, str | None]:
-    """A JS/TS binding's source module and the member it takes from it.
-
-    The member is `""` for a whole-module binding and None where the site
-    does not say, which leaves the split to the modules the name crosses.
-    """
-    if site is None:
-        return full_name, None
-    if _js_binds_whole_module(site):
-        return full_name, ""
-    member = f"{cs.SEPARATOR_DOT}{site.get(cs.KEY_IMPORTED_NAME)}"
-    if full_name.endswith(member):
-        return full_name[: -len(member)], member
-    return full_name, None
-
-
-def _is_known_js_module(qn: str, known_module_paths: Mapping[str, str]) -> bool:
-    # A registered module whose FILE is JS/TS. Another language can own the
-    # same qn (`pkg/__init__.py` is `proj.pkg`), and a JS/TS import must never
-    # bind to it.
-    path = known_module_paths.get(qn)
-    return path is not None and path.endswith(
-        (*cs.JS_TS_MODULE_EXTENSIONS, *cs.COMPONENT_EXTENSIONS)
-    )
 
 
 def _lua_relative_module(import_path: str, current_module: str) -> str:
@@ -3035,19 +2787,15 @@ class ImportProcessor:
         "ts_bindings",
         "_tsconfig_rules",
         "_js_workspace_packages",
-        "_js_workspace_manifests",
-        "_js_workspace_unread",
         "stdlib_extractor",
         "_is_local_module_cached",
         "_is_local_java_import_cached",
         "_java_source_root_prefix_cached",
         "_java_module_prefixes",
         "java_generated_roots",
-        "_project_named_package",
-        "_repo_is_package",
+        "_python_layout",
         "_map_py_source_root",
         "go_module_paths",
-        "_map_js_workspace_import",
         "_cpp_module_qn_map",
         "_cpp_qn_to_rel",
         "_cpp_headers_by_name",
@@ -3374,62 +3122,29 @@ class ImportProcessor:
         )
         self._tsconfig_rules: TsconfigIndex | None = None
         self._js_workspace_packages: list[tuple[str, Path]] | None = None
-        # What each of those packages' package.json held when the map was
-        # read (`JsWorkspace.manifests`).
-        self._js_workspace_manifests: dict[Path, dict[str, JsonValue]] = {}
-        # The package.json files there but unreadable when that map was read.
-        self._js_workspace_unread: frozenset[str] = frozenset()
         self.stdlib_extractor = StdlibExtractor(
             function_registry, repo_path, project_name
         )
 
-        repo_is_package = (repo_path / cs.INIT_PY).is_file()
-        self._repo_is_package = repo_is_package
-
-        # True for `proj/proj` layouts where absolute `proj.x` needs the project prefix twice.
-        # `os.path.isdir` tolerates ENAMETOOLONG when project_name > 255 bytes (#3687).
-        self._project_named_package = not repo_is_package and os.path.isdir(
-            repo_path / project_name
-        )
-
-        # Python nested source roots (src-layout, monorepos, pyproject package-dir remaps).
-        py_source_roots = discover_python_source_roots(repo_path)
+        # Read by the first Python import that asks, and again by the first one
+        # after `reset_python_layout`: the watcher and the MCP server hold one
+        # updater across runs, and a package may come or go between two.
+        self._python_layout: PythonLayout | None = None
 
         @lru_cache(maxsize=4096)
         def _map_py_source_root_cached(module_name: str) -> str | None:
-            return resolve_via_source_roots(repo_path, py_source_roots, module_name)
+            return resolve_via_source_roots(
+                repo_path, self.python_layout.roots, module_name
+            )
 
         self._map_py_source_root = _map_py_source_root_cached
 
         # Go module directives -> directory map, for the Rust Go engine.
         self.go_module_paths = discover_go_module_paths(repo_path)
 
-        # A JS/TS monorepo imports its own packages by manifest NAME
-        # (`@acme/sdk/admin`), which no relative-path arithmetic resolves, so
-        # every first-party package.json name maps to its directory (issue
-        # #945).
-        @lru_cache(maxsize=4096)
-        def _map_js_workspace_import_cached(
-            import_path: str,
-            require: bool = False,
-            conditions: frozenset[str] = frozenset(),
-        ) -> str | None:
-            # Read first: reading the map reads what its manifests hold.
-            packages = self.js_workspace_packages
-            return resolve_js_workspace_import(
-                packages,
-                import_path,
-                repo_path,
-                require,
-                conditions,
-                self._js_workspace_manifests,
-            )
-
-        self._map_js_workspace_import = _map_js_workspace_import_cached
-
         @lru_cache(maxsize=4096)
         def _is_local_module_cached(module_name: str) -> bool:
-            if repo_is_package:
+            if self.python_layout.package:
                 return module_name == project_name
             # Include `.pyi` stubs alongside `.py` (#2445).
             return (repo_path / module_name).is_dir() or any(
@@ -3451,8 +3166,6 @@ class ImportProcessor:
         self._is_local_module_cached = _is_local_module_cached
         self._is_local_java_import_cached = _is_local_java_import_cached
         self._java_source_root_prefix_cached = _java_source_root_prefix_cached
-
-        load_persistent_cache()
 
     def _resolve_java_source_root_prefix(self, import_path: str) -> str | None:
         # Probe full path + class-file ancestors (static/nested members) under each Java root (#1121, #3750).
@@ -3481,12 +3194,6 @@ class ImportProcessor:
             f"{import_path}{cs.SEPARATOR_DOT}{cs.IMPORTED_NAME_WILDCARD}"
         )
 
-    def __del__(self) -> None:
-        try:
-            save_persistent_cache()
-        except Exception:  # noqa: S110 - a destructor must not raise
-            pass
-
     def detached_copy(self) -> Self:
         """A copy whose import state can grow without this one's changing.
 
@@ -3511,18 +3218,6 @@ class ImportProcessor:
             )
         }
         return deepcopy(self, {**shared, **recorded})
-
-    @staticmethod
-    def flush_stdlib_cache() -> None:
-        flush_stdlib_cache()
-
-    @staticmethod
-    def clear_stdlib_cache() -> None:
-        clear_stdlib_cache()
-
-    @staticmethod
-    def get_stdlib_cache_stats() -> StdlibCacheStats:
-        return get_stdlib_cache_stats()
 
     def _clear_module_import_state(self, module_qn: str) -> None:
         """Drop everything a previous parse of this module recorded.
@@ -3973,15 +3668,6 @@ class ImportProcessor:
                 case cs.SupportedLanguage.PYTHON:
                     plain_imports = self._parse_python_imports(
                         captures, module_qn, root_node
-                    )
-                case (
-                    cs.SupportedLanguage.JS
-                    | cs.SupportedLanguage.TS
-                    | cs.SupportedLanguage.TSX
-                ):
-                    self._parse_js_ts_imports(captures, module_qn, root_node)
-                    self._parse_js_side_effect_calls(
-                        root_node, module_qn, get_js_ts_language_obj(language, queries)
                     )
                 case cs.SupportedLanguage.JAVA:
                     self._parse_java_imports(captures, module_qn)
@@ -6087,7 +5773,7 @@ class ImportProcessor:
         if module_name == self.project_name or module_name.startswith(
             self.project_name + cs.SEPARATOR_DOT
         ):
-            if self._project_named_package:
+            if self.python_layout.named:
                 return f"{self.project_name}{cs.SEPARATOR_DOT}{module_name}"
             return self._project_named_source(module_name) or module_name
         if self._is_local_module(top_level):
@@ -6103,7 +5789,7 @@ class ImportProcessor:
         clone's folder. A name that only the clone's folder has keeps that one.
         """
         if (
-            self._repo_is_package
+            self.python_layout.package
             or (mapped := self._map_py_source_root(module_name)) is None
         ):
             return None
@@ -6157,64 +5843,6 @@ class ImportProcessor:
                 )
             ):
                 return qualified
-        return full_name
-
-    def _is_local_js_import(self, full_name: str) -> bool:
-        return full_name.startswith(self.project_name + cs.SEPARATOR_DOT)
-
-    def _resolve_js_internal_module(
-        self,
-        full_name: str,
-        known_module_paths: Mapping[str, str] | None = None,
-        site: PropertyDict | None = None,
-    ) -> str:
-        for suffix in (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX):
-            if full_name.endswith(suffix):
-                return full_name[: -len(suffix)]
-
-        # A namespace import, `export *` or bare `require` binds the module
-        # itself, so a real module under the full name is the target. Probing
-        # a shorter prefix first would send `* as c from './app.config'` to
-        # `app.ts`, since the dotted stem spells `app` plus one more segment.
-        known = known_module_paths or {}
-        if _is_known_js_module(full_name, known) and _js_binds_whole_module(site):
-            return full_name
-
-        parts = full_name.split(cs.SEPARATOR_DOT)
-        if len(parts) <= 2:
-            return full_name
-
-        potential_module = cs.SEPARATOR_DOT.join(parts[:-1])
-        relative_path = cs.SEPARATOR_SLASH.join(parts[1:-1])
-
-        # Where the module ends and the imported symbol begins is decided by
-        # asking whether the shorter path names a module ON DISK. That question
-        # already has an owner, and this site used to answer it again with a
-        # restated `(.js, .ts, .jsx, .tsx)` -- a four-element subset of the ten
-        # in `JS_TS_MODULE_EXTENSIONS`. For a module written in any of the
-        # other six the probe found nothing, the symbol segment was never
-        # stripped, and the unstripped `proj.pkg.go` reached verification,
-        # matched no Module node and was dropped: the IMPORTS edge vanished
-        # silently. `.d.ts` is how it was found (#1720), but `.mjs`, `.cjs`,
-        # `.mts` and `.cts` were broken by the same omission and have nothing
-        # to do with declarations.
-        #
-        # Same shape as the `.mts`/`.cts` gap in `DIRECTORY_MODULE_STEM_BY_EXT`
-        # from the #1682 review: a canonical set restated at a second site and
-        # drifting from it. Delegating is what stops it recurring here.
-        if self._js_module_rel_on_disk(relative_path) is not None:
-            return potential_module
-
-        # The slash-join above splits a dotted stem or directory
-        # (`users.service.ts`, `v1.2/`) into two path segments, so the disk
-        # probe misses it. The registry of real module qns spells it the way
-        # the indexer did (issue #2565); a directory is found by its `index`
-        # entry point, as the disk probe finds `v1/`.
-        if _is_known_js_module(potential_module, known) or _is_known_js_module(
-            f"{potential_module}{cs.SEPARATOR_DOT}{cs.JS_INDEX_STEM}", known
-        ):
-            return potential_module
-
         return full_name
 
     def _rust_dir_entries(self, directory: Path) -> frozenset[str]:
@@ -7693,6 +7321,98 @@ class ImportProcessor:
         self.ensure_external_module_node(module_path)
         return module_path
 
+    def _js_module_rel_on_disk(self, normalized: str) -> str | None:
+        """The repo-relative module this path names on disk, or None.
+
+        A JS/TS specifier names either the file itself (with any of the module
+        extensions) or a directory holding an `index` entry point. Shared by
+        the tsconfig-alias resolver and the unresolved-specifier probe so the
+        two cannot disagree about what "exists" means.
+        """
+        # A name that is not UTF-8 is one the walk leaves out (#3722): the
+        # module it would name holds a surrogate no hand-off file can write.
+        if not is_utf8_name(normalized):
+            return None
+        # Never raises: `Path.is_file` and `is_dir` did on Python 3.12 and
+        # 3.13 inside a folder cgr may not enter, and the import parse lost
+        # every import of the file (#3750).
+        if normalized.endswith(cs.COMPONENT_EXTENSIONS):
+            return normalized if is_regular_file(self.repo_path / normalized) else None
+        if any(
+            is_regular_file(self.repo_path / f"{normalized}{ext}")
+            for ext in cs.JS_TS_MODULE_EXTENSIONS
+        ):
+            return normalized
+        for extension in cs.COMPONENT_EXTENSIONS:
+            candidate = f"{normalized}{extension}"
+            if is_regular_file(self.repo_path / candidate):
+                return candidate
+        directory = self.repo_path / normalized
+        if os.path.isdir(directory) and any(
+            is_regular_file(directory / f"{cs.JS_INDEX_STEM}{ext}")
+            for ext in cs.JS_TS_MODULE_EXTENSIONS
+        ):
+            return f"{normalized}{cs.SEPARATOR_SLASH}{cs.JS_INDEX_STEM}"
+        return None
+
+    def _is_local_js_import(self, full_name: str) -> bool:
+        return full_name.startswith(self.project_name + cs.SEPARATOR_DOT)
+
+    def _resolve_js_internal_module(
+        self,
+        full_name: str,
+        known_module_paths: Mapping[str, str] | None = None,
+        site: PropertyDict | None = None,
+    ) -> str:
+        for suffix in (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX):
+            if full_name.endswith(suffix):
+                return full_name[: -len(suffix)]
+
+        # A namespace import, `export *` or bare `require` binds the module
+        # itself, so a real module under the full name is the target. Probing
+        # a shorter prefix first would send `* as c from './app.config'` to
+        # `app.ts`, since the dotted stem spells `app` plus one more segment.
+        known = known_module_paths or {}
+        if _is_known_js_module(full_name, known) and _js_binds_whole_module(site):
+            return full_name
+
+        parts = full_name.split(cs.SEPARATOR_DOT)
+        if len(parts) <= 2:
+            return full_name
+
+        potential_module = cs.SEPARATOR_DOT.join(parts[:-1])
+        relative_path = cs.SEPARATOR_SLASH.join(parts[1:-1])
+
+        # Where the module ends and the imported symbol begins is decided by
+        # asking whether the shorter path names a module ON DISK. That question
+        # already has an owner, and this site used to answer it again with a
+        # restated `(.js, .ts, .jsx, .tsx)` -- a four-element subset of the ten
+        # in `JS_TS_MODULE_EXTENSIONS`. For a module written in any of the
+        # other six the probe found nothing, the symbol segment was never
+        # stripped, and the unstripped `proj.pkg.go` reached verification,
+        # matched no Module node and was dropped: the IMPORTS edge vanished
+        # silently. `.d.ts` is how it was found (#1720), but `.mjs`, `.cjs`,
+        # `.mts` and `.cts` were broken by the same omission and have nothing
+        # to do with declarations.
+        #
+        # Same shape as the `.mts`/`.cts` gap in `DIRECTORY_MODULE_STEM_BY_EXT`
+        # from the #1682 review: a canonical set restated at a second site and
+        # drifting from it. Delegating is what stops it recurring here.
+        if self._js_module_rel_on_disk(relative_path) is not None:
+            return potential_module
+
+        # The slash-join above splits a dotted stem or directory
+        # (`users.service.ts`, `v1.2/`) into two path segments, so the disk
+        # probe misses it. The registry of real module qns spells it the way
+        # the indexer did (issue #2565); a directory is found by its `index`
+        # entry point, as the disk probe finds `v1/`.
+        if _is_known_js_module(potential_module, known) or _is_known_js_module(
+            f"{potential_module}{cs.SEPARATOR_DOT}{cs.JS_INDEX_STEM}", known
+        ):
+            return potential_module
+
+        return full_name
+
     def _resolve_module_path(
         self,
         full_name: str,
@@ -7873,247 +7593,6 @@ class ImportProcessor:
 
         return cs.SEPARATOR_DOT.join(target_parts)
 
-    def _record_js_side_effect_import(
-        self, module_qn: str, target: str, statement: Node
-    ) -> None:
-        self._js_unbound_imports.setdefault(module_qn, []).append(
-            (target, _import_site_props(statement, cs.IMPORTED_NAME_WILDCARD, None))
-        )
-
-    def _parse_js_dynamic_import(self, expression: Node, module_qn: str) -> None:
-        targets = self.js_dynamic_imports.setdefault(module_qn, {})
-        targets[expression.start_byte] = None
-        args = expression.child_by_field_name(cs.FIELD_ARGUMENTS)
-        if args is None:
-            return
-        arg = next((n for n in args.named_children if n.type != cs.TS_COMMENT), None)
-        if arg is None or arg.type != cs.TS_STRING:
-            return
-        specifier = safe_decode_with_fallback(arg).strip("'\"")
-        target = self._resolve_js_import_target(specifier, module_qn)
-        self._note_unresolved_js_specifier(module_qn, specifier, target)
-        if target.module_qn:
-            # This binding is local to its declaration or callback. Keep the
-            # import site without adding its name to the module's import map.
-            targets[expression.start_byte] = target.module_qn
-            self._record_js_side_effect_import(module_qn, target.module_qn, expression)
-
-    def _parse_js_side_effect_calls(
-        self, root_node: Node, module_qn: str, language_obj: Language | None
-    ) -> None:
-        # A statement that is only `require("./db")` or `import("./cache")`
-        # (awaited or not), at any depth: the call's value is dropped, so it
-        # is imported for its side effects (issue #3267). One under
-        # `if (flag)` or in a function body loads the module as surely as a
-        # bound `require` there, which the imports query already reads.
-        # Statements binding the result are `_parse_js_require`'s.
-        statements = self._js_call_statements(root_node, module_qn, language_obj)
-        bindings: LocalBindings | None = None
-        for statement in statements:
-            if (call := _js_side_effect_call(statement)) is None:
-                continue
-            specifier, require = call
-            if require is None and language_obj is not None:
-                # The expression capture above includes bare import statements.
-                continue
-            if require is not None:
-                # The global loader, or one Node's `createRequire` makes for
-                # a file the module names, imports from where it resolves;
-                # any other binding of `require` (a parameter, a local
-                # helper, a replaced loader) is whatever it holds (Greptile
-                # and CodeRabbit, PR #3284).
-                bindings = bindings or LocalBindings(root_node)
-                if (base := bindings.loader_base(require)) is None:
-                    continue
-                specifier = _rebased_js_specifier(specifier, base)
-            target = self._resolve_js_import_target(
-                specifier, module_qn, require is not None
-            )
-            self._note_unresolved_js_specifier(module_qn, specifier, target)
-            if target.module_qn:
-                self._record_js_side_effect_import(
-                    module_qn, target.module_qn, statement
-                )
-
-    def _js_call_statements(
-        self, root_node: Node, module_qn: str, language_obj: Language | None
-    ) -> list[Node]:
-        """The statements that are only a call, once each `import()` of the
-        file is recorded."""
-        if language_obj is None:
-            return root_node.named_children
-        captures = sorted_captures(
-            get_query_cursor(
-                get_cached_query(
-                    language_obj,
-                    "(expression_statement [(call_expression) (await_expression) (unary_expression)]) @statement"
-                    " (call_expression function: (import)) @dynamic_import",
-                )
-            ),
-            root_node,
-        )
-        for expression in captures.get("dynamic_import", []):
-            self._parse_js_dynamic_import(expression, module_qn)
-        return captures.get("statement", [])
-
-    def _parse_js_ts_imports(
-        self, captures: dict, module_qn: str, root_node: Node
-    ) -> None:
-        declarations: list[Node] = []
-        bindings: LocalBindings | None = None
-        for import_node in captures.get(cs.CAPTURE_IMPORT, []):
-            if import_node.type == cs.TS_IMPORT_STATEMENT:
-                self._parse_js_import_statement(import_node, module_qn)
-
-            elif import_node.type in (
-                cs.TS_LEXICAL_DECLARATION,
-                cs.TS_VARIABLE_DECLARATION,
-            ):
-                bindings = self._parse_js_require(
-                    import_node, module_qn, root_node, bindings
-                )
-                declarations.append(import_node)
-
-            elif import_node.type == cs.TS_EXPORT_STATEMENT:
-                source_module = self._parse_js_reexport(import_node, module_qn)
-                self._record_js_export_bindings(import_node, module_qn, source_module)
-        # Once every namespace of the file is bound, wherever it was written.
-        for decl_node in declarations:
-            self._parse_js_namespace_destructure(decl_node, module_qn)
-
-        self._record_commonjs_export_bindings(root_node, module_qn)
-
-    def _parse_js_namespace_destructure(
-        self, decl_node: Node, current_module: str
-    ) -> None:
-        # `const { pad } = U` with `U` an imported binding reads `pad` out
-        # of what `U` names: out of a whole module (`import * as U`,
-        # `const U = require(...)`) that is the export, as `import { pad }`
-        # would bind it (issue #3252); out of an imported object, its member.
-        # Only at module level is `U` sure to be the import: in a function a
-        # parameter or local can shadow it (`function run(U) {...}`), and a
-        # function's locals would leak into the one map the module keeps.
-        if not _js_at_module_level(decl_node):
-            return
-        bindings = self.import_mapping[current_module]
-        for declarator in decl_node.children:
-            if declarator.type != cs.TS_VARIABLE_DECLARATOR:
-                continue
-            name_node = declarator.child_by_field_name(cs.FIELD_NAME)
-            value_node = declarator.child_by_field_name(cs.FIELD_VALUE)
-            if name_node is None or value_node is None:
-                continue
-            # A plain name (`const x = U`) or an array pattern destructures
-            # no key, and only a bare `U` can be the imported name itself.
-            namespace = safe_decode_text(value_node)
-            if not namespace or (module := bindings.get(namespace)) is None:
-                continue
-            is_package = namespace in self.js_ts_package_imports.get(current_module, ())
-            is_member = self.binds_js_whole_module(
-                current_module, namespace
-            ) or self.is_js_member_import(current_module, namespace)
-            for local, imported in _js_destructured_names(name_node):
-                bindings[local] = f"{module}{cs.SEPARATOR_DOT}{imported}"
-                self._record_import_site(current_module, local, decl_node, imported)
-                self._note_js_package_import(current_module, local, is_package)
-                self._note_js_member_import(current_module, local, is_member)
-
-    def _record_commonjs_export_bindings(self, root_node: Node, module_qn: str) -> None:
-        """Record what a CommonJS module publishes as its export table.
-
-        `module.exports = { Svc }` is such a module's whole API, as its export
-        statements are an ES module's, so the re-export walk follows only the
-        names it publishes, never a binding it keeps to itself (CodeRabbit,
-        PR #3355). A module with a value ES export keeps that table alone
-        (`is_commonjs_module`).
-        """
-        if not is_commonjs_module(root_node):
-            return
-        # A name only a top-level `require` or `import` binds leads straight
-        # to what it imports, so a nested declaration of the same name, which
-        # registers under the module's qn too, cannot stand in for it. The
-        # reader has already dropped a name anything else imports or declares.
-        imports = self.import_mapping.get(module_qn, {})
-        published: dict[str, JsExport] = {}
-        for name, found in commonjs_export_bindings(root_node).items():
-            if not found.imported:
-                published[name] = JsExport(
-                    f"{module_qn}{cs.SEPARATOR_DOT}{found.binding}", local=True
-                )
-            elif (target := imports.get(found.binding)) is not None:
-                export_cls = (
-                    JsMemberExport
-                    if self.is_js_member_import(module_qn, found.binding)
-                    else JsExport
-                )
-                published[name] = export_cls(target, local=False)
-        if published:
-            self.js_export_bindings.setdefault(module_qn, {}).update(published)
-
-    def _js_governing_config(self, current_module: str) -> TsconfigRules | None:
-        return self.tsconfig_rules.nearest(
-            self._js_module_directory_parts(current_module)[1:]
-        )
-
-    @staticmethod
-    def _strip_js_extension(import_path: str) -> str:
-        # An ESM RELATIVE specifier may carry an explicit extension
-        # (`./b.js`); the module qn never does, so keeping it poisons the
-        # import map AND the IMPORTS edge with a phantom `.js` segment
-        # (issue #652). Bare package specifiers are exempt: a package can
-        # legitimately be NAMED with the extension (p5.js, highlight.js).
-        if import_path.endswith(cs.COMPONENT_EXTENSIONS):
-            return import_path
-        for ext in cs.JS_TS_ALL_EXTENSIONS:
-            if import_path.endswith(ext) and len(import_path) > len(ext):
-                return import_path[: -len(ext)]
-        return import_path
-
-    @staticmethod
-    def _js_base_url_path(import_path: str, base: str | None) -> str | None:
-        if base is None:
-            return None
-        joined = posixpath.normpath(f"{base}{import_path}")
-        if joined == cs.PATH_PARENT_DIR or joined.startswith(
-            f"{cs.PATH_PARENT_DIR}{cs.SEPARATOR_SLASH}"
-        ):
-            return None
-        return joined
-
-    def _js_module_rel_on_disk(self, normalized: str) -> str | None:
-        """The repo-relative module this path names on disk, or None.
-
-        A JS/TS specifier names either the file itself (with any of the module
-        extensions) or a directory holding an `index` entry point. Shared by
-        the tsconfig-alias resolver and the unresolved-specifier probe so the
-        two cannot disagree about what "exists" means.
-        """
-        # A name that is not UTF-8 is one the walk leaves out (#3722): the
-        # module it would name holds a surrogate no hand-off file can write.
-        if not is_utf8_name(normalized):
-            return None
-        # Never raises: `Path.is_file` and `is_dir` did on Python 3.12 and
-        # 3.13 inside a folder cgr may not enter, and the import parse lost
-        # every import of the file (#3750).
-        if normalized.endswith(cs.COMPONENT_EXTENSIONS):
-            return normalized if is_regular_file(self.repo_path / normalized) else None
-        if any(
-            is_regular_file(self.repo_path / f"{normalized}{ext}")
-            for ext in cs.JS_TS_MODULE_EXTENSIONS
-        ):
-            return normalized
-        for extension in cs.COMPONENT_EXTENSIONS:
-            candidate = f"{normalized}{extension}"
-            if is_regular_file(self.repo_path / candidate):
-                return candidate
-        directory = self.repo_path / normalized
-        if os.path.isdir(directory) and any(
-            is_regular_file(directory / f"{cs.JS_INDEX_STEM}{ext}")
-            for ext in cs.JS_TS_MODULE_EXTENSIONS
-        ):
-            return f"{normalized}{cs.SEPARATOR_SLASH}{cs.JS_INDEX_STEM}"
-        return None
-
     def note_unresolved(self, module_qn: str, name: str) -> None:
         """Record that `module_qn` referenced `name` and could not resolve it
         (issue #1568). Any pass may call this; the set is cleared when the
@@ -8121,596 +7600,10 @@ class ImportProcessor:
         if name:
             self.unresolved_references.setdefault(module_qn, set()).add(name)
 
-    def _note_unresolved_js_specifier(
-        self, module_qn: str, specifier: str, target: JsImportTarget
-    ) -> None:
-        """Record a specifier that names nothing on disk yet (issue #1714).
-
-        A relative one that resolves nowhere has its edge dropped, so it has
-        no persisted row at all. A bare one (`lodash`) is an external package
-        and becomes a real IMPORTS edge to an ExternalModule, but under its
-        dotted name, which no added file's path spells: a bare one is kept
-        when a project rule maps it to a path where no file is yet
-        (`JsImportTarget.awaits_file`), so adding that file re-parses the
-        importer as a fresh index would resolve it.
-
-        The literal text is stored, not the derived qn: the qn is what the
-        dropped edge would have used, while the specifier is what the source
-        wrote and what a later-created file must be matched against.
-        """
-        if not specifier.startswith(cs.PATH_CURRENT_DIR):
-            if target.awaits_file:
-                self.unresolved_specifiers.setdefault(module_qn, set()).add(specifier)
-            return
-        parts = self._js_relative_target_parts(specifier, module_qn)
-        if len(parts) < 2 or parts[0] != self.project_name:
-            # Escapes the project (`../../outside`), so no file this repo can
-            # create would ever satisfy it.
-            return
-        # Joined from the path segments, not re-split from the dotted qn:
-        # `users.service` is one file name, not a `users/` directory.
-        rel = cs.SEPARATOR_SLASH.join(parts[1:])
-        if self._js_module_rel_on_disk(rel) is not None:
-            return
-        self.unresolved_specifiers.setdefault(module_qn, set()).add(specifier)
-
-    def _js_module_directory_parts(self, module_qn: str) -> list[str]:
-        """The project name plus the importer's directory, one part per segment.
-
-        Read from the module's FILE when it is known. A dotted stem keeps its
-        dots in the qn (`url.test.ts` is `proj.src.url.test`, as a dotted C#
-        stem is under `module_directory_qn`), so dropping the qn's last
-        segment lands inside the file name (`proj.src.url`) and every
-        relative specifier resolved from there misses (issue #2565). The path
-        also keeps a dotted DIRECTORY (`v1.2/`) as the single segment the
-        on-disk probe needs.
-        """
-        file_path = self.module_qn_to_file_path.get(module_qn)
-        if file_path is not None:
-            try:
-                rel_dir = cached_relative_path(file_path, self.repo_path).parent
-            except ValueError:
-                rel_dir = None
-            if rel_dir is not None:
-                return [self.project_name, *rel_dir.parts]
-        return module_qn.split(cs.SEPARATOR_DOT)[:-1]
-
-    def _js_relative_target_parts(self, import_path: str, module_qn: str) -> list[str]:
-        # A relative specifier applied to the importer's directory; the first
-        # part is the project name unless `..` climbed out of the project.
-        current_parts = self._js_module_directory_parts(module_qn)
-        for part in self._strip_js_extension(import_path).split(cs.SEPARATOR_SLASH):
-            if part == cs.PATH_CURRENT_DIR:
-                continue
-            if part == cs.PATH_PARENT_DIR:
-                if current_parts:
-                    current_parts.pop()
-            elif part:
-                current_parts.append(part)
-        return current_parts
-
-    def _resolve_js_module_path(
-        self, import_path: str, current_module: str, require: bool = False
-    ) -> str:
-        return self._resolve_js_import_target(
-            import_path, current_module, require
-        ).module_qn
-
-    def _js_workspace_import_in_batch(
-        self,
-        memo: JsWorkspaceMemo,
-        import_path: str,
-        require: bool,
-        conditions: frozenset[str],
-    ) -> str | None:
-        # Kept in `memo`, one batch of a reader's requests, never in pass 2's
-        # cache: a rows-only sync asks for one package from every importer,
-        # and each lookup reads and parses the manifest again (#4003 review).
-        key = (import_path, require, conditions)
-        if key not in memo:
-            memo[key] = resolve_js_workspace_import(
-                self.js_workspace_packages,
-                import_path,
-                self.repo_path,
-                require,
-                conditions,
-            )
-        return memo[key]
-
-    def _resolve_js_bare_import_target(
-        self,
-        import_path: str,
-        current_module: str,
-        require: bool,
-        *,
-        cached: bool = True,
-        workspace_memo: JsWorkspaceMemo | None = None,
-    ) -> JsImportTarget:
-        if module_rel := self._js_bare_module_rel(
-            import_path,
-            current_module,
-            require,
-            cached=cached,
-            workspace_memo=workspace_memo,
-        ):
-            dotted = module_rel.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
-            return JsImportTarget(
-                f"{self.project_name}{cs.SEPARATOR_DOT}{dotted}", False
-            )
-        return JsImportTarget(
-            import_path.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT),
-            not _has_aliased_scheme(import_path),
-            self._js_rule_names_path(import_path, current_module),
-        )
-
-    def _js_bare_module_rel(
-        self,
-        import_path: str,
-        current_module: str,
-        require: bool,
-        *,
-        cached: bool = True,
-        workspace_memo: JsWorkspaceMemo | None = None,
-    ) -> str | None:
-        # The repo-relative module, without extension, a bare specifier names
-        # in the project, or None. TypeScript tries `baseUrl` after `paths`
-        # and before node_modules, which the workspace mapping stands in for.
-        # A reader beside the import pass (the Rust engine's preview) reads
-        # files after pass 2 did, so it can meet a specifier pass 2 never
-        # looked up; a miss it cached would outlive the file being made, and
-        # the next run of a retained updater would bind the name as external
-        # (#3990 review). It looks the package up afresh, once per batch of
-        # its requests when it hands one in (`workspace_memo`).
-        config = self._js_governing_config(current_module)
-        for path in self._js_rule_paths(import_path, current_module, config):
-            if (module := self._js_module_rel_on_disk(path)) is not None:
-                return module
-        if cached:
-            lookup = self._map_js_workspace_import
-        else:
-            memo: JsWorkspaceMemo = {} if workspace_memo is None else workspace_memo
-            lookup = partial(self._js_workspace_import_in_batch, memo)
-        return lookup(
-            import_path,
-            require,
-            frozenset() if config is None else config.custom_conditions,
-        )
-
-    def _js_rule_paths(
-        self, import_path: str, current_module: str, config: TsconfigRules | None
-    ) -> list[str]:
-        paths = self._js_config_paths(import_path, config)
-        if import_path.startswith(cs.SVELTE_LIB_PREFIX) and (
-            current_module.endswith(cs.EXT_SVELTE)
-            or import_path.endswith(cs.EXT_SVELTE)
-        ):
-            parts = self._js_module_directory_parts(current_module)[1:]
-            if cs.JS_SOURCE_DIR in parts:
-                source = parts[: len(parts) - parts[::-1].index(cs.JS_SOURCE_DIR)]
-                base = cs.SEPARATOR_SLASH.join([*source, cs.SVELTE_LIB_DIRECTORY])
-                if library := self._js_base_url_path(
-                    import_path.removeprefix(cs.SVELTE_LIB_PREFIX), base
-                ):
-                    paths.append(library)
-        return paths
-
-    def _js_config_paths(
-        self, import_path: str, config: TsconfigRules | None
-    ) -> list[str]:
-        if config is None:
-            return []
-        candidates = sorted(
-            tc.ts_alias_candidates(import_path, config.aliases),
-            key=lambda c: c[0],
-            reverse=True,
-        )
-        paths = [
-            normalized
-            for _, raw_path in candidates
-            if (normalized := tc.ts_alias_target(raw_path)) is not None
-        ]
-        if (based := self._js_base_url_path(import_path, config.base_url)) is not None:
-            paths.append(based)
-        return paths
-
-    def _js_rule_names_path(self, import_path: str, current_module: str) -> bool:
-        # Whether a project rule maps the bare specifier to a path in the
-        # repository, a file there or not (`JsImportTarget.awaits_file`).
-        return bool(
-            self._js_rule_paths(
-                import_path, current_module, self._js_governing_config(current_module)
-            )
-        ) or names_js_workspace_package(self.js_workspace_packages, import_path)
-
-    def _resolve_js_import_target(
-        self,
-        import_path: str,
-        current_module: str,
-        require: bool = False,
-        *,
-        mark_missing: bool = True,
-        workspace_memo: JsWorkspaceMemo | None = None,
-    ) -> JsImportTarget:
-        if target := self.ts_bindings.imported_module(
-            current_module, import_path, require
-        ):
-            return JsImportTarget(*target)
-        if not import_path.startswith(cs.PATH_CURRENT_DIR):
-            return self._resolve_js_bare_import_target(
-                import_path,
-                current_module,
-                require,
-                cached=mark_missing,
-                workspace_memo=workspace_memo,
-            )
-        parts = self._js_relative_target_parts(import_path, current_module)
-        # An explicit extension (`./fmt.js`) names a file, never a directory.
-        if self._strip_js_extension(import_path) == import_path:
-            return JsImportTarget(self._js_directory_index_qn(parts), False)
-        module_qn = cs.SEPARATOR_DOT.join(parts)
-        if not mark_missing:
-            # A reader beside the import pass (the Rust engine's preview)
-            # leaves the marks call resolution reads as that pass left them:
-            # a file made since would clear one, and a call through the
-            # specifier would then reach the directory's index.
-            return JsImportTarget(module_qn, False)
-        is_missing = self._js_names_directory_only(parts)
-        if is_missing:
-            self._js_missing_file_modules.add(module_qn)
-        else:
-            # The file exists now: a watcher run read it again.
-            self._js_missing_file_modules.discard(module_qn)
-        return JsImportTarget(module_qn, False)
-
-    def _js_names_directory_only(self, parts: list[str]) -> bool:
-        # Whether the project path `parts` spells has no module file of its
-        # own, only a directory's `index`.
-        if len(parts) < 2 or parts[0] != self.project_name:
-            return False
-        rel = cs.SEPARATOR_SLASH.join(parts[1:])
-        on_disk = self._js_module_rel_on_disk(rel)
-        return on_disk is not None and on_disk != rel
-
-    def _js_directory_index_qn(self, parts: list[str]) -> str:
-        """`./fmt` as Node and TypeScript resolve it: `fmt.ts`/`fmt.js` when
-        one exists, else the directory's `fmt/index.*` (issue #3249).
-
-        Without the `index` leaf a named import was recorded under
-        `<dir>.fmt.pad`, a qn no definition has, so every call through it
-        bound by name while the explicit `./fmt/index` bound exactly.
-        """
-        module_qn = cs.SEPARATOR_DOT.join(parts)
-        if len(parts) < 2 or parts[0] != self.project_name:
-            return module_qn
-        # Joined from the path segments, not re-split from the dotted qn:
-        # `users.service` is one file name, not a `users/` directory.
-        rel = cs.SEPARATOR_SLASH.join(parts[1:])
-        on_disk = self._js_module_rel_on_disk(rel)
-        if on_disk is None or on_disk == rel:
-            return module_qn
-        dotted = on_disk.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT)
-        return f"{self.project_name}{cs.SEPARATOR_DOT}{dotted}"
-
-    def _record_js_default_import(
-        self,
-        child: Node,
-        clause_node: Node,
-        source_module: str,
-        current_module: str,
-        is_aliased_scheme: bool,
-        is_package: bool,
-    ) -> None:
-        statement = clause_node.parent or clause_node
-        imported_name = safe_decode_with_fallback(child)
-        is_require = clause_node.type == cs.TS_IMPORT_REQUIRE_CLAUSE
-        suffix = (
-            cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX
-            if is_require
-            else cs.IMPORT_DEFAULT_SUFFIX
-        )
-        site_name = (
-            cs.TS_EXPORT_ASSIGNMENT_TOKEN if is_require else cs.TS_EXPORT_DEFAULT
-        )
-        self.import_mapping[current_module][imported_name] = f"{source_module}{suffix}"
-        self._record_import_site(current_module, imported_name, statement, site_name)
-        self._note_js_bare_import(current_module, imported_name, is_aliased_scheme)
-        self._note_js_package_import(current_module, imported_name, is_package)
-        self._note_js_member_import(current_module, imported_name, False)
-        logger.debug(
-            "JS default import: {name} -> {module}{suffix}",
-            name=imported_name,
-            module=source_module,
-            suffix=suffix,
-        )
-
-    def _parse_js_import_clause(
-        self,
-        clause_node: Node,
-        source_module: str,
-        current_module: str,
-        is_aliased_scheme: bool = False,
-        is_package: bool = False,
-    ) -> None:
-        # The clause's parent is the import statement whose span the edge
-        # records; the clause alone would drop the `from '...'` half.
-        statement = clause_node.parent or clause_node
-        for child in clause_node.children:
-            if child.type == cs.TS_IDENTIFIER:
-                self._record_js_default_import(
-                    child,
-                    clause_node,
-                    source_module,
-                    current_module,
-                    is_aliased_scheme,
-                    is_package,
-                )
-
-            elif child.type == cs.TS_NAMED_IMPORTS:
-                for grandchild in child.children:
-                    if grandchild.type == cs.TS_IMPORT_SPECIFIER:
-                        self._record_js_named_import(
-                            grandchild,
-                            source_module,
-                            current_module,
-                            statement,
-                            is_aliased_scheme,
-                            is_package,
-                        )
-
-            elif child.type == cs.TS_NAMESPACE_IMPORT:
-                self._record_js_namespace_import(
-                    child, source_module, current_module, statement, is_package
-                )
-
-    def _note_js_bare_import(
-        self, current_module: str, local_name: str, is_aliased_scheme: bool
-    ) -> None:
-        if is_aliased_scheme:
-            self.js_ts_bare_imports.setdefault(current_module, set()).add(local_name)
-
-    def _note_js_package_import(
-        self, current_module: str, local_name: str, is_package: bool
-    ) -> None:
-        # The last binding of a name wins, as it does in import_mapping: a
-        # second `var UI = require("./ui")` makes `UI` the project module's.
-        if is_package:
-            self.js_ts_package_imports.setdefault(current_module, set()).add(local_name)
-        elif names := self.js_ts_package_imports.get(current_module):
-            names.discard(local_name)
-
-    def _note_js_member_import(
-        self, current_module: str, local_name: str, is_member: bool
-    ) -> None:
-        if is_member:
-            self.js_member_imports.setdefault(current_module, set()).add(local_name)
-        elif names := self.js_member_imports.get(current_module):
-            names.discard(local_name)
-
     def is_js_member_import(self, module_qn: str, local_name: str) -> bool:
         """Whether `local_name` in `module_qn` was bound by destructuring a
         property out of a CommonJS `require()` or module object."""
         return local_name in self.js_member_imports.get(module_qn, ())
-
-    def _record_js_named_import(
-        self,
-        specifier: Node,
-        source_module: str,
-        current_module: str,
-        statement: Node,
-        is_aliased_scheme: bool,
-        is_package: bool,
-    ) -> None:
-        name_node = specifier.child_by_field_name(cs.FIELD_NAME)
-        if not name_node:
-            return
-        alias_node = specifier.child_by_field_name(cs.FIELD_ALIAS)
-        imported_name = safe_decode_with_fallback(name_node)
-        local_name = (
-            safe_decode_with_fallback(alias_node) if alias_node else imported_name
-        )
-        self.import_mapping[current_module][local_name] = (
-            f"{source_module}{cs.SEPARATOR_DOT}{imported_name}"
-        )
-        self._record_import_site(current_module, local_name, statement, imported_name)
-        self._note_js_bare_import(current_module, local_name, is_aliased_scheme)
-        self._note_js_package_import(current_module, local_name, is_package)
-        self._note_js_member_import(current_module, local_name, False)
-        logger.debug(
-            "JS named import: {local} -> {module}.{name}",
-            local=local_name,
-            module=source_module,
-            name=imported_name,
-        )
-
-    def _record_js_namespace_import(
-        self,
-        namespace_node: Node,
-        source_module: str,
-        current_module: str,
-        statement: Node,
-        is_package: bool,
-    ) -> None:
-        identifier = next(
-            (c for c in namespace_node.children if c.type == cs.TS_IDENTIFIER), None
-        )
-        if identifier is None:
-            return
-        namespace_name = safe_decode_with_fallback(identifier)
-        self.import_mapping[current_module][namespace_name] = source_module
-        self._record_import_site(
-            current_module,
-            namespace_name,
-            statement,
-            cs.IMPORTED_NAME_WILDCARD,
-        )
-        self._note_js_package_import(current_module, namespace_name, is_package)
-        self._note_js_member_import(current_module, namespace_name, False)
-        logger.debug(
-            "JS namespace import: {name} -> {module}",
-            name=namespace_name,
-            module=source_module,
-        )
-
-    def _parse_js_require(
-        self,
-        decl_node: Node,
-        current_module: str,
-        root_node: Node,
-        bindings: LocalBindings | None,
-    ) -> LocalBindings | None:
-        for declarator in decl_node.children:
-            if declarator.type != cs.TS_VARIABLE_DECLARATOR:
-                continue
-            name_node = declarator.child_by_field_name(cs.FIELD_NAME)
-            value_node = declarator.child_by_field_name(cs.FIELD_VALUE)
-            if name_node is None or value_node is None:
-                continue
-            value_node, member = _js_required_member(value_node)
-            if member and name_node.type != cs.TS_IDENTIFIER:
-                continue
-            if (required := _js_required_module(value_node)) is None:
-                continue
-            loader, specifier = required
-            bindings = bindings or LocalBindings(root_node)
-            if (base := bindings.loader_base(loader)) is None:
-                continue
-            specifier = _rebased_js_specifier(specifier, base)
-            self._bind_js_require(
-                name_node, specifier, decl_node, current_module, member
-            )
-        return bindings
-
-    def _bind_js_require(
-        self,
-        name_node: Node,
-        require_text: str,
-        decl_node: Node,
-        current_module: str,
-        member: str | None,
-    ) -> None:
-        # A CommonJS `require()` reads a dual-package exports map from the
-        # require side.
-        target = self._resolve_js_import_target(require_text, current_module, True)
-        resolved_module = target.module_qn
-        self._note_unresolved_js_specifier(current_module, require_text, target)
-        if name_node.type == cs.TS_IDENTIFIER:
-            if member:
-                resolved_module = f"{resolved_module}{cs.SEPARATOR_DOT}{member}"
-            var_name = safe_decode_with_fallback(name_node)
-            self.import_mapping[current_module][var_name] = resolved_module
-            self._record_import_site(current_module, var_name, decl_node, member)
-            self._note_js_package_import(current_module, var_name, target.is_package)
-            self._note_js_member_import(current_module, var_name, member is not None)
-            logger.debug(ls.IMP_JS_REQUIRE, var=var_name, module=resolved_module)
-        elif name_node.type == cs.TS_OBJECT_PATTERN:
-            # `const { writeFileSync } = require('fs')` / `{ x: y }`: bind each
-            # local to module.imported, mirroring how ESM named imports resolve.
-            for local, imported in _js_destructured_names(name_node):
-                full = f"{resolved_module}{cs.SEPARATOR_DOT}{imported}"
-                self.import_mapping[current_module][local] = full
-                self._record_import_site(current_module, local, decl_node, imported)
-                self._note_js_package_import(current_module, local, target.is_package)
-                self._note_js_member_import(current_module, local, True)
-                logger.debug(ls.IMP_JS_REQUIRE, var=local, module=full)
-
-    def _js_statement_source(
-        self, statement: Node, module_qn: str
-    ) -> tuple[str, JsImportTarget] | None:
-        # The statement's source string (`from './x'`) and what it resolves
-        # to; None when the statement names no source at all.
-        for child in statement.children:
-            require = child.type == cs.TS_IMPORT_REQUIRE_CLAUSE
-            literal = child.child_by_field_name(cs.FIELD_SOURCE) if require else child
-            if literal is not None and literal.type == cs.TS_STRING:
-                source_text = safe_decode_with_fallback(literal).strip("'\"")
-                target = self._resolve_js_import_target(source_text, module_qn, require)
-                self._note_unresolved_js_specifier(module_qn, source_text, target)
-                return source_text, target
-        return None
-
-    def _parse_js_import_statement(self, import_node: Node, module_qn: str) -> None:
-        source = self._js_statement_source(import_node, module_qn)
-        if source is None:
-            return
-        source_text, target = source
-        if not target.module_qn:
-            return
-        is_aliased_scheme = _has_aliased_scheme(source_text)
-        if not any(
-            child.type in (cs.TS_IMPORT_CLAUSE, cs.TS_IMPORT_REQUIRE_CLAUSE)
-            and _js_clause_binds(child)
-            for child in import_node.children
-        ):
-            # `import "./instrument"` or `import {} from "./instrument"`:
-            # still an import of the module.
-            self._record_js_side_effect_import(module_qn, target.module_qn, import_node)
-            return
-        for child in import_node.children:
-            if child.type in (cs.TS_IMPORT_CLAUSE, cs.TS_IMPORT_REQUIRE_CLAUSE):
-                self._parse_js_import_clause(
-                    child,
-                    target.module_qn,
-                    module_qn,
-                    is_aliased_scheme,
-                    target.is_package,
-                )
-
-    def _parse_js_reexport(self, export_node: Node, current_module: str) -> str | None:
-        # Only `export ... from "./x"` names a module, in its `source` field:
-        # the string of `export default "./x"` or `export = "./x"` is the
-        # value exported, and must not wait on a `./x` file.
-        if export_node.child_by_field_name(cs.FIELD_SOURCE) is None:
-            return None
-        source = self._js_statement_source(export_node, current_module)
-        source_module = source[1].module_qn if source is not None else None
-        if not source_module:
-            return None
-
-        for child in export_node.children:
-            if child.type == "*":
-                wildcard_key = f"*{source_module}"
-                self.import_mapping[current_module][wildcard_key] = source_module
-                self._record_import_site(
-                    current_module, wildcard_key, export_node, cs.IMPORTED_NAME_WILDCARD
-                )
-                logger.debug(
-                    "JS namespace re-export: * -> {module}", module=source_module
-                )
-            elif child.type == cs.TS_EXPORT_CLAUSE:
-                for grandchild in child.children:
-                    if grandchild.type == cs.TS_EXPORT_SPECIFIER:
-                        self._record_js_reexport_specifier(
-                            grandchild, export_node, current_module, source_module
-                        )
-            elif child.type == "namespace_export":
-                self._record_js_namespace_reexport(
-                    child, export_node, current_module, source_module
-                )
-        return source_module
-
-    def _record_js_namespace_reexport(
-        self,
-        namespace_export: Node,
-        export_node: Node,
-        current_module: str,
-        source_module: str,
-    ) -> None:
-        namespace = _js_namespace_export_name(namespace_export)
-        if not namespace:
-            return
-        # `export * as math from "./math"` publishes the whole module
-        # as `math`. Only the coincidence of `lib` + `math` spelling
-        # the `lib/math` directory made `math.add()` resolve before
-        # (issue #3249).
-        self.js_export_bindings.setdefault(current_module, {})[namespace] = (
-            JsNamespaceExport(source_module, local=False)
-        )
-        # No local binding. A separate import of `math` in this barrel
-        # keeps its target and site whichever statement comes first.
-        site = _import_site_props(export_node, namespace, cs.IMPORTED_NAME_WILDCARD)
-        self._js_unbound_imports.setdefault(current_module, []).append(
-            (source_module, site)
-        )
 
     def js_dynamic_import_targets(self, module_qn: str) -> list[str]:
         """The modules `module_qn` loads with a literal `import(...)`, whose
@@ -8729,38 +7622,6 @@ class ImportProcessor:
             if isinstance(export, JsNamespaceExport)
         ]
 
-    def _record_js_reexport_specifier(
-        self,
-        specifier: Node,
-        export_node: Node,
-        current_module: str,
-        source_module: str,
-    ) -> None:
-        name_node = specifier.child_by_field_name(cs.FIELD_NAME)
-        if not name_node:
-            return
-        alias_node = specifier.child_by_field_name(cs.FIELD_ALIAS)
-        original_name = safe_decode_with_fallback(name_node)
-        exported_name = (
-            safe_decode_with_fallback(alias_node) if alias_node else original_name
-        )
-        self.import_mapping[current_module][exported_name] = (
-            f"{source_module}{cs.SEPARATOR_DOT}{original_name}"
-        )
-        self._record_import_site(
-            current_module,
-            exported_name,
-            export_node,
-            original_name,
-        )
-        self._note_js_member_import(current_module, exported_name, False)
-        logger.debug(
-            "JS re-export: {exported} -> {module}.{original}",
-            exported=exported_name,
-            module=source_module,
-            original=original_name,
-        )
-
     def binds_js_whole_module(self, module_qn: str, local_name: str) -> bool:
         """Whether `local_name` in `module_qn` is a JS/TS whole-module binding.
 
@@ -8769,25 +7630,6 @@ class ImportProcessor:
         """
         site = self._import_sites.get(module_qn, {}).get(local_name)
         return site is not None and _js_binds_whole_module(site)
-
-    def js_import_site_start(
-        self, module_qn: str, local_name: str
-    ) -> tuple[int, int] | None:
-        """1-based (line, col) where `local_name`'s import declaration begins."""
-        site = self._import_sites.get(module_qn, {}).get(local_name)
-        if site is None:
-            return None
-        line, col = _site_start(site)
-        return (line, col) if line else None
-
-    @staticmethod
-    def names_js_aliased_scheme(qn: str) -> bool:
-        """Whether a JS/TS import's target qn is a non-standard scheme's.
-
-        `ext:alias/util.ts` keeps its scheme in the qn it maps to
-        (`ext:alias.util.ts`), and names first-party code no file path does.
-        """
-        return _has_aliased_scheme(qn)
 
     def follow_js_reexports(
         self,
@@ -8799,7 +7641,7 @@ class ImportProcessor:
         require_exported: bool = False,
     ) -> str:
         """Where a JS/TS import of `qn` leads through the barrels re-exporting
-        it; see `js_ts.reexports.follow_js_reexports`."""
+        it; see `js_exports.follow_js_reexports`."""
         return follow_js_reexports(
             qn,
             self.import_mapping,
@@ -8862,82 +7704,6 @@ class ImportProcessor:
                 qn, module_paths, function_registry, member=member
             )
         return follow_reexports(qn, self.import_mapping, function_registry)
-
-    def follow_js_default_import(
-        self,
-        qn: str,
-        module_paths: Mapping[str, Path],
-        function_registry: FunctionRegistryTrieProtocol,
-        *,
-        member: bool = False,
-    ) -> str:
-        """The definition a default import names, or `qn` unchanged.
-
-        `import Store from "./Store"` maps `Store` to `<module>.default`,
-        where only an anonymous `export default class {}` is registered; the
-        module's export table says which named class or function is its
-        default. Read as `<module>.default`, a default-imported class typed
-        nothing and was visible to no fallback (issue #3179).
-        """
-        if (
-            not qn.endswith(
-                (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX)
-            )
-            or qn in function_registry
-        ):
-            return qn
-        followed = self.follow_js_reexports(
-            qn, module_paths, function_registry, member=member
-        )
-        return followed if followed in function_registry else qn
-
-    def _record_js_export_bindings(
-        self, statement: Node, module_qn: str, source_module: str | None
-    ) -> None:
-        """Record what each name an `export` statement publishes stands for.
-
-        `export { trim as strip }` and `export default upper` publish a local
-        binding under a name no definition is registered under, and
-        `export { add as plus } from "./add"` another module's export
-        (issue #2464). Recording only exports keeps a barrel's private import
-        of `foo` from standing in for the `foo` it exports through
-        `export *`.
-        """
-        reexport = statement.child_by_field_name(cs.FIELD_SOURCE) is not None
-        exported: dict[str, JsExport] = {}
-        if not reexport and any(
-            child.type == cs.TS_EXPORT_DEFAULT for child in statement.children
-        ):
-            if local := _js_default_export_local(statement):
-                exported[cs.TS_EXPORT_DEFAULT] = JsExport(
-                    f"{module_qn}{cs.SEPARATOR_DOT}{local}", local=True
-                )
-        if is_object_export_assignment(statement):
-            # TypeScript lowers export = { ... } to module.exports. The
-            # CommonJS reader records the members and their aliases, so
-            # make its table the namespace an import assignment reads
-            # under `=` without colliding with a `default` property.
-            exported[cs.TS_EXPORT_ASSIGNMENT_TOKEN] = JsNamespaceExport(
-                module_qn, local=False
-            )
-        for local, name in _js_export_specifiers(statement):
-            if not reexport:
-                exported[name] = JsExport(
-                    f"{module_qn}{cs.SEPARATOR_DOT}{local}", local=True
-                )
-            elif source_module:
-                exported[name] = JsExport(
-                    f"{source_module}{cs.SEPARATOR_DOT}{local}", local=False
-                )
-        # An exported declaration is in the table too: `export *` passes on
-        # a source's exports, not every function it defines (Greptile, PR
-        # #2965).
-        for name in _js_declared_export_names(statement):
-            exported[name] = JsExport(
-                f"{module_qn}{cs.SEPARATOR_DOT}{name}", local=True
-            )
-        if exported:
-            self.js_export_bindings.setdefault(module_qn, {}).update(exported)
 
     def _parse_java_imports(self, captures: dict, module_qn: str) -> None:
         for import_node in captures.get(cs.CAPTURE_IMPORT, []):
@@ -9253,14 +8019,9 @@ class ImportProcessor:
     @property
     def js_workspace_packages(self) -> list[tuple[str, Path]]:
         """Every first-party package.json name and its folder, read on first
-        use (`discover_js_workspace`)."""
+        use (`workspace_packages`)."""
         if self._js_workspace_packages is None:
-            workspace = discover_js_workspace(self.repo_path)
-            self._js_workspace_packages = workspace.packages
-            self._js_workspace_manifests = workspace.manifests
-            self._js_workspace_unread = frozenset(
-                path.relative_to(self.repo_path).as_posix() for path in workspace.unread
-            )
+            self._js_workspace_packages = workspace_packages(self.repo_path)
         return self._js_workspace_packages
 
     def js_extended_config_digests(self) -> dict[str, str]:
@@ -9290,30 +8051,28 @@ class ImportProcessor:
     def unread_js_resolution_configs(self) -> frozenset[str]:
         """The config files, repo-relative, that were there but could not be
         read when the rules in use were read: tsconfig and jsconfig files and
-        the found configs whose chains reached one, and package.json files;
-        none while none are."""
-        tsconfigs = (
+        the found configs whose chains reached one; none while none are."""
+        return (
             frozenset() if self._tsconfig_rules is None else self._tsconfig_rules.unread
         )
-        return tsconfigs | self._js_workspace_unread
 
     def reset_js_resolution_rules(self) -> None:
         # A file `reads_js_resolution_config` names changed since the rules
-        # were read: read them again on next use, and forget every specifier
-        # the old ones resolved, which the memo holds.
+        # were read: read them again on next use.
         self._tsconfig_rules = None
         self._js_workspace_packages = None
-        self._js_workspace_manifests = {}
-        self._js_workspace_unread = frozenset()
-        self.reset_js_path_caches()
 
-    def reset_js_path_caches(self) -> None:
-        # Same contract as reset_rust_path_caches: the workspace lookup
-        # answers by the package entries and `exports` targets on disk, so a
-        # held updater re-parsing an importer after one was deleted, added or
-        # moved read the layout of the run that asked first. Only that run's
-        # specifiers are lost: the next ones are read again once each.
-        self._map_js_workspace_import.cache_clear()
+    @property
+    def python_layout(self) -> PythonLayout:
+        if self._python_layout is None:
+            self._python_layout = read_python_layout(self.repo_path, self.project_name)
+        return self._python_layout
+
+    def reset_python_layout(self) -> None:
+        # The two lookups answer by files on disk besides the layout.
+        self._python_layout = None
+        self._is_local_module_cached.cache_clear()
+        self._map_py_source_root.cache_clear()
 
     def reset_rust_path_caches(self) -> None:
         # The filesystem may have gained or lost files since the caches

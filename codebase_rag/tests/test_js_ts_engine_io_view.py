@@ -5,9 +5,10 @@ With the `io` capture group on, the engine walks the calls of the JS/TS files
 as it does with the group off, and lists each caller: its node's span, and the
 callee of each call under it. Python's I/O access and flow walks run on those
 callers (`engine_io_view.py`), the flow walk's `resolve_function_call`
-answered from the caller's table. The graph is Python's to the byte, on
-`IO_CORNERS`, which holds what a value passes through on its way from a read
-to a write, and on generated files that mix all of it.
+answered from the caller's table. The graphs of `IO_CORNERS`, which holds what
+a value passes through on its way from a read to a write, and of generated
+files that mix all of it are held by the recorded answers
+(`js_ts_recorded.py`); these tests hold how a run comes by them.
 """
 
 from __future__ import annotations
@@ -23,21 +24,17 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, graph_updater
+from codebase_rag.canonical_graph import difference
 from codebase_rag.capture import resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.js_ts_engine import CallWriter
 from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.call_resolver import CallResolver
 from codebase_rag.parsers.engine_io_view import EngineIoFile
-from codebase_rag.tests.js_ts_calls_harness import SELECTION, written_repo
-from codebase_rag.tests.test_go_engine_incremental import (
-    Synced,
-    _assert_engines_agree,
-    _assert_fresh,
-)
+from codebase_rag.tests.js_ts_calls_harness import written_repo
+from codebase_rag.tests.test_go_engine_incremental import Synced, _assert_fresh
 from codebase_rag.types_defs import JsTsCaller, JsTsFileEdges, JsTsFollowed
 
-_PYTHON = cs.IndexEngine.PYTHON.value
 _IO_RELATIONSHIPS = tuple(
     f"\t{rel}\t" for rel in cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.IO]
 )
@@ -413,13 +410,6 @@ def _within(name: str) -> str:
     return name.strip('"').removeprefix("demo.").removeprefix("resource::")
 
 
-def _on_both(repo: Path, scratch: Path, held_open: ExitStack) -> tuple[Synced, Synced]:
-    return (
-        Synced(repo, scratch / "python", held_open, spec=_PYTHON),
-        Synced(repo, scratch / "rust", held_open, spec=SELECTION),
-    )
-
-
 # The flow each corner is about, from the read to the write, and one step of
 # it that only what a call reaches gives.
 _CORNER_FLOWS = {
@@ -472,26 +462,23 @@ class TestTheIoGroupsView:
     def test_each_corner(self, corner: str, tmp_path: Path, asked: Asked) -> None:
         repo = written_repo(tmp_path / "repo", IO_CORNERS[corner])
         with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
+            run = Synced(repo, tmp_path / "run", held_open)
 
-            _assert_engines_agree(python, rust, fresh=True)
-            assert _io_lines(rust)
-            assert _flows(rust) >= _CORNER_FLOWS.get(corner, set()), _flows(rust)
-            assert asked.callers(rust)
-            assert asked.on_python(rust) == []
-            assert not asked.callers(python)
+            assert _io_lines(run)
+            assert _flows(run) >= _CORNER_FLOWS.get(corner, set()), _flows(run)
+            assert asked.callers(run)
+            assert asked.on_python(run) == []
 
     @pytest.mark.parametrize("seed", range(_SEED, _SEED + 3))
     def test_on_generated_files(self, seed: int, tmp_path: Path, asked: Asked) -> None:
         files = generated_files(seed, _GENERATED)
         repo = written_repo(tmp_path / "repo", files)
         with ExitStack() as held_open:
-            python, rust = _on_both(repo, tmp_path, held_open)
+            run = Synced(repo, tmp_path / "run", held_open)
 
-            _assert_engines_agree(python, rust, fresh=True)
-            assert len(_flows(rust)) > _GENERATED
-            assert len(asked.files(rust)) == len(files)
-            assert asked.on_python(rust) == []
+            assert len(_flows(run)) > _GENERATED
+            assert len(asked.files(run)) == len(files)
+            assert asked.on_python(run) == []
 
     def test_on_one_thread_two_and_every_core(self, tmp_path: Path) -> None:
         repo = written_repo(tmp_path / "repo", generated_files(_SEED, _GENERATED))
@@ -502,7 +489,7 @@ class TestTheIoGroupsView:
             with pytest.MonkeyPatch.context() as patch, ExitStack() as held_open:
                 patch.setattr(engine_frame, "engine", lambda made=made: made)
                 scratch = tmp_path / f"t{threads}"
-                graphs.append(Synced(repo, scratch, held_open, spec=SELECTION).graph)
+                graphs.append(Synced(repo, scratch, held_open).graph)
 
         one, *others = graphs
         assert all(other == one for other in others)
@@ -514,11 +501,11 @@ class TestTheIoGroupsView:
         # of the calls say the same whether the group is captured or not.
         repo = written_repo(tmp_path / "repo", generated_files(_SEED, _GENERATED))
         with ExitStack() as held_open:
-            on = Synced(repo, tmp_path / "on", held_open, spec=SELECTION)
+            on = Synced(repo, tmp_path / "on", held_open)
             with_group = asked.files(on)
             without = resolve_capture([f"{cs.CAPTURE_DROP_PREFIX}io"])
             monkeypatch.setattr(graph_updater, "default_capture", lambda: without)
-            off = Synced(repo, tmp_path / "off", held_open, spec=SELECTION)
+            off = Synced(repo, tmp_path / "off", held_open)
             without_group = asked.files(off)
 
         assert any(edges.callers for edges in with_group.values())
@@ -547,9 +534,9 @@ class TestTheIoGroupsView:
         monkeypatch.setattr(CallResolver, "resolve_function_call", watched)
         repo = written_repo(tmp_path / "repo", IO_CORNERS["helpers_of_another_file"])
         with ExitStack() as held_open:
-            rust = Synced(repo, tmp_path / "rust", held_open, spec=SELECTION)
+            run = Synced(repo, tmp_path / "run", held_open)
 
-        resolver = _held(rust).factory.call_processor._resolver
+        resolver = _held(run).factory.call_processor._resolver
         own = {(name, found) for by, name, found in answered if by is resolver}
         assert ("save", (cs.NodeLabel.FUNCTION, "demo.help.save")) in own
         assert ("secret", (cs.NodeLabel.FUNCTION, "demo.help.token")) in own
@@ -561,7 +548,7 @@ class TestTheIoGroupsView:
     ) -> None:
         # Only in this test's own run: `--engine-mode both` indexes the
         # repository again.
-        own_state = tmp_path / "rust" / "state"
+        own_state = tmp_path / "run" / "state"
         real = GraphUpdater._walk_io_on_the_engine
 
         def without_run(self: GraphUpdater, files: Iterable[EngineIoFile]) -> None:
@@ -580,10 +567,10 @@ class TestTheIoGroupsView:
 
         monkeypatch.setattr(GraphUpdater, "_walk_io_on_the_engine", without_run)
         repo = written_repo(tmp_path / "repo", IO_CORNERS["helpers_of_another_file"])
-        rust = Synced(repo, tmp_path / "rust", spec=SELECTION)
+        run = Synced(repo, tmp_path / "run")
 
-        assert _io_lines(rust)
-        assert not any("demo.app.run" in line for line in _io_lines(rust))
+        assert _io_lines(run)
+        assert not any("demo.app.run" in line for line in _io_lines(run))
 
 
 _BESIDE = {"work.js": "console.log(process.env.MODE);\n"}
@@ -621,7 +608,7 @@ class TestAfterAnEdit:
             ),
         ],
     )
-    def test_the_engines_agree(
+    def test_the_graph_is_a_fresh_indexs(
         self,
         edited: str,
         old: str,
@@ -633,19 +620,21 @@ class TestAfterAnEdit:
     ) -> None:
         repo = written_repo(tmp_path / "repo", _EDITED)
         with ExitStack() as held_open:
-            runs = _on_both(repo, tmp_path, held_open)
+            run = Synced(repo, tmp_path / "run", held_open)
             written_repo(repo, {edited: _EDITED[edited].replace(old, new)})
-            for run in runs:
-                if how == "sync":
-                    run.run()
-                else:
-                    run.reingest([edited], [])
+            if how == "sync":
+                run.run()
+            else:
+                run.reingest([edited], [])
 
-            python, rust = runs
-            _assert_engines_agree(python, rust)
-            assert expected in _flows(rust), _flows(rust)
-            assert asked.callers(rust)
-            assert asked.on_python(rust) == []
+            fresh = Synced(repo, tmp_path / "fresh")
+            # A re-ingest leaves the Resource no file reads any more to a run.
+            gone = 'N\tResource\t"resource::ENV::TOKEN"\t{"kind":"ENV","name":"TOKEN"}'
+            left = how == "reingest" and new == "process.env.OTHER"
+            assert difference(fresh.graph, run.graph) == ([f"+ {gone}"] if left else [])
+            assert expected in _flows(run), _flows(run)
+            assert asked.callers(run)
+            assert asked.on_python(run) == []
 
     def test_a_file_edited_before_the_walks_read_it_is_read_again(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -660,7 +649,7 @@ class TestAfterAnEdit:
             "export function run() { const key = token(); save(key); }\n"
         )
         repo = written_repo(tmp_path / "repo", {"app.ts": source, **_BESIDE})
-        path, own_state = repo / "app.ts", tmp_path / "rust" / "state"
+        path, own_state = repo / "app.ts", tmp_path / "run" / "state"
         real = GraphUpdater._walk_io_on_the_engine
 
         def edited_first(self: GraphUpdater, files: Iterable[EngineIoFile]) -> None:
@@ -670,16 +659,16 @@ class TestAfterAnEdit:
 
         with monkeypatch.context() as racing:
             racing.setattr(GraphUpdater, "_walk_io_on_the_engine", edited_first)
-            rust = Synced(repo, tmp_path / "rust", spec=SELECTION)
+            run = Synced(repo, tmp_path / "run")
         path.write_text(source, encoding="utf-8")
-        assert ("app.run", "app.save") not in _flows(rust)
+        assert ("app.run", "app.save") not in _flows(run)
         hashes = json.loads(
             (own_state / cs.HASH_CACHE_FILENAME).read_text(encoding=cs.ENCODING_UTF8)
         )
         assert hashes["app.ts"] == cs.HASH_CACHE_UNREADABLE
         assert hashes["work.js"] != cs.HASH_CACHE_UNREADABLE
 
-        rust.run()
+        run.run()
 
-        assert ("app.run", "app.save") in _flows(rust)
-        _assert_fresh(rust, tmp_path / "fresh")
+        assert ("app.run", "app.save") in _flows(run)
+        _assert_fresh(run, tmp_path / "fresh")

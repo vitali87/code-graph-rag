@@ -1,5 +1,6 @@
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
 from pathlib import Path
 
 from codebase_rag import constants as cs
@@ -4307,9 +4308,35 @@ class _StatefulIngestor:
                 self._in.get((edge[3], edge[4]), set()).discard(edge)
 
 
+_CaptureKey = tuple[Path, str, bool]
+# The graphs `shared_captures` keeps, None outside it.
+_captured: dict[_CaptureKey, _CapturingIngestor] | None = None
+
+
+@contextmanager
+def shared_captures() -> Generator[None]:
+    """Index a target once for all the evaluations run inside: they only read
+    its graph, and on a large target the index is nearly all their time."""
+    global _captured
+    outer, _captured = _captured, {} if _captured is None else _captured
+    try:
+        yield
+    finally:
+        _captured = outer
+
+
 def _capture(
     target: Path, project_name: str, *, flows: bool = False
 ) -> _CapturingIngestor:
+    key = (target, project_name, flows)
+    if _captured is None:
+        return _captured_anew(*key)
+    if key not in _captured:
+        _captured[key] = _captured_anew(*key)
+    return _captured[key]
+
+
+def _captured_anew(target: Path, project_name: str, flows: bool) -> _CapturingIngestor:
     parsers, queries = load_parsers()
     ingestor = _CapturingIngestor()
     exclude_paths, unignore_paths = ignore_rules(target)

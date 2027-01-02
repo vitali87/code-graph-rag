@@ -4,33 +4,25 @@ Pass 2 reads a component as TSX with its markup and styles blanked
 (`utils/component_source.py`, #130), and the engine's JS/TS fold reads the
 same files itself, so its view must be the same bytes: one byte more or less
 of code is a call, an import or a class more or less in the graph. These
-tests hold `engine::js_ts::component` to Python's view
+tests hold `engine::js_ts::component` to Python's view on generated files, made
+of the fragments each rule of the view decides on (`constants/components.py`):
+tags, attributes, directives, Svelte blocks, fences, quotes, comments, slashes
+and braces, closed or not.
 
-- on every text the component tests write, and
-- on generated files, made of the fragments each rule of the view decides on
-  (`constants/components.py`): tags, attributes, directives, Svelte blocks,
-  fences, quotes, comments, slashes and braces, closed or not,
-
-and index components beside the files that import them with the family on
-Rust, the fold held to Python's run as every other JS/TS file's is.
+Components beside the files that import them are held by the recorded
+answers (`js_ts_recorded.py`).
 """
 
 from __future__ import annotations
 
 import random
 from collections.abc import Callable, Iterator
-from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame
 from codebase_rag.constants import components as cm
-from codebase_rag.tests.test_js_ts_engine_definition_props import (
-    Read,
-    _assert_same,
-    _repo,
-)
 from codebase_rag.utils.component_source import component_source
 
 type _View = Callable[[bytes, str], bytes]
@@ -224,7 +216,7 @@ const save = () => format("a")
 <style>.x { color: red }</style>
 """
 
-_COMPONENTS: dict[str, dict[str, str | bytes]] = {
+COMPONENTS: dict[str, dict[str, str | bytes]] = {
     "vue": {
         "Card.vue": "<script lang='ts'>\nexport default class Card {}\n</script>\n",
         "Home.vue": _VUE,
@@ -268,10 +260,3 @@ _COMPONENTS: dict[str, dict[str, str | bytes]] = {
         "a.ts": "import Plain from './Plain.vue';\nclass P extends Plain {}\n",
     },
 }
-
-
-@pytest.mark.parametrize("name", sorted(_COMPONENTS))
-def test_the_fold_reads_a_component_as_pass_2_does(name: str, tmp_path: Path) -> None:
-    repo = _repo(tmp_path / "repo", _COMPONENTS[name])
-
-    assert _assert_same(Read(repo, tmp_path)) > len(_COMPONENTS[name]) - 2

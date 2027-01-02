@@ -514,22 +514,6 @@ EG_RUST_JS_TS_INDEX = "js_ts_index"
 # The same files read before pass 2, held for the fold, which an extension
 # from before phase 4's step 4d lacks.
 EG_RUST_JS_TS_READ_AHEAD = "js_ts_read_ahead"
-# The types of a JS/TS caller's variables, and the fold's argument that has it
-# leave what they are asked of, which an extension from before phase 4's step
-# 7 lacks.
-EG_RUST_JS_TS_LOCAL_TYPES = "js_ts_local_types"
-# The getters and setters JS/TS callers run, which an extension from before the
-# second part of that step lacks.
-EG_RUST_JS_TS_ACCESSOR_USES = "js_ts_accessor_uses"
-# What the names of JS/TS calls resolve to, which an extension from before the
-# third part of that step lacks.
-EG_RUST_JS_TS_RESOLVED_NAMES = "js_ts_resolved_names"
-# What JS/TS callers call, which an extension from before the third part of
-# that step's third part lacks.
-EG_RUST_JS_TS_CALLEES = "js_ts_callees"
-# The edges their calls write, which an extension from before the fourth part
-# of that step's third part lacks.
-EG_RUST_JS_TS_CALL_EDGES = "js_ts_call_edges"
 # All that whole files write, which an extension from before the fourth part
 # of that step lacks.
 EG_RUST_JS_TS_FILE_EDGES = "js_ts_file_edges"

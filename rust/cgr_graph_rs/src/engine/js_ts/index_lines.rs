@@ -11,10 +11,11 @@
 //!
 //! Each line is `kind<TAB>key<TAB>value`, the value JSON as
 //! `canonical_json` writes it (sorted keys, no ASCII escaping, no spaces),
-//! every line sorted after the header, `\n` after each. With the run's
-//! module resolution (`resolved_text`), what it read beside the source as
-//! well: each workspace package's folder (`js_package`) and each tsconfig's
-//! rules with its place in the order found (`js_tsconfig`).
+//! every line sorted after the header, `\n` after each: what the fold's own
+//! tests read. What the run's module resolution read beside the source has
+//! lines too (`resolution_lines`), which `js_ts_engine.js_ts_resolve` answers:
+//! each workspace package's folder (`js_package`) and each tsconfig's rules
+//! with its place in the order found (`js_tsconfig`).
 
 use std::collections::BTreeSet;
 
@@ -60,36 +61,6 @@ const ORDER: &str = "order";
 const PATHS: &str = "paths";
 const BASE_URL: &str = "base_url";
 const CUSTOM_CONDITIONS: &str = "custom_conditions";
-
-/// Each kind of line, by its `cs.HandoffKind` member, and each key, by its
-/// constant's name in `codebase_rag/constants`, as a test holds them to
-/// Python's.
-pub const KINDS: [(&str, &str); 12] = [
-    ("MODULE", MODULE),
-    ("DEFINITION", DEFINITION),
-    ("SIMPLE_NAME", SIMPLE_NAME),
-    ("IMPORTS", IMPORTS),
-    ("INHERITS", INHERITS),
-    ("JS_EXPORT", JS_EXPORT),
-    ("JS_STAR_EXPORT", JS_STAR_EXPORT),
-    ("JS_DEFAULT_EXPORT", JS_DEFAULT_EXPORT),
-    ("JS_COMMONJS_EXPORT", JS_COMMONJS_EXPORT),
-    ("TS_OVERLOAD", TS_OVERLOAD),
-    ("JS_PACKAGE", JS_PACKAGE),
-    ("JS_TSCONFIG", JS_TSCONFIG),
-];
-pub const KEYS: [(&str, &str); 10] = [
-    ("HANDOFF_KEY_LANGUAGE", LANGUAGE),
-    ("HANDOFF_KEY_PATH", PATH),
-    ("HANDOFF_KEY_LABEL", LABEL),
-    ("HANDOFF_KEY_BINDING", BINDING),
-    ("HANDOFF_KEY_KIND", KIND),
-    ("HANDOFF_KEY_NAME", NAME),
-    ("HANDOFF_KEY_ORDER", ORDER),
-    ("HANDOFF_KEY_PATHS", PATHS),
-    ("HANDOFF_KEY_BASE_URL", BASE_URL),
-    ("HANDOFF_KEY_CUSTOM_CONDITIONS", CUSTOM_CONDITIONS),
-];
 
 /// A JSON value as the lines hold them.
 enum Json<'a> {
@@ -328,14 +299,6 @@ fn surrogates_escaped(text: &str) -> String {
 /// The sections as the hand-off's text: the header, then each line.
 pub fn text(index: &ProjectIndex, files: &[Folded]) -> String {
     written(lines(index, files))
-}
-
-/// `text`, with the lines of what `resolver` read (`resolution_lines`).
-pub fn resolved_text(index: &ProjectIndex, files: &[Folded], resolver: &Resolver) -> String {
-    let mut all = lines(index, files);
-    all.extend(resolution_lines(resolver));
-    all.sort();
-    written(all)
 }
 
 fn written(lines: Vec<String>) -> String {

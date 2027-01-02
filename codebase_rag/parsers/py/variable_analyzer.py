@@ -24,11 +24,11 @@ from ..class_ingest.utils import bfs_mro, c3_linearize
 from ..import_processor import ImportProcessor
 from ..utils import get_cached_query, safe_decode_text, sorted_captures
 from . import utils
+from .answers import Answers
 from .ast_analyzer import _homogeneous_element
 from .descriptors import property_decorator
 from .forward_refs import unquote_forward_refs
 from .utils import (
-    AssignmentScope,
     annotation_text,
     assignment_scope,
     pair_unpacking_targets,
@@ -502,7 +502,7 @@ if TYPE_CHECKING:
     # abstract, and this base sits ahead of the mixins that implement them in
     # the engine's MRO. It exists for the checker only.
     class _VariableAnalyzerDeps:
-        _self_assignment_cache: dict[AssignmentScope, dict[str, str] | None]
+        _answers: Answers
 
         @classmethod
         def _receiver_parameter_names(cls, caller_node: ASTNode) -> list[str]: ...
@@ -751,7 +751,6 @@ class PythonVariableAnalyzerMixin(_VarBase):
     function_registry: FunctionRegistryTrieProtocol
     queries: Mapping[cs.SupportedLanguage, LanguageQueries]
     _available_classes_cache: dict[str, list[str]]
-    _class_member_type_cache: dict[str, dict[str, str]]
     class_inheritance: dict[str, list[str]]
 
     def annotated_parameter_types(self, caller_node: ASTNode) -> dict[str, str]:
@@ -1333,12 +1332,16 @@ class PythonVariableAnalyzerMixin(_VarBase):
     def _assigned_member_types(
         self, class_node: ASTNode, module_qn: str
     ) -> dict[str, str]:
+        return self._answers.types_of(
+            (cs.PyTypeQuestion.ASSIGNED, *assignment_scope(class_node, module_qn)),
+            partial(self._read_assigned_member_types, class_node, module_qn),
+        )
+
+    def _read_assigned_member_types(
+        self, class_node: ASTNode, module_qn: str
+    ) -> dict[str, str]:
         # Group only writes in the direct methods of this class. An inner
         # function, nested class or staticmethod can bind its own self.
-        key = assignment_scope(class_node, module_qn)
-        if key in self._self_assignment_cache:
-            return self._self_assignment_cache[key] or {}
-        self._self_assignment_cache[key] = None
         writes: dict[ASTNode, list[ASTNode]] = {}
         for assignment in self._assignment_nodes(class_node):
             if (
@@ -1356,12 +1359,10 @@ class PythonVariableAnalyzerMixin(_VarBase):
         # class. A local write in the caller still takes precedence. Keep
         # rejected/untyped members under _UNKNOWN_MEMBER_TYPE so base classes
         # cannot fill them back in (Greptile P1, #4128).
-        result = {
+        return {
             name: next(iter(values)) if len(values) == 1 else _UNKNOWN_MEMBER_TYPE
             for name, values in types.items()
         }
-        self._self_assignment_cache[key] = result
-        return result
 
     def _method_member_types(
         self, method: ASTNode, assignments: list[ASTNode], module_qn: str
@@ -1894,10 +1895,13 @@ class PythonVariableAnalyzerMixin(_VarBase):
         )
 
     def _class_member_types_by_qn(self, class_qn: str) -> dict[str, str]:
-        if class_qn in self._class_member_type_cache:
-            return self._class_member_type_cache[class_qn]
+        return self._answers.types_of(
+            (cs.PyTypeQuestion.MEMBERS, class_qn),
+            partial(self._read_class_member_types, class_qn),
+        )
+
+    def _read_class_member_types(self, class_qn: str) -> dict[str, str]:
         members: dict[str, str] = {}
-        self._class_member_type_cache[class_qn] = members
         blocked: set[str] = set()
         for owner in self._get_mro(class_qn):
             self._merge_owner_member_types(owner, members, blocked)

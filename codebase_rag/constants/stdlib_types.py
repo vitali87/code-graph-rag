@@ -1,5 +1,7 @@
 # Language stdlib entity tables for external-call classification.
 
+from enum import StrEnum
+
 # JavaScript built-in types
 JS_BUILTIN_TYPES: frozenset[str] = frozenset(
     {
@@ -188,14 +190,6 @@ JS_GLOBAL_VALUE_NAMES: frozenset[str] = (
 JS_METHOD_BIND = "bind"
 JS_METHOD_CALL = "call"
 JS_METHOD_APPLY = "apply"
-JS_SUFFIX_BIND = ".bind"
-JS_SUFFIX_CALL = ".call"
-JS_SUFFIX_APPLY = ".apply"
-JS_FUNCTION_PROTOTYPE_SUFFIXES: dict[str, str] = {
-    JS_SUFFIX_BIND: JS_METHOD_BIND,
-    JS_SUFFIX_CALL: JS_METHOD_CALL,
-    JS_SUFFIX_APPLY: JS_METHOD_APPLY,
-}
 # `fn.bind(ctx)` / `fn.call(...)` / `fn.apply(...)` all use `fn`; in a value
 # position (`onError: handleError.bind(toast)`) the `.bind` resolves to the
 # Function.prototype builtin, so `fn` must be referenced separately or it
@@ -204,16 +198,22 @@ JS_FUNCTION_PROTOTYPE_METHODS = frozenset(
     {JS_METHOD_BIND, JS_METHOD_CALL, JS_METHOD_APPLY}
 )
 
-# Python stdlib module attributes that are themselves submodules (not leaf entities).
-PY_STDLIB_SUBMODULE_ATTRS: frozenset[tuple[str, str]] = frozenset(
-    {("os", "path"), ("collections", "abc")}
-)
-PY_SYSCONFIG_STDLIB_KEY = "stdlib"
-PY_EXT_PYI = ".pyi"
-PY_PKG_INIT_PYI = "__init__.pyi"
-PY_WILDCARD_MAX_DEPTH = 2
-PY_MULTIPROCESSING_MOD = "multiprocessing"
-PY_MULTIPROCESSING_CONTEXT_CLASSES = frozenset({"BaseContext", "DefaultContext"})
+# What `scripts/generate_python_stdlib.py` writes, beside its reader.
+PY_STDLIB_TABLE_FILE = "py_stdlib.txt"
+PY_BUILTINS_PREFIX = "builtins."
+PY_STDLIB_FIELD_SEPARATOR = "\t"
+
+
+class PyStdlibLine(StrEnum):
+    """What a line of the table holds, its first field."""
+
+    RELEASES = "releases"
+    MODULES = "modules"
+    BOUND = "bound"
+    CLASS = "class"
+    ALIAS = "alias"
+
+
 GO_ENV_GOTOOLCHAIN = "GOTOOLCHAIN"
 GO_ENV_GOTOOLCHAIN_LOCAL = "local"
 # The GOTOOLCHAIN values, alone or after a version and `+`, that have Go run a

@@ -51,7 +51,6 @@ from ..field_nodes import (
     emit_declared_fields,
 )
 from ..java import utils as java_utils
-from ..js_ts import utils as js_ts_utils
 from ..parameter_nodes import PendingParameterType, csharp_call_shape
 from ..php import namespaces as php_namespaces
 from ..php.class_names import ascii_fold as php_fold
@@ -291,15 +290,11 @@ def _is_bodyless_cpp_type(type_spec: Node | None) -> bool:
     )
 
 
-def _members_node(
-    class_node: Node, named_type: bool, language: cs.SupportedLanguage
-) -> Node | None:
+def _members_node(class_node: Node, language: cs.SupportedLanguage) -> Node | None:
     """The node a type's members stand in."""
     if language == cs.SupportedLanguage.SYSTEMVERILOG:
         # Design units and packages contain their members directly.
         return class_node
-    if named_type and class_node.type == cs.TS_TYPE_ALIAS_DECLARATION:
-        return class_node.child_by_field_name(cs.FIELD_VALUE)
     body = class_node.child_by_field_name(cs.FIELD_BODY)
     if body is None and class_node.type == cs.TS_DART_MIXIN_DECLARATION:
         # mixin_declaration is the one Dart type declaration whose
@@ -1179,23 +1174,6 @@ class ClassIngestMixin:
             if self.function_registry.get(qn) in bt.base_target_kinds(entry.language):
                 return qn
 
-    def _js_reexport_target(self, entry: DeferredInherit) -> str | None:
-        """The class a JS/TS base reaches through its module's exports.
-
-        `export { Animal as AnimalBase }` publishes the class under a name
-        nothing is registered under, so `extends AnimalBase` imported from
-        that module names `base.AnimalBase` (issue #2894). The export table
-        says which binding the name stands for, through any barrels that
-        rename it again; only what a class can extend (a type, or in JS a
-        constructor function) is a base at the end.
-        """
-        if entry.language not in cs.JS_TS_LANGUAGES:
-            return None
-        # A subclass may take the base's declared name (hono's `Hono extends
-        # HonoBase`); a chain ending on the child itself names no base.
-        base = self._base_named(self._js_exported_base(entry), entry.language)
-        return base if base != entry.child_qn else None
-
     def _js_exported_base(self, entry: DeferredInherit) -> str:
         """Where a JS/TS base's name leads through its module's exports: the
         name the last of them gives it, a definition's or not."""
@@ -1234,6 +1212,23 @@ class ClassIngestMixin:
         return self.function_registry.named_in(
             qn, language, bt.base_target_kinds(language)
         )
+
+    def _js_reexport_target(self, entry: DeferredInherit) -> str | None:
+        """The class a JS/TS base reaches through its module's exports.
+
+        `export { Animal as AnimalBase }` publishes the class under a name
+        nothing is registered under, so `extends AnimalBase` imported from
+        that module names `base.AnimalBase` (issue #2894). The export table
+        says which binding the name stands for, through any barrels that
+        rename it again; only what a class can extend (a type, or in JS a
+        constructor function) is a base at the end.
+        """
+        if entry.language not in cs.JS_TS_LANGUAGES:
+            return None
+        # A subclass may take the base's declared name (hono's `Hono extends
+        # HonoBase`); a chain ending on the child itself names no base.
+        base = self._base_named(self._js_exported_base(entry), entry.language)
+        return base if base != entry.child_qn else None
 
     def _js_visible_base(self, entry: DeferredInherit) -> str | None:
         """The registered base as the child's module sees it: in JS/TS one
@@ -1332,6 +1327,46 @@ class ClassIngestMixin:
         # The module-anchored fallback shape carries the raw written name
         # as the remainder after the module qn.
         return self._resolve_written_base(entry.parent_qn[len(prefix) :], entry)
+
+    def _js_ts_namespace_member(
+        self, raw_name: str, entry: DeferredInherit
+    ) -> str | None:
+        # `implements r.Plain` or `extends r.Base` after `import * as r from
+        # './router'` (issue #2560): the head is an import binding, so the
+        # member is declared in the module it names, which outranks the name
+        # sweep below. Only a registered type answers. A head bound outside
+        # the project (`React` from a default import is `react.default`)
+        # registers nothing, so `React.Component` keeps the written name it is
+        # externalized under, which React dead-code rooting matches on.
+        if entry.language not in cs.JS_TS_LANGUAGES:
+            return None
+        candidate = pe.js_ts_namespace_member_qn(
+            raw_name, self.import_processor.import_mapping.get(entry.module_qn, {})
+        )
+        if candidate is None:
+            return None
+        # `r` is often a barrel (`export { Router } from './router'`): the
+        # member is what the barrel EXPORTS under that name, followed on to
+        # its declaring module. A name the barrel only imports for its own
+        # use is no member: tsc rejects `implements r.Router` then.
+        head = raw_name.partition(cs.SEPARATOR_DOT)[0]
+        is_member = self.import_processor.is_js_member_import(
+            entry.module_qn, head
+        ) or self.import_processor.binds_js_whole_module(entry.module_qn, head)
+        member = self.import_processor.follow_js_reexports(
+            candidate,
+            self.module_qn_to_file_path,
+            self.function_registry,
+            member=is_member,
+        )
+        base = self._base_named(member, entry.language)
+        # The module's own declaration is a member only when exported.
+        private = (
+            base is not None
+            and member == candidate
+            and self.function_registry.is_module_private(base)
+        )
+        return None if private or base == entry.child_qn else base
 
     def _resolve_written_base(
         self, raw_name: str, entry: DeferredInherit
@@ -1441,46 +1476,6 @@ class ClassIngestMixin:
             self.interface_implementers.setdefault(class_qn, set()).add(type_qn)
             emitted += 1
         return emitted
-
-    def _js_ts_namespace_member(
-        self, raw_name: str, entry: DeferredInherit
-    ) -> str | None:
-        # `implements r.Plain` or `extends r.Base` after `import * as r from
-        # './router'` (issue #2560): the head is an import binding, so the
-        # member is declared in the module it names, which outranks the name
-        # sweep below. Only a registered type answers. A head bound outside
-        # the project (`React` from a default import is `react.default`)
-        # registers nothing, so `React.Component` keeps the written name it is
-        # externalized under, which React dead-code rooting matches on.
-        if entry.language not in cs.JS_TS_LANGUAGES:
-            return None
-        candidate = pe.js_ts_namespace_member_qn(
-            raw_name, self.import_processor.import_mapping.get(entry.module_qn, {})
-        )
-        if candidate is None:
-            return None
-        # `r` is often a barrel (`export { Router } from './router'`): the
-        # member is what the barrel EXPORTS under that name, followed on to
-        # its declaring module. A name the barrel only imports for its own
-        # use is no member: tsc rejects `implements r.Router` then.
-        head = raw_name.partition(cs.SEPARATOR_DOT)[0]
-        is_member = self.import_processor.is_js_member_import(
-            entry.module_qn, head
-        ) or self.import_processor.binds_js_whole_module(entry.module_qn, head)
-        member = self.import_processor.follow_js_reexports(
-            candidate,
-            self.module_qn_to_file_path,
-            self.function_registry,
-            member=is_member,
-        )
-        base = self._base_named(member, entry.language)
-        # The module's own declaration is a member only when exported.
-        private = (
-            base is not None
-            and member == candidate
-            and self.function_registry.is_module_private(base)
-        )
-        return None if private or base == entry.child_qn else base
 
     def _resolve_self_edge_parent(
         self, entry: DeferredInherit
@@ -1799,7 +1794,6 @@ class ClassIngestMixin:
             class_qn,
             class_start_line,
             class_start_col,
-            kind=node_type if language in cs.JS_TS_LANGUAGES else None,
         )
 
         modifiers, decorators = extract_modifiers_and_decorators(
@@ -1913,14 +1907,6 @@ class ClassIngestMixin:
             owner_label=cs.NodeLabel(node_type.value),
             owner_qn=class_qn,
         )
-        # When the opt-in Roslyn frontend ran, hand this type's exact base
-        # classifications (keyed by its rel-path + start line) to the split so
-        # INHERITS/IMPLEMENTS is semantic, not the I-prefix guess. Empty/absent
-        # for non-C# types or when the frontend is off -> heuristic stands.
-        if language in cs.JS_TS_LANGUAGES:
-            self.import_processor.ts_bindings.register_type(
-                module_qn, class_start_line, class_start_col, str(node_type), class_qn
-            )
         csharp_base_kinds = self._record_type_location(
             class_qn,
             node_type,
@@ -1938,7 +1924,6 @@ class ClassIngestMixin:
             language,
             self.class_inheritance,
             self.ingestor,
-            self.import_processor,
             self._parse_time_resolver(class_qn, module_qn, language),
             self.function_registry,
             self.interface_implementers,
@@ -2802,23 +2787,15 @@ class ClassIngestMixin:
         module_qn: str | None = None,
         container_label: cs.NodeLabel = cs.NodeLabel.CLASS,
     ) -> None:
-        named_type = (
-            language in cs.JS_TS_LANGUAGES
-            and class_node.type in cs.TS_TYPE_ONLY_EXPORT_DECLARATIONS
-        )
-        body_node = _members_node(class_node, named_type, language)
+        body_node = _members_node(class_node, language)
         if not body_node:
             return
 
         lang_config: LanguageSpec = lang_queries[cs.QUERY_CONFIG]
         member_aliases = _python_member_aliases(body_node, language)
 
-        method_nodes = (
-            js_ts_utils.named_type_methods(body_node)
-            if named_type
-            else _impl_body_method_nodes(
-                body_node, lang_queries, sorted_func_nodes, func_node_starts
-            )
+        method_nodes = _impl_body_method_nodes(
+            body_node, lang_queries, sorted_func_nodes, func_node_starts
         )
         if method_nodes is None:
             return
@@ -2828,17 +2805,9 @@ class ClassIngestMixin:
             self._method_override_context(class_qn, language)
         )
         scope = _MethodScope(class_node, class_qn, language, file_path, module_qn)
-        # Gated on language: Dart spells its ordinary members `method_signature`.
-        seen_signatures: set[str] | None = (
-            set() if language in cs.JS_TS_LANGUAGES else None
-        )
 
         for method_node in method_nodes:
             if _skip_method(method_node, class_node, lang_config):
-                continue
-            if seen_signatures is not None and js_ts_utils.repeats_member_signature(
-                method_node, seen_signatures
-            ):
                 continue
 
             method_qualified_name = _signatured_method_qn(

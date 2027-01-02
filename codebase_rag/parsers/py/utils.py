@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator, Mapping
-from functools import cache, lru_cache
+from functools import lru_cache
 from typing import TYPE_CHECKING, NamedTuple
 
 from tree_sitter import QueryCursor
@@ -19,6 +19,7 @@ from ...constants import (
 )
 from ...types_defs import FunctionRegistryTrieProtocol, NodeType
 from ..param_slots import is_comment_node
+from ..py_stdlib import stdlib_class_members
 from ..utils import (
     _latest_first,
     _star_binds,
@@ -550,55 +551,18 @@ def external_stdlib_base_method_names(parent_qns: list[str]) -> frozenset[str]:
     # (`textwrap.TextWrapper` -> its full attribute set). A subclass method with
     # one of these names overrides the stdlib base and is invoked by the base's
     # machinery (click's `_wrap_chunks` via textwrap's `wrap()`), so callers mark
-    # it as an external-override reachability root. Only stdlib modules are
-    # imported (sys.stdlib_module_names gate): importing them is side-effect-safe
-    # and requires no third-party environment.
+    # it as an external-override reachability root.
     names: set[str] = set()
     for parent_qn in parent_qns:
-        if (base := _stdlib_class(parent_qn)) is not None:
-            names.update(dir(base))
+        if SEPARATOR_DOT in parent_qn:
+            names |= stdlib_class_members(parent_qn) or frozenset()
     return frozenset(names)
-
-
-@cache
-def external_class_members(qualified_name: str) -> frozenset[str] | None:
-    """Every attribute name an external class has, when this process can
-    know it: a builtin (`Exception`, `dict`) or a stdlib class. None for
-    any other class, a third-party one, whose members are unknown."""
-    import builtins
-
-    if SEPARATOR_DOT not in qualified_name:
-        base = getattr(builtins, qualified_name, None)
-    else:
-        base = _stdlib_class(qualified_name)
-    return frozenset(dir(base)) if isinstance(base, type) else None
 
 
 def external_class_may_bind(qualified_name: str, name: str) -> bool:
     """Whether a class the graph holds nothing for may have a member `name`."""
-    members = external_class_members(qualified_name)
+    members = stdlib_class_members(qualified_name)
     return members is None or name in members
-
-
-def _stdlib_class(qualified_name: str) -> type | None:
-    import importlib
-    import sys
-
-    module_path, _, class_name = qualified_name.rpartition(SEPARATOR_DOT)
-    if not module_path or not class_name:
-        return None
-    if module_path.split(SEPARATOR_DOT, 1)[0] not in sys.stdlib_module_names:
-        return None
-    try:
-        module = importlib.import_module(module_path)
-        base = getattr(module, class_name, None)
-    except Exception:
-        # Broad on purpose: importing a stdlib module executes its
-        # module-level code, which can raise arbitrary platform-specific
-        # errors; the parser must degrade to "no external base info"
-        # rather than crash the indexing run.
-        return None
-    return base if isinstance(base, type) else None
 
 
 def _target_binds_name(target: Node, name: str) -> bool:

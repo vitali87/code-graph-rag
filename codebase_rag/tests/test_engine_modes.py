@@ -93,8 +93,10 @@ CHILD_RUST_DEFAULT = (
     "index on Python"
 )
 
-# Indexes a small JavaScript repository into an embedded graph, as a test of the
-# suite does, and counts the scratch indexes `both` makes.
+# Indexes a small Java repository into an embedded graph, as a test of the suite
+# does, and counts the scratch indexes `both` makes. No language is indexed on
+# both engines between two ports, so Java, which Python indexes, stands for one
+# under way: `_compared` runs these sessions with a preview of it.
 INDEXING = """
 from unittest.mock import MagicMock
 
@@ -106,9 +108,11 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.engine_modes import not_compared
 
-JS = (
-    "export function helper() { return 1; }\\n\\n"
-    "export function main() { return helper(); }\\n"
+JAVA = (
+    "class Main {\\n"
+    "  static int helper() { return 1; }\\n"
+    "  static int main() { return helper(); }\\n"
+    "}\\n"
 )
 
 
@@ -125,10 +129,10 @@ def replicas(monkeypatch):
     return made
 
 
-def js_repo(tmp_path):
+def java_repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "main.js").write_text(JS, encoding="utf-8")
+    (repo / "Main.java").write_text(JAVA, encoding="utf-8")
     return repo
 
 
@@ -148,23 +152,24 @@ GO = "package main\\n\\nfunc helper() int { return 1 }\\n\\nfunc main() { helper
 
 def test_kept_on_python(replicas, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "INDEX_ENGINE", "python")
-    updater = index(js_repo(tmp_path), tmp_path)
-    assert updater.rust_languages == {cs.SupportedLanguage.GO}
+    updater = index(java_repo(tmp_path), tmp_path)
+    assert updater.rust_languages == cs.RUST_ONLY_LANGUAGES
     assert replicas == []
 
 
-def test_go_on_rust_alone(replicas, tmp_path):
-    # Python no longer indexes Go, so there is nothing to compare it with.
+def test_go_and_js_on_rust_alone(replicas, tmp_path):
+    # Python no longer indexes these, so there is nothing to compare them with.
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "main.go").write_text(GO, encoding="utf-8")
+    (repo / "main.js").write_text("export function run() {}\\n", encoding="utf-8")
     index(repo, tmp_path)
     assert replicas == []
 
 
-def test_js_on_rust(replicas, tmp_path):
-    updater = index(js_repo(tmp_path), tmp_path)
-    assert updater.rust_languages == cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.GO}
+def test_java_on_rust(replicas, tmp_path):
+    updater = index(java_repo(tmp_path), tmp_path)
+    assert updater.rust_languages == cs.RUST_ONLY_LANGUAGES | {cs.SupportedLanguage.JAVA}
     # Once with every language on Python, once with the test's own selection.
     assert [selection is None for selection in replicas] == [False, True]
 
@@ -178,19 +183,19 @@ def test_no_file_on_rust(replicas, tmp_path):
 
 
 def test_each_state_once(replicas, tmp_path):
-    repo = js_repo(tmp_path)
+    repo = java_repo(tmp_path)
     updater = index(repo, tmp_path)
     updater.run()
     assert len(replicas) == 2
-    (repo / "extra.js").write_text("export function extra() {}\\n", encoding="utf-8")
+    (repo / "Extra.java").write_text("class Extra {}\\n", encoding="utf-8")
     updater.run()
     assert len(replicas) == 4
 
 
 def test_left_out(replicas, tmp_path):
-    repo = js_repo(tmp_path)
+    repo = java_repo(tmp_path)
     updater = index(repo, tmp_path)
-    (repo / "extra.js").write_text("export function extra() {}\\n", encoding="utf-8")
+    (repo / "Extra.java").write_text("class Extra {}\\n", encoding="utf-8")
     with not_compared():
         updater.run()
     assert len(replicas) == 2
@@ -200,14 +205,14 @@ def test_left_out(replicas, tmp_path):
 
 
 def test_single_file(replicas, tmp_path):
-    repo = js_repo(tmp_path)
-    index(repo / "main.js", tmp_path)
+    repo = java_repo(tmp_path)
+    index(repo / "Main.java", tmp_path)
     assert replicas == []
 """
 
 NEVER_COMPARED = """
-def test_js_on_rust(replicas, tmp_path):
-    index(js_repo(tmp_path), tmp_path)
+def test_java_on_rust(replicas, tmp_path):
+    index(java_repo(tmp_path), tmp_path)
     assert replicas == []
 """
 
@@ -228,14 +233,14 @@ def planted(monkeypatch):
             ]
             for node in export["nodes"]:
                 if "File" in node["labels"]:
-                    node["properties"]["extension"] = ".jsx"
+                    node["properties"]["extension"] = ".jar"
         return export
 
     monkeypatch.setattr(engine_modes, "scratch_index", plant)
 
 
 def test_planted(planted, tmp_path):
-    index(js_repo(tmp_path), tmp_path)
+    index(java_repo(tmp_path), tmp_path)
 """
 
 # A pass that raises on a Python file, whose calls both engines leave to it:
@@ -257,7 +262,7 @@ def broken_calls(monkeypatch):
 
 
 def mixed_repo(tmp_path):
-    repo = js_repo(tmp_path)
+    repo = java_repo(tmp_path)
     (repo / "tool.py").write_text("def run():\\n    print()\\n", encoding="utf-8")
     return repo
 
@@ -284,7 +289,7 @@ def rust_raises(monkeypatch):
 
 
 def test_raising(rust_raises, tmp_path):
-    index(js_repo(tmp_path), tmp_path)
+    index(java_repo(tmp_path), tmp_path)
 """
 
 # A test that syncs after an edit, and one that re-ingests: the comparison
@@ -295,10 +300,7 @@ from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests import engine_modes
 
-EXTRA = (
-    "import { helper } from './main.js';\\n\\n"
-    "export function extra() { return helper(); }\\n"
-)
+EXTRA = "class Extra { static int extra() { return Main.helper(); } }\\n"
 
 
 @pytest.fixture
@@ -318,9 +320,9 @@ def planted_on_sync(monkeypatch):
 
 
 def test_synced(replicas, planted_on_sync, tmp_path):
-    repo = js_repo(tmp_path)
+    repo = java_repo(tmp_path)
     updater = index(repo, tmp_path)
-    (repo / "extra.js").write_text(EXTRA, encoding="utf-8")
+    (repo / "Extra.java").write_text(EXTRA, encoding="utf-8")
     updater.run()
     # The same files again leave nothing to do.
     updater.run()
@@ -328,7 +330,7 @@ def test_synced(replicas, planted_on_sync, tmp_path):
 
 
 def test_reingested(replicas, planted_on_sync, tmp_path):
-    repo = js_repo(tmp_path)
+    repo = java_repo(tmp_path)
     parsers, queries = load_parsers()
     with MemgraphIngestor(
         host="unused", port=0, dialect=get_dialect(DIALECT_SQLITE),
@@ -340,8 +342,8 @@ def test_reingested(replicas, planted_on_sync, tmp_path):
             skip_embeddings=True, state_dir=tmp_path / "state",
         )
         updater.run()
-        (repo / "extra.js").write_text(EXTRA, encoding="utf-8")
-        updater.reingest([repo / "extra.js"])
+        (repo / "Extra.java").write_text(EXTRA, encoding="utf-8")
+        updater.reingest([repo / "Extra.java"])
     assert len(replicas) == 4
 """
 
@@ -375,7 +377,7 @@ def test_writers_stood_in_for(handed_off, monkeypatch, tmp_path):
     writers = {name: MagicMock() for name in WRITERS}
     for name, writer in writers.items():
         monkeypatch.setattr(gu, name, writer)
-    index(js_repo(tmp_path), tmp_path)
+    index(java_repo(tmp_path), tmp_path)
     assert handed_off == [["files.txt", "index.txt"]] * 2
     for name, writer in writers.items():
         assert not writer.called, name
@@ -385,12 +387,12 @@ def test_no_grammar(replicas, tmp_path):
     parsers, queries = load_parsers()
     python = cs.SupportedLanguage.PYTHON
     updater = GraphUpdater(
-        ingestor=MagicMock(), repo_path=js_repo(tmp_path),
+        ingestor=MagicMock(), repo_path=java_repo(tmp_path),
         parsers={python: parsers[python]}, queries={python: queries[python]},
         skip_embeddings=True, state_dir=tmp_path / "state",
     )
     updater.run()
-    assert updater.rust_languages == cs.JS_TS_LANGUAGES | {cs.SupportedLanguage.GO}
+    assert updater.rust_languages == cs.RUST_ONLY_LANGUAGES | {cs.SupportedLanguage.JAVA}
     assert replicas == []
 """
 
@@ -421,7 +423,7 @@ def plant(edit):
 def drop_helper(handoffs, export):
     index = handoffs / "index.txt"
     lines = index.read_bytes().split(b"\\n")
-    kept = [line for line in lines if not line.startswith(b"definition\\trepo.main.helper\\t")]
+    kept = [line for line in lines if not line.startswith(b"definition\\trepo.Main.Main.helper()\\t")]
     index.write_bytes(b"\\n".join(kept))
     export["relationships"] = [
         rel for rel in export["relationships"] if rel["type"] != "CALLS"
@@ -444,22 +446,22 @@ order_planted = plant(swap_files)
 version_planted = plant(newer_version)
 
 
-def two_js_files(tmp_path):
-    repo = js_repo(tmp_path)
-    (repo / "zeta.js").write_text("export function zeta() {}\\n", encoding="utf-8")
+def two_java_files(tmp_path):
+    repo = java_repo(tmp_path)
+    (repo / "Zeta.java").write_text("class Zeta {}\\n", encoding="utf-8")
     return repo
 
 
 def test_index(index_planted, tmp_path):
-    index(js_repo(tmp_path), tmp_path)
+    index(java_repo(tmp_path), tmp_path)
 
 
 def test_order(order_planted, tmp_path):
-    index(two_js_files(tmp_path), tmp_path)
+    index(two_java_files(tmp_path), tmp_path)
 
 
 def test_version(version_planted, tmp_path):
-    index(js_repo(tmp_path), tmp_path)
+    index(java_repo(tmp_path), tmp_path)
 """
 
 # What a run sees of its selection in a session-scoped fixture, a
@@ -513,7 +515,7 @@ def test_marked(session_selection, module_selection, tmp_path):
     print(f"\\nPROBE marked-test {selection(tmp_path)}")
 """
 
-# JavaScript on Rust inside a broader-scoped fixture, with the scratch indexes
+# Java on Rust inside a broader-scoped fixture, with the scratch indexes
 # counted and, for `planted`, one edge dropped and one property changed on the
 # Rust side. Two tests use `planted`; one uses neither fixture.
 SCOPED_COMPARISON = """
@@ -529,13 +531,13 @@ def plant(original):
             ]
             for node in export["nodes"]:
                 if "File" in node["labels"]:
-                    node["properties"]["extension"] = ".jsx"
+                    node["properties"]["extension"] = ".jar"
         return export
 
     return planted
 
 
-def index_js_on_rust(tmp_path, plant_difference):
+def index_java_on_rust(tmp_path, plant_difference):
     made = []
     with pytest.MonkeyPatch.context() as mp:
         original = GraphUpdater.replica
@@ -547,18 +549,18 @@ def index_js_on_rust(tmp_path, plant_difference):
         mp.setattr(GraphUpdater, "replica", counted)
         if plant_difference:
             mp.setattr(engine_modes, "scratch_index", plant(engine_modes.scratch_index))
-        index(js_repo(tmp_path), tmp_path)
+        index(java_repo(tmp_path), tmp_path)
     return made
 
 
 @pytest.fixture(scope="{scope}")
 def equal(tmp_path_factory):
-    return index_js_on_rust(tmp_path_factory.mktemp("equal"), False)
+    return index_java_on_rust(tmp_path_factory.mktemp("equal"), False)
 
 
 @pytest.fixture(scope="{scope}")
 def planted(tmp_path_factory):
-    return index_js_on_rust(tmp_path_factory.mktemp("planted"), True)
+    return index_java_on_rust(tmp_path_factory.mktemp("planted"), True)
 
 
 def test_equal(equal):
@@ -579,12 +581,10 @@ def test_unrelated():
     pass
 """
 
-PLANTED_EDGE = (
-    '- E\tCALLS\tFunction\t"repo.main.main"\tFunction\t"repo.main.helper"\t{*}'
-)
+PLANTED_EDGE = '- E\tCALLS\tMethod\t"repo.Main.Main.main()"\tMethod\t"repo.Main.Main.helper()"\t{*}'
 PLANTED_NODE = (
-    '- N\tFile\t"<root>/main.js"\t{"extension":".js","name":"main.js","path":"main.js"}',
-    '+ N\tFile\t"<root>/main.js"\t{"extension":".jsx","name":"main.js","path":"main.js"}',
+    '- N\tFile\t"<root>/Main.java"\t{"extension":".java","name":"Main.java","path":"Main.java"}',
+    '+ N\tFile\t"<root>/Main.java"\t{"extension":".jar","name":"Main.java","path":"Main.java"}',
 )
 
 
@@ -609,13 +609,18 @@ def grammars() -> None:
     from codebase_rag.parser_loader import load_parsers
 
     parsers, _queries = load_parsers()
-    for language in (cs.SupportedLanguage.GO, cs.SupportedLanguage.JS):
+    for language in (cs.SupportedLanguage.GO, cs.SupportedLanguage.JAVA):
         if language not in parsers:
             pytest.skip(f"{language} parser not available")
 
 
 def _run(pytester: pytest.Pytester, *args: str) -> pytest.RunResult:
     return pytester.runpytest_subprocess(*PLUGIN, *args)
+
+
+def _compared(pytester: pytest.Pytester, *args: str) -> pytest.RunResult:
+    """A session in which Java is indexed on both engines."""
+    return _run(pytester, "--engine-preview", "java", *args)
 
 
 def _printed(result: pytest.RunResult, test: str) -> list[str]:
@@ -762,13 +767,13 @@ def test_an_invalid_marker_value_fails_its_test(
 def test_both_compares_only_what_has_moved(
     pytester: pytest.Pytester, clean_env: None, grammars: None
 ) -> None:
-    # Nothing asked for, Go, which Rust alone indexes, JavaScript on Rust and
-    # equal to itself, a repository with no file on Rust, one state compared
+    # Nothing asked for, Go and JavaScript, which Rust alone indexes, Java on
+    # Rust and equal to itself, a repository with no file on Rust, one state compared
     # once and an edited one again, a run left out and the next one compared,
     # and a single-file target: each of these passes with no report.
     pytester.makepyfile(INDEXING + COMPARISONS)
 
-    result = _run(pytester, "--engine-mode", "both")
+    result = _compared(pytester, "--engine-mode", "both")
 
     result.assert_outcomes(passed=7)
     assert not any("engines differ" in line for line in result.outlines)
@@ -780,7 +785,7 @@ def test_python_and_rust_modes_never_compare(
 ) -> None:
     pytester.makepyfile(INDEXING + NEVER_COMPARED)
 
-    result = _run(pytester, "--engine-mode", mode)
+    result = _compared(pytester, "--engine-mode", mode)
 
     result.assert_outcomes(passed=1)
 
@@ -795,14 +800,14 @@ def test_a_planted_difference_is_reported_as_exactly_its_lines(
     monkeypatch.setenv(engine_modes.PARITY_DIFF_DIR_ENV, str(diff_dir))
     pytester.makepyfile(INDEXING + PLANTED)
 
-    result = _run(pytester, "--engine-mode", "both")
+    result = _compared(pytester, "--engine-mode", "both")
 
     # The test's own run passed; the comparison fails it at teardown.
     result.assert_outcomes(passed=1, errors=1)
     report = _report(result)
     heading, files, index, graph, *diff = report
     assert fnmatch.fnmatch(
-        heading, "Python and Rust engines differ on *repo (javascript on Rust)"
+        heading, "Python and Rust engines differ on *repo (java on Rust)"
     )
     # The hand-offs, in pipeline order before the graph, agree.
     assert [files, index] == ["  files: same", "  index: same"]
@@ -850,7 +855,7 @@ def test_both_reports_the_hand_offs_before_the_graph_marking_the_first_differenc
 ) -> None:
     pytester.makepyfile(INDEXING + PLANTED_HANDOFFS)
 
-    result = _run(pytester, "--engine-mode", "both")
+    result = _compared(pytester, "--engine-mode", "both")
 
     result.assert_outcomes(passed=3, errors=3)
     reports = _reports(result)
@@ -860,7 +865,7 @@ def test_both_reports_the_hand_offs_before_the_graph_marking_the_first_differenc
     assert reports["test_index"][1:] == [
         "  files: same",
         "  index: 1 lines only on Python, 0 only on Rust  <- first difference",
-        '    - definition\trepo.main.helper\t{"label":"Function"}',
+        '    - definition\trepo.Main.Main.helper()\t{"label":"Method"}',
         "  graph: 1 lines only on Python, 0 only on Rust",
         reports["test_index"][-1],
     ]
@@ -870,8 +875,8 @@ def test_both_reports_the_hand_offs_before_the_graph_marking_the_first_differenc
     assert order[0] == (
         "  files: 1 lines only on Python, 1 only on Rust  <- first difference"
     )
-    assert fnmatch.fnmatch(order[1], '    + file\tzeta.js\t{"language":"javascript",*}')
-    assert fnmatch.fnmatch(order[2], '    - file\tzeta.js\t{"language":"javascript",*}')
+    assert fnmatch.fnmatch(order[1], '    + file\tZeta.java\t{"language":"java",*}')
+    assert fnmatch.fnmatch(order[2], '    - file\tZeta.java\t{"language":"java",*}')
     assert order[3:] == ["  index: same", "  graph: same"]
     # Another format version: its lines are not compared, its header names it.
     assert reports["test_version"][1:] == [
@@ -888,7 +893,7 @@ def test_a_failure_a_scratch_run_swallows_is_reported(
 ) -> None:
     pytester.makepyfile(INDEXING + SWALLOWED)
 
-    result = _run(pytester, "--engine-mode", "both")
+    result = _compared(pytester, "--engine-mode", "both")
 
     result.assert_outcomes(passed=1, errors=1)
     report = _report(result)
@@ -944,7 +949,7 @@ def test_swallowed_on_one_side(
 """
     pytester.makepyfile(INDEXING + SWALLOWED + gate)
 
-    result = _run(
+    result = _compared(
         pytester, "--engine-mode", "both", "-k", "swallowed_alike or one_side"
     )
 
@@ -963,7 +968,7 @@ def test_a_scratch_run_that_raises_is_reported_not_compared(
 ) -> None:
     pytester.makepyfile(INDEXING + RAISING)
 
-    result = _run(pytester, "--engine-mode", "both")
+    result = _compared(pytester, "--engine-mode", "both")
 
     # The test's own run returned; the scratch run's error is the report's.
     result.assert_outcomes(passed=1, errors=1)
@@ -988,7 +993,7 @@ def test_both_follows_a_sync_and_a_reingest_on_its_scratch_graphs(
     monkeypatch.setenv(engine_modes.PARITY_DIFF_DIR_ENV, str(diff_dir))
     pytester.makepyfile(INDEXING + FOLLOWED)
 
-    result = _run(pytester, "--engine-mode", "both")
+    result = _compared(pytester, "--engine-mode", "both")
 
     # Each first index is the same on both sides; the planted difference
     # shows on the run after it alone.
@@ -997,7 +1002,7 @@ def test_both_follows_a_sync_and_a_reingest_on_its_scratch_graphs(
     synced, reingested = reports["test_synced"], reports["test_reingested"]
     assert fnmatch.fnmatch(
         synced[0],
-        "Python and Rust engines differ on *repo (javascript on Rust) after a sync",
+        "Python and Rust engines differ on *repo (java on Rust) after a sync",
     )
     # A sync's plan is compared, its project index is not: Python's then
     # holds what it read back from the graph, the engine's a fresh index's.
@@ -1008,7 +1013,7 @@ def test_both_follows_a_sync_and_a_reingest_on_its_scratch_graphs(
     ]
     assert fnmatch.fnmatch(
         reingested[0],
-        "Python and Rust engines differ on *repo (javascript on Rust) after a re-ingest",
+        "Python and Rust engines differ on *repo (java on Rust) after a re-ingest",
     )
     assert reingested[1:4] == [
         "  files: not compared",
@@ -1025,7 +1030,7 @@ def test_both_follows_a_sync_and_a_reingest_on_its_scratch_graphs(
         / "files.txt"
     ).read_text(encoding="utf-8")
     assert [line for line in plan.splitlines() if line.startswith("reparse")] == [
-        'reparse\textra.js\t{"reason":"new"}',
+        'reparse\tExtra.java\t{"reason":"new"}',
     ]
 
 
@@ -1034,7 +1039,7 @@ def test_the_comparison_leaves_hand_off_stand_ins_and_grammarless_runs_alone(
 ) -> None:
     pytester.makepyfile(INDEXING + UNDISTURBED)
 
-    result = _run(pytester, "--engine-mode", "both")
+    result = _compared(pytester, "--engine-mode", "both")
 
     result.assert_outcomes(passed=2)
 
@@ -1082,7 +1087,7 @@ def test_both_compares_a_broader_scoped_fixtures_run_and_reports_on_its_tests(
 ) -> None:
     pytester.makepyfile(INDEXING + SCOPED_COMPARISON.replace("{scope}", scope))
 
-    result = _run(pytester, "--engine-mode", "both")
+    result = _compared(pytester, "--engine-mode", "both")
 
     # Each test that uses the fixture fails at teardown with the report; the
     # tests that do not pass.
@@ -1104,7 +1109,7 @@ def test_both_compares_a_broader_scoped_fixtures_run_and_reports_on_its_tests(
     report = _report(result)
     heading, files, index, graph, *diff = report
     assert fnmatch.fnmatch(
-        heading, "Python and Rust engines differ on *repo (javascript on Rust)"
+        heading, "Python and Rust engines differ on *repo (java on Rust)"
     )
     assert [files, index] == ["  files: same", "  index: same"]
     assert graph == (

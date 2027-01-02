@@ -1,0 +1,51 @@
+> tools/call find_path {"sink": "attrs.src.attr._make._ClassBuilder.build_class", "source": "attrs.src.attr._next_gen.define"}
+isError: false
+--- text
+{
+  "found": true,
+  "source": "attrs.src.attr._next_gen.define",
+  "sink": "attrs.src.attr._make._ClassBuilder.build_class",
+  "length": 5,
+  "hops": [
+    {
+      "source": "attrs.src.attr._next_gen.define",
+      "target": "attrs.src.attr._next_gen.define.wrap",
+      "relationship": "CALLS",
+      "path": "src/attr/_next_gen.py",
+      "line": 409,
+      "col": 11
+    },
+    {
+      "source": "attrs.src.attr._next_gen.define.wrap",
+      "target": "attrs.src.attr._next_gen.define.do_it",
+      "relationship": "CALLS",
+      "path": "src/attr/_next_gen.py",
+      "line": 397,
+      "col": 19
+    },
+    {
+      "source": "attrs.src.attr._next_gen.define.do_it",
+      "target": "attrs.src.attr._make.attrs",
+      "relationship": "CALLS",
+      "path": "src/attr/_next_gen.py",
+      "line": 346,
+      "col": 15
+    },
+    {
+      "source": "attrs.src.attr._make.attrs",
+      "target": "attrs.src.attr._make.attrs.wrap",
+      "relationship": "CALLS",
+      "path": "src/attr/_make.py",
+      "line": 1528,
+      "col": 11
+    },
+    {
+      "source": "attrs.src.attr._make.attrs.wrap",
+      "target": "attrs.src.attr._make._ClassBuilder.build_class",
+      "relationship": "CALLS",
+      "path": "src/attr/_make.py",
+      "line": 1521,
+      "col": 23
+    }
+  ]
+}

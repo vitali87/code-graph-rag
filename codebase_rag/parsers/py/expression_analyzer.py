@@ -2,20 +2,20 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING
 
 from loguru import logger
 from tree_sitter import Node
 
 from ... import constants as cs
-from ...decorators import recursion_guard
 from ...types_defs import FunctionRegistryTrieProtocol, NodeType, SimpleNameLookup
 from ...utils import qn_markers
 from ..enum_variants import declared_variants, is_python_enum
 from ..import_processor import ImportProcessor
 from ..utils import follow_reexports, module_qn_for_entity, safe_decode_text
+from .answers import Answers
 from .utils import (
-    AssignmentScope,
     assignment_scope,
     class_object_target,
     module_assigns_name,
@@ -125,8 +125,7 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
     ast_cache: ASTCacheProtocol
 
     _enum_members: dict[str, frozenset[str]]
-    _method_return_type_cache: dict[str, str | None]
-    _self_assignment_cache: dict[AssignmentScope, dict[str, str] | None]
+    _answers: Answers
 
     def enum_class(self, owner: Node, module_qn: str) -> str | None:
         name = safe_decode_text(owner)
@@ -401,18 +400,32 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
     def _extract_full_method_call(self, attr_node: Node) -> str | None:
         return safe_decode_text(attr_node) if attr_node.text else None
 
-    @recursion_guard(
-        key_func=lambda self, method_call, module_qn, *_, **__: (
-            f"{module_qn}:{method_call}"
-        ),
-        guard_name=cs.ATTR_TYPE_INFERENCE_IN_PROGRESS,
-    )
     def _infer_method_call_return_type(
         self,
         method_call: str,
         module_qn: str,
         local_var_types: dict[str, str] | None = None,
         scope: Node | None = None,
+    ) -> str | None:
+        # `x = x.next()` types `x` from a text that asks for `x` again.
+        texts = self._answers.texts
+        text = f"{module_qn}:{method_call}"
+        if text in texts:
+            return None
+        texts.add(text)
+        try:
+            return self._called_return_type(
+                method_call, module_qn, local_var_types, scope
+            )
+        finally:
+            texts.discard(text)
+
+    def _called_return_type(
+        self,
+        method_call: str,
+        module_qn: str,
+        local_var_types: dict[str, str] | None,
+        scope: Node | None,
     ) -> str | None:
         if cs.SEPARATOR_DOT in method_call and self._is_method_chain(method_call):
             return self._infer_chained_call_return_type_fixed(
@@ -590,18 +603,19 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             stack.extend((child, True) for child in reversed(node.children))
         return found
 
-    @recursion_guard(
-        key_func=lambda self, fn_qn, fn_node=None: fn_qn,
-        guard_name=cs.ATTR_TYPE_INFERENCE_IN_PROGRESS,
-    )
     def _get_function_return_type_from_ast(
         self, fn_qn: str, fn_node: Node | None = None
     ) -> str | None:
         # `fn_node` is passed for an `@line` variant, whose qn names no
         # definition the by-name lookup can find.
-        if fn_qn in self._method_return_type_cache:
-            return self._method_return_type_cache[fn_qn]
+        return self._answers.type_of(
+            (cs.PyTypeQuestion.FUNCTION, fn_qn),
+            partial(self._read_function_return_type, fn_qn, fn_node),
+        )
 
+    def _read_function_return_type(
+        self, fn_qn: str, fn_node: Node | None
+    ) -> str | None:
         fn_module_qn = fn_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
         if fn_node is None:
             fn_node = self._find_function_ast_node(fn_qn)
@@ -614,7 +628,6 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             # Resolve a bare class name in the FACTORY's module scope before it
             # crosses into a caller module where the class is not imported.
             result = self._resolve_class_name(result, fn_module_qn) or result
-        self._method_return_type_cache[fn_qn] = result
         return result
 
     def _is_method_chain(self, call_name: str) -> bool:
@@ -764,14 +777,13 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             return resolved
         return self._resolve_class_name(inferred, module_qn) or inferred
 
-    @recursion_guard(
-        key_func=lambda self, method_qn: method_qn,
-        guard_name=cs.ATTR_TYPE_INFERENCE_IN_PROGRESS,
-    )
     def _get_method_return_type_from_ast(self, method_qn: str) -> str | None:
-        if method_qn in self._method_return_type_cache:
-            return self._method_return_type_cache[method_qn]
+        return self._answers.type_of(
+            (cs.PyTypeQuestion.METHOD, method_qn),
+            partial(self._read_method_return_type, method_qn),
+        )
 
+    def _read_method_return_type(self, method_qn: str) -> str | None:
         method_node = self._find_method_ast_node(method_qn)
         result = (
             self._analyze_method_return_statements(method_node, method_qn)
@@ -786,7 +798,6 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             # same-named class elsewhere can answer instead.
             declaring_module = method_qn.rsplit(cs.SEPARATOR_DOT, 2)[0]
             result = self._resolve_class_name(result, declaring_module) or result
-        self._method_return_type_cache[method_qn] = result
         return result
 
     def _infer_method_return_type(
@@ -955,19 +966,11 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
             if language != cs.SupportedLanguage.PYTHON:
                 return None
 
-            cache_key = assignment_scope(root_node, module_qn)
-            if cache_key in self._self_assignment_cache:
-                instance_vars = self._self_assignment_cache[cache_key]
-            else:
-                instance_vars = {}
-                self._analyze_self_assignments(root_node, instance_vars, module_qn)
-                self._self_assignment_cache[cache_key] = instance_vars or None
-
-            if not instance_vars:
-                return None
-
-            full_attr_name = f"{cs.PY_SELF_PREFIX}{attribute_name}"
-            return instance_vars.get(full_attr_name)
+            instance_vars = self._answers.types_of(
+                (cs.PyTypeQuestion.ASSIGNED, *assignment_scope(root_node, module_qn)),
+                partial(self._read_self_assignments, root_node, module_qn),
+            )
+            return instance_vars.get(f"{cs.PY_SELF_PREFIX}{attribute_name}")
 
         except Exception as e:
             logger.debug(
@@ -976,6 +979,11 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
                 error=e,
             )
             return None
+
+    def _read_self_assignments(self, root: Node, module_qn: str) -> dict[str, str]:
+        instance_vars: dict[str, str] = {}
+        self._analyze_self_assignments(root, instance_vars, module_qn)
+        return instance_vars
 
     def _find_class_in_scope(self, class_name: str, module_qn: str) -> str | None:
         local_class_qn = f"{module_qn}{cs.SEPARATOR_DOT}{class_name}"
