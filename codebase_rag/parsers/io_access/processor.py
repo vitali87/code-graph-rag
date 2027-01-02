@@ -77,6 +77,7 @@ from .py_handles import (
     inline_python_handle,
     python_bindings_from_node,
     python_http_method,
+    python_receiver_handles,
     python_request_binding,
     python_sends_body,
     python_stream_targets,
@@ -128,6 +129,9 @@ _DART_BINDING_TYPES = frozenset(
 _PY_BINDING_NODES = frozenset(
     {cs.TS_PY_ASSIGNMENT, cs.TS_PY_NAMED_EXPRESSION, cs.TS_PY_AS_PATTERN}
 )
+# A node of the Python walk: whether it is a binding to apply after its
+# children, and for one, its receiver's handles from before they ran.
+type _PyWalkItem = tuple[bool, Node, Mapping[str, Collection[HandleBinding]] | None]
 _PY_BRANCH_HEADER_FIELDS: dict[str, str] = {
     cs.TS_PY_WHILE_STATEMENT: cs.TS_FIELD_CONDITION,
     cs.TS_PY_FOR_STATEMENT: cs.TS_FIELD_RIGHT,
@@ -463,11 +467,11 @@ class IOAccessProcessor:
         # with an isolated handle map (Greptile P1, #4045). Bindings apply in
         # post-order so `(p := Path(p.read_text()))` evaluates its RHS against
         # the previous handle before replacing it (Codex P2, #4045).
-        stack: list[tuple[bool, Node]] = [(False, node) for node in reversed(seeds)]
+        stack: list[_PyWalkItem] = [(False, node, None) for node in reversed(seeds)]
         while stack:
-            bind_after, node = stack.pop()
+            bind_after, node, receiver = stack.pop()
             if bind_after:
-                self._apply_py_binding(node, ctx, handles)
+                self._apply_py_binding(node, ctx, handles, receiver)
             else:
                 self._step_py_node(node, ctx, handles, locally_assigned, breaks, stack)
 
@@ -478,11 +482,12 @@ class IOAccessProcessor:
         handles: HandleEnv,
         locally_assigned: set[str],
         breaks: list[HandleEnv] | None,
-        stack: list[tuple[bool, Node]],
+        stack: list[_PyWalkItem],
     ) -> None:
         if node.type in PY_SCOPE_BOUNDARIES:
             stack.extend(
-                (False, child) for child in reversed(definition_header_nodes(node))
+                (False, child, None)
+                for child in reversed(definition_header_nodes(node))
             )
             return
         if node.type == cs.TS_PY_BREAK_STATEMENT:
@@ -496,7 +501,8 @@ class IOAccessProcessor:
             self._walk_py_branch(node, ctx, handles, locally_assigned, breaks)
             return
         if node.type in _PY_BINDING_NODES:
-            stack.append((True, node))
+            # The receiver as the call reads it, before its arguments run.
+            stack.append((True, node, python_receiver_handles(node, handles.mapping)))
         elif node.type == cs.TS_PY_CALL:
             self._emit_call(
                 node,
@@ -514,7 +520,7 @@ class IOAccessProcessor:
                 ctx.caller_node,
                 locally_assigned,
             )
-        stack.extend((False, child) for child in reversed(node.children))
+        stack.extend((False, child, None) for child in reversed(node.children))
 
     def _walk_py_if(
         self,
@@ -660,9 +666,13 @@ class IOAccessProcessor:
         node: Node,
         ctx: _PyScopeCtx,
         handles: HandleEnv,
+        receiver: Mapping[str, Collection[HandleBinding]] | None = None,
     ) -> None:
         bound = python_bindings_from_node(
-            node, ctx.import_map, ctx.ctor_by_name, handles.mapping
+            node,
+            ctx.import_map,
+            ctx.ctor_by_name,
+            handles.mapping if receiver is None else receiver,
         )
         if bound is None:
             return
