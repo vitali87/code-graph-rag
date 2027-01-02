@@ -29,7 +29,7 @@
 //! instead, `MOST_ENTERED` names in or `DEEPEST` walks deep, and the name
 //! stays as it was asked.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::bindings::ImportTables;
 use super::runtime::{RuntimeExports, Value};
@@ -145,6 +145,12 @@ struct Bindings {
     exported: Option<HashSet<String>>,
     /// Its import map by where each name was bound last.
     imports: Scan<String>,
+    /// The line of the statement that bound each of them last, and whether it
+    /// does not run with the module (`_import_sites`).
+    sites: HashMap<String, (usize, bool)>,
+    /// Every target of a name two imports bind apart
+    /// (`python_import_rebinds`).
+    rebinds: HashMap<String, BTreeSet<String>>,
     /// What its names hold once it has run, or its import map in its own
     /// order where that is not known.
     runtime: Result<Runtime, Scan<String>>,
@@ -155,7 +161,13 @@ struct Bindings {
 
 impl Bindings {
     fn new(file: &PythonFile, is_module: bool) -> Bindings {
-        let ImportTables { mapping, order, .. } = &file.bindings;
+        let ImportTables {
+            mapping,
+            order,
+            sites,
+            rebinds,
+            ..
+        } = &file.bindings;
         let in_order = match order {
             None => mapping.clone(),
             Some(order) => {
@@ -177,6 +189,12 @@ impl Bindings {
                 .as_ref()
                 .map(|exported| exported.iter().cloned().collect()),
             imports: Scan::new(in_order),
+            sites: mapping
+                .iter()
+                .zip(sites)
+                .map(|((name, _), site)| (name.clone(), (site.at.0, site.scope.is_some())))
+                .collect(),
+            rebinds: rebinds.iter().cloned().collect(),
             runtime: runtime.ok_or_else(|| Scan::new(mapping.clone())),
             is_module,
         }
@@ -221,6 +239,25 @@ impl Tables {
         let imports = &self.modules.get(module_qn)?.imports;
         let at = *imports.places.get(name)?;
         Some(&imports.bound[at].1)
+    }
+
+    /// Where the statement that binds `name` in `module_qn` last stands, its
+    /// line, and whether it does not run with the module.
+    pub fn import_site(&self, module_qn: &str, name: &str) -> Option<(usize, bool)> {
+        self.modules.get(module_qn)?.sites.get(name).copied()
+    }
+
+    /// The names two imports of `module_qn` bind apart, each with its targets.
+    pub fn rebound(&self, module_qn: &str) -> Option<&HashMap<String, BTreeSet<String>>> {
+        self.modules
+            .get(module_qn)
+            .map(|bindings| &bindings.rebinds)
+    }
+
+    /// Whether the `__all__` of `module_qn` lists `name`; None where it does
+    /// not spell one out.
+    pub fn lists(&self, module_qn: &str, name: &str) -> Option<bool> {
+        self.modules.get(module_qn)?.lists(name)
     }
 
     /// `python_star_sources`: the modules `module_qn` star-imports, the last

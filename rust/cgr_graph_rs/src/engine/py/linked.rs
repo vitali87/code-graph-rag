@@ -9,6 +9,7 @@ use std::sync::Arc;
 use super::fold::{Base, PythonIndex};
 use super::props::NON_METHOD_MEMBERS;
 use super::reexports::Tables;
+use super::resolve::Layout;
 use super::{Claim, PythonFile};
 use crate::engine::base_search::Others;
 use crate::engine::go::props::Value;
@@ -18,6 +19,9 @@ use crate::engine::read::Sources;
 /// What the run that made the fold knows besides it.
 pub struct Run {
     pub root: PathBuf,
+    pub project_name: String,
+    /// Where the project keeps its packages.
+    pub layout: Layout,
     /// The bytes the run read itself, by their path from the root.
     pub sources: Arc<Sources>,
     /// The text of the standard library's table.
@@ -26,6 +30,8 @@ pub struct Run {
 
 pub struct Linked {
     pub root: PathBuf,
+    pub project_name: String,
+    pub layout: Layout,
     pub sources: Arc<Sources>,
     pub library: String,
     /// The modules of every claim, and the definitions of Python's.
@@ -73,6 +79,8 @@ impl Linked {
         }
         let linked = Linked {
             root: run.root,
+            project_name: run.project_name,
+            layout: run.layout,
             sources: run.sources,
             library: run.library,
             index: fold.index,

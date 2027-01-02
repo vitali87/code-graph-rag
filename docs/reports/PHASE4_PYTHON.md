@@ -1777,7 +1777,31 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      order that changed from run to run, a context manager under a star import
      was looked up without the module's rules for stars, one byte that is not
      UTF-8 lost a function all its types, and so did a comma too many in its
-     type parameters. *Tests:* itsdangerous's,
+     type parameters.
+   - What a name means where it stands (#PRNUM): which import binds it there
+     (`CallResolver._py_scope_visible_import`), which definitions it may be
+     where no one import does for sure (`_py_possible_import_targets`), and
+     where an imported name leads (`_resolve_python_direct_target`). Python
+     reads this off `ast`'s nodes. The engine has no CPython to parse with, so
+     it makes its own nodes from cgr's grammar (`engine::py::statements`), and
+     Python now makes the same ones for a file `ast.parse` refuses: in Python
+     2 code, a notebook and a file being edited, an import counts from where it
+     stands, which until now only a file Python could parse had. The engine
+     finds the statements that bind a name by the name, and not by walking the
+     module for each call (`engine::py::visible`, asked through
+     `Engine.python_imports`). Nothing calls it yet but the tests.
+     *Tests:* `test_python_grammar_ast.py` holds the nodes made from the
+     grammar to those of `ast`, on each kind of statement and on cgr's own
+     files. `test_python_engine_imports.py` asks the engine what the call pass
+     asked while Python indexed, and about names drawn at random places, on
+     written sources whose answers are spelled out, the snippets of the suite,
+     generated files that import, bind and drop a few names over and over, and
+     damaged ones. The `python_types` fuzz target asks about the names of any
+     bytes. By hand, the answers are the same on django (253,000 questions),
+     Superset (75,000), attrs and itsdangerous, and on damaged copies of the
+     last three; django's take 2.1 seconds on four cores and 32 in Python.
+
+   *Tests of the whole step:* itsdangerous's,
    attrs's and cJSON's graphs and answers on the preview equal the
    recorded ones, with Jedi off; `compare` with Jedi on; the preview count
    posted.

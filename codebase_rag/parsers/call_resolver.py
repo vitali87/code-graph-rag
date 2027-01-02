@@ -4500,7 +4500,11 @@ class CallResolver:
         )
 
     def python_import_at(
-        self, module_qn: str, name: str, caller_qn: str | None, call_point: int
+        self,
+        module_qn: str,
+        name: str,
+        caller_qn: str | None,
+        call_point: int | None,
     ) -> str | None:
         """What an import binds `name` to where a call stands. The import map
         holds one target per name for the whole file, which may be another
@@ -4513,7 +4517,11 @@ class CallResolver:
         return target if kind in ("local_import", "module_import") else None
 
     def python_class_at(
-        self, module_qn: str, written: str, caller_qn: str | None, call_point: int
+        self,
+        module_qn: str,
+        written: str,
+        caller_qn: str | None,
+        call_point: int | None,
     ) -> str | None:
         """The indexed class `Store` or `pkg.Store` names where a call stands.
         A name no import binds is the module's own: a foreign or unbound one
@@ -8148,6 +8156,22 @@ class CallResolver:
             call_name, caller_qn, module_qn, cs.SupportedLanguage.PYTHON
         ):
             return None
+        candidates = self._py_possible_import_targets(
+            call_name, module_qn, caller_qn, call_point
+        )
+        if candidates is None:
+            return None
+        return tuple((self.function_registry[qn], qn) for qn in candidates)
+
+    def _py_possible_import_targets(
+        self,
+        call_name: str,
+        module_qn: str,
+        caller_qn: str | None,
+        call_point: int | None = None,
+    ) -> list[str] | None:
+        """Every definition `call_name` may be where a call stands, sorted;
+        None where one import decides, or where there is nothing to say."""
         entries, entry_unresolved = self._py_ambiguous_entries(
             call_name, module_qn, caller_qn, call_point
         )
@@ -8162,7 +8186,7 @@ class CallResolver:
             candidates == {own_def} and entries == [own_def] and not entry_unresolved
         ):
             return None
-        return tuple((self.function_registry[qn], qn) for qn in sorted(candidates))
+        return sorted(candidates)
 
     @staticmethod
     def _import_site_line(module_sites: Mapping[str, object], key: str) -> int | None:

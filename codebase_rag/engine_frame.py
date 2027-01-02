@@ -656,6 +656,12 @@ type RawJsTsTables = tuple[
 # `Engine.python_local_types`: a caller of a Python file by its node's start
 # byte, end byte and kind, and the class whose method it is.
 type RawPythonCaller = tuple[int, int, str, str | None]
+# `Engine.python_imports`: a name as a call asks for it, `PythonNameAsked`'s
+# fields, and what it means there, `PythonNameMeaning`'s.
+type RawPythonNameAsked = tuple[str, str, str | None, int | None, bool]
+type RawPythonNameMeaning = tuple[
+    str, str | None, list[str] | None, str | None, str | None, bool
+]
 # `Engine.js_ts_local_types`: a caller of a JS/TS file by its node's start
 # byte, end byte and kind; and its variables' types, with where they hold
 # another, `(start byte, end byte, variable, type)`.
@@ -1161,6 +1167,15 @@ class Engine(Protocol):
         linked: PythonLinkedHandle,
         callers: Sequence[tuple[str, Sequence[RawPythonCaller]]],
     ) -> list[list[dict[str, str] | None]]: ...
+
+    # What each name of `asked` means where it stands, and the definition each
+    # name of `imported`, which an import has, leads to.
+    def python_imports(
+        self,
+        linked: PythonLinkedHandle,
+        asked: Sequence[RawPythonNameAsked],
+        imported: Sequence[str],
+    ) -> tuple[list[RawPythonNameMeaning], list[str | None]]: ...
 
     # The types of the variables of JS/TS callers (phase 4, step 7), each
     # module's in the order asked, None for a caller its file does not hold;
