@@ -822,6 +822,48 @@ def cast_type(func: Node) -> str | None:
     return _type_argument(template, 0) if name.strip() in cs.CPP_CASTS else None
 
 
+def called_template(callee: Node | None) -> Node | None:
+    """The `make<int>` a callee ends in, as `Json::make<int>` does."""
+    while callee is not None:
+        match callee.type:
+            case cs.TS_CPP_TEMPLATE_FUNCTION | cs.CppNodeType.TEMPLATE_METHOD:
+                return callee
+            case cs.CppNodeType.QUALIFIED_IDENTIFIER:
+                callee = callee.child_by_field_name(cs.FIELD_NAME)
+            case cs.TS_CPP_FIELD_EXPRESSION:
+                callee = callee.child_by_field_name(cs.FIELD_FIELD)
+            case cs.CppNodeType.DEPENDENT_NAME:
+                # `template make<int>`
+                callee = next(iter(callee.named_children), None)
+            case _:
+                return None
+    return None
+
+
+def _is_comparison(template: Node) -> bool:
+    # `low < a || b > (high)` parses as a call of `low<a || b>`.
+    arguments = template.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
+    return arguments is not None and any(
+        safe_decode_text(argument.child_by_field_name(cs.FIELD_OPERATOR))
+        in cs.CPP_LOGICAL_OPERATORS
+        for argument in arguments.named_children
+        if argument.type == cs.TS_CPP_BINARY_EXPRESSION
+    )
+
+
+def callee_name(callee: Node | None) -> str | None:
+    """`Json::make` for `Json::make<int>`, `put` for `template put<int>`, and
+    None for a cast or a comparison, which name no function."""
+    if callee is None or (template := called_template(callee)) is None:
+        return safe_decode_text(callee)
+    written = safe_decode_text(callee) or ""
+    before = written.removesuffix(safe_decode_text(template) or "")
+    scope, colons, _ = before.rpartition(cs.SEPARATOR_DOUBLE_COLON)
+    bare = safe_decode_text(template.child_by_field_name(cs.FIELD_NAME))
+    name = f"{scope}{colons}{bare}"
+    return None if name in cs.CPP_CASTS or _is_comparison(template) else name
+
+
 def extract_return_type_name(func_node: Node) -> str | None:
     # The qualified class path a C++ function/method returns, for chained-call
     # typing (`parser(...).parse(...)`). Unwraps a template_declaration to the

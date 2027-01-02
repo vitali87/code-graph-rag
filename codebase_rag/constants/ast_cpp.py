@@ -39,6 +39,7 @@ class CppNodeType(StrEnum):
     FIELD_INITIALIZER_LIST = "field_initializer_list"
     FIELD_INITIALIZER = "field_initializer"
     TEMPLATE_METHOD = "template_method"
+    DEPENDENT_NAME = "dependent_name"
     QUALIFIED_IDENTIFIER = "qualified_identifier"
     OPERATOR_NAME = "operator_name"
     DESTRUCTOR_NAME = "destructor_name"
@@ -204,6 +205,7 @@ CPP_CASTS = frozenset(
         "std::any_cast",
     }
 )
+CPP_LOGICAL_OPERATORS = frozenset({"&&", "||", "and", "or"})
 CPP_SMART_GET = "get"
 CPP_WEAK_LOCK = "lock"
 CPP_MEMBER_ARROW = "->"

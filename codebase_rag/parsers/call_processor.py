@@ -136,6 +136,7 @@ from .utils import (
     python_parameter_names,
     safe_decode_text,
     sorted_captures,
+    strip_angle_type_arguments,
     unparenthesized,
     written_simple_name,
 )
@@ -4944,12 +4945,13 @@ class CallProcessor:
                 cs.TS_IDENTIFIER
                 | cs.TS_ATTRIBUTE
                 | cs.TS_MEMBER_EXPRESSION
-                | cs.CppNodeType.QUALIFIED_IDENTIFIER
                 | cs.TS_SCOPED_IDENTIFIER
                 | cs.TS_PHP_NAME
             ):
                 if func_child.text is not None:
                     return decode_node_text(func_child.text)
+            case cs.TS_CPP_TEMPLATE_FUNCTION | cs.CppNodeType.QUALIFIED_IDENTIFIER:
+                return cpp_utils.callee_name(func_child)
             case cs.TS_GENERIC_FUNCTION:
                 # turbofish: unwrap to the underlying callee identifier
                 inner = func_child.child_by_field_name(cs.TS_FIELD_FUNCTION)
@@ -4994,9 +4996,9 @@ class CallProcessor:
 
     @staticmethod
     def _cpp_field_call_name(func_child: Node) -> str | None:
-        field_node = func_child.child_by_field_name(cs.FIELD_FIELD)
-        if field_node and field_node.text:
-            method = decode_node_text(field_node.text)
+        if method := cpp_utils.callee_name(
+            func_child.child_by_field_name(cs.FIELD_FIELD)
+        ):
             # Prepend a simple-identifier receiver (`obj->m`/`obj.m`
             # -> `obj.m`) so the resolver can map obj to its type and
             # bind the correct class method; a `.`-joined two-part name
@@ -6913,7 +6915,10 @@ class CallProcessor:
                 ctx, call_node, call_name, call_var_types
             )
 
-        if ctx.is_cpp:
+        # Of the methods of its name, `x.get<int>()` can only run a template.
+        if ctx.is_cpp and not cpp_utils.called_template(
+            call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        ):
             self._emit_cpp_template_dispatch(ctx, call_name, call_var_types)
 
         if (
@@ -7688,7 +7693,9 @@ class CallProcessor:
         """The member a C++ call names on an element, a smart pointer's
         object or a factory's result."""
         member = _cpp_member_access(call_node)
-        method = member and safe_decode_text(member.child_by_field_name(cs.FIELD_FIELD))
+        method = member and cpp_utils.callee_name(
+            member.child_by_field_name(cs.FIELD_FIELD)
+        )
         if member is None or not method:
             return False, None
         owner = projected_receiver(
@@ -7708,7 +7715,9 @@ class CallProcessor:
         callee_info: tuple[str, str] | None,
     ) -> tuple[str, str] | None:
         member = _cpp_member_access(call_node)
-        name = member and safe_decode_text(member.child_by_field_name(cs.FIELD_FIELD))
+        name = member and cpp_utils.callee_name(
+            member.child_by_field_name(cs.FIELD_FIELD)
+        )
         if callee_info and member and name and self._is_cpp_name_guess(callee_info):
             return self._resolver.cpp_member_callee(
                 name,
@@ -7717,12 +7726,51 @@ class CallProcessor:
                 callee_info,
                 self._cpp_this_class(ctx) if _is_this_receiver(member) else None,
             )
+        func = call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        if (
+            func is not None
+            and func.type == cs.CppNodeType.QUALIFIED_IDENTIFIER
+            and cpp_utils.called_template(func)
+            and (callee_info is None or self._is_cpp_name_guess(callee_info))
+        ):
+            # `std::max<int>(a, b)` is not the `max` of a class in the project.
+            callee_info = self._cpp_scoped_callee(ctx, func)
         return self._resolver.cpp_namespace_callee(
             call_node,
             ctx.module_qn,
             callee_info,
             partial(self._any_overload_accepts, ctx, call_node),
         )
+
+    def _cpp_scoped_callee(
+        self, ctx: _CallScanContext, func: Node
+    ) -> tuple[str, str] | None:
+        """The function a call's written scope leads to: `Box.make` for
+        `Box<int>::make<int>(1)`."""
+        target = self._cpp_scoped_target(
+            strip_angle_type_arguments(
+                cpp_utils.callee_name(func) or "", strip_whitespace=True
+            ),
+            cpp_utils.extract_namespace_path(func),
+            ctx.module_qn,
+            ctx.caller_qn,
+        )
+        if target is None:
+            return None
+        self._resolver.last_verdict = cs.EdgeResolution.EXACT
+        return self._resolver.function_registry[target], target
+
+    def _cpp_specialized(self, call_node: Node, callee_qn: str) -> str:
+        """`Conf.get<int>` for a call `get<int>` of `Conf.get`, where the
+        project specializes it."""
+        template = cpp_utils.called_template(
+            call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
+        )
+        if template is None:
+            return callee_qn
+        scope = callee_qn.rpartition(cs.SEPARATOR_DOT)[0]
+        qn = f"{scope}{cs.SEPARATOR_DOT}{cpp_utils.type_name_text(template)}"
+        return qn if qn in self._resolver.function_registry else callee_qn
 
     def _is_cpp_name_guess(self, callee_info: tuple[str, str]) -> bool:
         # Bound by its name alone: a free function, or a method no receiver
@@ -8826,6 +8874,8 @@ class CallProcessor:
         callee_info: tuple[str, str],
     ) -> None:
         callee_type, callee_qn = self._own_family_callee(callee_info)
+        if ctx.is_cpp:
+            callee_qn = self._cpp_specialized(call_node, callee_qn)
         defined_qn = self._defined_qn(callee_qn)
 
         if ctx.language == cs.SupportedLanguage.CSHARP:
@@ -9016,7 +9066,9 @@ class CallProcessor:
         # it does not (dataclass/NamedTuple/pydantic), INSTANTIATES is
         # the only edge.
         if ctx.language in cs.C_FAMILY_LANGUAGES:
-            callee_qn = self._cpp_constructed_class(ctx, call_name, callee_qn)
+            callee_qn = self._cpp_specialized(
+                call_node, self._cpp_constructed_class(ctx, call_name, callee_qn)
+            )
         redirected = self._redirect_construction(
             ctx,
             callee_qn,
