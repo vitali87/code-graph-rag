@@ -14,6 +14,7 @@ use super::extract::{
     body_captures, extract, object_member_marks, Captures, Extracted, FileWrites, Kind, Names,
 };
 use super::extras::{mark_exported, natural_qn, PrototypeLink};
+use super::facts::Groups;
 use super::loader::LocalBindings;
 use super::parents::ParentRef;
 use super::*;
@@ -40,12 +41,16 @@ fn parse(grammar: Grammar, source: &str) -> Tree {
 
 /// Everything the extraction reads of `source`.
 fn extracted(grammar: Grammar, source: &str) -> Extracted {
+    extracted_for(Groups::default(), grammar, source)
+}
+
+fn extracted_for(groups: Groups, grammar: Grammar, source: &str) -> Extracted {
     let tree = parse(grammar, source);
     let trees = rules();
     let walk = WalkRules {
         trees: &trees,
         interface: None,
-        groups: Default::default(),
+        groups,
     };
     extract(
         tree.root_node(),
@@ -1794,4 +1799,24 @@ fn an_aliased_scheme_is_one_no_external_scheme_names() {
     assert!(!has_aliased_scheme("@scope/pkg"));
     assert!(!has_aliased_scheme("./a:b"));
     assert!(!has_aliased_scheme("1x:y"));
+}
+
+#[test]
+fn a_class_in_a_function_s_body_registers_no_method_when_none_is_asked_for() {
+    let source = "class Outer {\n  own() { class Local { dropped() {} } }\n\
+        \x20 static Inner = class { kept() {} };\n}\n\
+        const f = () => { class Local { dropped() {} } };\n";
+    let groups = Groups {
+        no_local_methods: true,
+        ..Groups::default()
+    };
+
+    let methods: Vec<String> = extracted_for(groups, Grammar::TypeScript, source)
+        .rows
+        .into_iter()
+        .filter(|row| row.label == "Method")
+        .map(|row| row.qualified_name)
+        .collect();
+
+    assert_eq!(methods, ["proj.m.Outer.own", "proj.m.Outer.Inner.kept"]);
 }

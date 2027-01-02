@@ -899,6 +899,7 @@ class Engine(Protocol):
         fields: bool = False,
         variants: bool = False,
         constant_limit: int | None = None,
+        no_local_methods: bool = False,
     ) -> tuple[JsTsReadHandle, list[RawJsTsSlots]]: ...
 
     # The fold (js_ts_engine.py): every file of a run `(walk index, path,
@@ -909,8 +910,10 @@ class Engine(Protocol):
     # those files' definition rows, their Modules contained by the
     # structure map `elements`, their members those of the capture groups
     # `parameters`, `fields` and `variants` name, with `constant_limit` each
-    # module's constants, and what their pass 2 queues for after stage 6;
-    # with `calls`, the handle the run's calls are asked with comes last; with `read`, the files
+    # module's constants, and what their pass 2 queues for after stage 6; with
+    # `no_local_methods`, less the methods of the classes in functions' bodies;
+    # with `calls`, the handle the run's calls are asked with comes last; with
+    # `read`, the files
     # `js_ts_read_ahead` read, folded as it read them.
     # Protocol stub mirroring Engine::js_ts_index in rust/cgr_graph_rs (python:S107 accepted).
     def js_ts_index(
@@ -934,6 +937,7 @@ class Engine(Protocol):
         calls: bool = False,
         compiler: JsTsCompilerLinks | None = None,
         constant_limit: int | None = None,
+        no_local_methods: bool = False,
         read: JsTsReadHandle | None = None,
     ) -> RawJsTsIndex | RawJsTsLinkedIndex: ...
 

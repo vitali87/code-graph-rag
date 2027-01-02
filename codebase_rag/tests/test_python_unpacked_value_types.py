@@ -245,6 +245,10 @@ class Pipe:
     def splat_target(self):
         self.head, *self.tail = Reader(), Writer(), Other()
 
+    def write_twice(self, values):
+        self.known, self.known = values[0], Reader()
+        self.unknown, self.unknown = Reader(), values[0]
+
     def stop(self):
         return self.r.close()
 
@@ -253,6 +257,12 @@ class Pipe:
 
     def tail_call(self):
         return self.tail.close()
+
+    def known_call(self):
+        return self.known.close()
+
+    def unknown_call(self):
+        return self.unknown.close()
 """
 
 
@@ -268,6 +278,9 @@ def test_splat_and_unpaired_attribute_writes_invalidate_the_member_type(
     assert ("main.Pipe.stop", "main.Reader.close") not in calls
     assert not [c for c in calls if c[0].endswith(".tail_call")]
     assert ("main.Pipe.head_call", "main.Reader.close") in calls
+    # An attribute written twice in one statement keeps the last value.
+    assert ("main.Pipe.known_call", "main.Reader.close") in calls
+    assert ("main.Pipe.unknown_call", "main.Reader.close") not in calls
 
 
 def test_literal_positions_type_unpacked_locals_like_plain_assignments(
@@ -638,6 +651,52 @@ def test_cls_unpacking_matches_plain_cls_assignment(
         assert (caller, "main.Writer.close") in calls, caller
 
 
+def test_repeated_unpacking_targets_use_last_write(
+    temp_repo: Path, mock_ingestor: MagicMock
+) -> None:
+    source = """class Reader:
+    def close(self):
+        return "reader"
+
+class Writer:
+    def close(self):
+        return "writer"
+
+def repeated():
+    r, r = Reader(), Writer()
+    return r.close()
+
+def reversed_repeat():
+    r, r = Writer(), Reader()
+    return r.close()
+
+def chained():
+    r, r = Reader(), Writer()
+    x, y = r, Reader()
+    return x.close(), y.close()
+
+def unknown_last(value):
+    r, r = Reader(), value
+    return r.close()
+
+def overwritten_nested():
+    r, (r, s) = Reader(), (Writer(), Writer())
+    return r.close()
+"""
+    calls = _calls(temp_repo, mock_ingestor, source)
+    assert ("main.repeated", "main.Writer.close") in calls
+    assert ("main.repeated", "main.Reader.close") not in calls
+    assert ("main.reversed_repeat", "main.Reader.close") in calls
+    assert ("main.reversed_repeat", "main.Writer.close") not in calls
+    assert ("main.chained", "main.Writer.close") in calls
+    assert ("main.chained", "main.Reader.close") in calls
+    assert ("main.unknown_last", "main.Reader.close") not in calls
+    assert ("main.unknown_last", "main.Writer.close") not in calls
+    assert ("main.overwritten_nested", "main.Reader.close") not in calls
+    # A nested final write pairs no value, so the type is unknown: no edge
+    assert ("main.overwritten_nested", "main.Writer.close") not in calls
+
+
 _READS = """class Reader:
     def close(self):
         return "reader"
@@ -721,6 +780,57 @@ def declared():
         item.close()
 
 
+def declared_apart(pairs):
+    p: Reader
+    p = pairs[0]
+    r, w = p, Writer()
+    return r.close()
+
+
+def declared_apart_unpacked(pairs):
+    p: Reader
+    p, q = pairs[0]
+    r, w = p, Writer()
+    return r.close()
+
+
+def declared_then_rebound(pairs):
+    p: Reader
+    p = pairs[0]
+    p = pairs[1]
+    r, w = p, Writer()
+    return r.close()
+
+
+def walrus_of_itself():
+    p = Reader()
+    print(p := p)
+    r, w = p, Writer()
+    return r.close()
+
+
+def written_twice():
+    p, p = Writer(), Reader()
+    r, w = p, Writer()
+    return r.close()
+
+
+def target_twice():
+    r, r = Writer(), Reader()
+    return r.close()
+
+
+def starred_over():
+    r, *r = Reader(), Writer()
+    return r.close()
+
+
+def nested_over():
+    p, (p, s) = Reader(), (Writer(), Writer())
+    r, w = p, Writer()
+    return r.close(), s
+
+
 def starred():
     first, *rest, last = Reader(), Other(), Other(), Writer()
     r, w = first, last
@@ -734,9 +844,12 @@ def test_unpacked_name_has_the_type_it_was_read_with(
 ) -> None:
     """The nearest binding before the unpacking types a bare name, through a
     call's or a parameter's `tuple[...]` too. A statement's own targets are
-    bound after its values are read, and a callee the function binds is not
-    the module's class (CodeRabbit, PR #4374). A `with` target bound again
-    later has no known type at the unpacking, rather than the later one."""
+    bound after its values are read, the last one of a name bound twice
+    counts, a bare `p: Reader` types the first binding after it alone, and a
+    callee the function binds is not the module's class (CodeRabbit, PR #4374).
+    A `with` target bound again later has no known type at the unpacking,
+    rather than the later one, nor has a name whose last target is starred or a
+    nested pattern."""
     closes: dict[str, set[str]] = {}
     for caller, callee in _calls(temp_repo, mock_ingestor, _READS):
         if callee.endswith(".close"):
@@ -749,6 +862,11 @@ def test_unpacked_name_has_the_type_it_was_read_with(
         "from_parameter": reader,
         "parameter_rebound_later": reader,
         "declared": reader,
+        "declared_apart": reader,
+        "declared_apart_unpacked": reader,
+        "walrus_of_itself": reader,
+        "written_twice": reader,
+        "target_twice": reader,
         "starred": reader,
     }
     assert "r" not in _local_types_map(tmp_path, _READS)["subscripted"]

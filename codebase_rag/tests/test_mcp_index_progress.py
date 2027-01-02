@@ -659,25 +659,26 @@ def test_an_unchanged_file_that_parses_again_is_counted_once(tmp_path: Path) -> 
     assert parsing == [(2, 4), (3, 4), (4, 4)]
 
 
-@pytest.mark.parametrize("engine", ["python", "rust"])
 def test_every_file_is_counted_whichever_engine_walks_its_calls(
-    tmp_path: Path, engine: str
+    tmp_path: Path,
 ) -> None:
     """The Rust engine walks the calls of its files at once, before the loop
     that counts them: a finished run must not report "0 of 3 files"."""
-    from codebase_rag.index_engine import parse_index_engine
     from codebase_rag.parser_loader import load_parsers
 
     parsers, queries = load_parsers()
     if cs.SupportedLanguage.JS not in parsers:
         pytest.skip("the JavaScript grammar is not installed")
-    root = tmp_path / "js_repo"
+    root = tmp_path / "repo"
     root.mkdir()
-    for name in ("a", "b", "c"):
+    for name in ("a", "b"):
         (root / f"{name}.js").write_text(
             f"function {name}() {{}}\nfunction call_{name}() {{ {name}() }}\n",
             encoding="utf-8",
         )
+    (root / "c.py").write_text(
+        "def c(): pass\n\n\ndef call_c(): c()\n", encoding="utf-8"
+    )
     events: list[IndexingProgressEvent] = []
     _server, ingestor = mcp_server.create_server()
     with ingestor:
@@ -686,7 +687,6 @@ def test_every_file_is_counted_whichever_engine_walks_its_calls(
             repo_path=root,
             parsers=parsers,
             queries=queries,
-            index_engine=parse_index_engine(engine),
             progress_callback=events.append,
         ).run()
 
