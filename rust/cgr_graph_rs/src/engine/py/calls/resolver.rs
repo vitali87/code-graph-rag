@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use super::callers::{Caller, RECEIVERS};
 use super::classes::{Classes, Hit};
+use super::dispatch::Conformers;
 use super::elements::{field_type, field_types, FieldTypes};
 use super::generics::module_shapes;
 use super::module_names::{module_aliases, module_names, Holds};
@@ -97,6 +98,10 @@ impl<'f> Resolver<'f> {
         }
     }
 
+    pub fn conformers(&self) -> &'f Conformers<'f> {
+        self.callees.conformers
+    }
+
     pub fn names(&self) -> &'f Names<'f> {
         self.callees.names
     }
@@ -163,7 +168,7 @@ impl<'f> Resolver<'f> {
     }
 
     /// `_receiver_typed_by_name`.
-    fn is_guessed(&self, site: &Site<'_>) -> bool {
+    pub fn is_guessed(&self, site: &Site<'_>) -> bool {
         let (head, rest) = head_and_rest(site.name);
         let caller = self.caller(site).filter(|_| rest.is_some());
         caller.is_some_and(|caller| caller.guesses(head))
@@ -458,14 +463,25 @@ impl<'f> Resolver<'f> {
     /// `_resolve_class_qn_from_type`: the class a type names in the module,
     /// what a `type[...]` holds for one; None for an empty one.
     pub fn class_of_type(&self, found: &str, module_qn: &str) -> Option<String> {
+        let held = self.class_held(found, module_qn);
+        self.instance_of_type(held.as_deref().unwrap_or(found), module_qn)
+    }
+
+    /// What a `type[...]` holds (`class_object_target`).
+    pub fn class_held(&self, found: &str, module_qn: &str) -> Option<String> {
         const ARGUMENTS: char = '[';
+        let found = without_none(found);
+        let may_hold = found.contains(ARGUMENTS);
+        may_hold
+            .then(|| self.infer.factory_result(found, module_qn, true))
+            .flatten()
+    }
+
+    /// The same where a `type[...]` is no instance of what it holds
+    /// (`allow_class_object=False`).
+    pub fn instance_of_type(&self, found: &str, module_qn: &str) -> Option<String> {
         const PATH: &str = "::";
         let found = without_none(found);
-        let held = found
-            .contains(ARGUMENTS)
-            .then(|| self.infer.factory_result(found, module_qn, true));
-        let held = held.flatten();
-        let found = held.as_deref().unwrap_or(found);
         let view = self.view();
         let class = if found.contains(PATH) {
             Some(found.to_owned())

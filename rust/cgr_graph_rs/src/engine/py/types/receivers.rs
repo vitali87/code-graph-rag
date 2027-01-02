@@ -42,7 +42,7 @@ const PATTERNS: [&str; 6] = [
 ];
 
 /// `_has_decorator`: whether a decorator's last name is `name`.
-fn has_decorator(definition: Syn<'_>, name: &str) -> bool {
+pub fn has_decorator(definition: Syn<'_>, name: &str) -> bool {
     let decorated = definition.parent();
     let decorated = decorated.filter(|parent| parent.is(py::DECORATED_DEFINITION));
     let children = decorated.into_iter().flat_map(Syn::named);

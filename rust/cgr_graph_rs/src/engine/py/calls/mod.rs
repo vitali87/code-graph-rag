@@ -1,5 +1,5 @@
-//! What each Python call leads to, and which definitions it can reach
-//! (docs/reports/PHASE4_PYTHON.md, section 3; step 7):
+//! What each Python call leads to, which definitions it can reach, and the
+//! edges its caller writes (docs/reports/PHASE4_PYTHON.md, section 3; step 7):
 //! `CallResolver.resolve_function_call` in
 //! `codebase_rag/parsers/call_resolver.py` for a Python caller, rule for rule,
 //! with what `call_processor.py` records of the caller before, and that file's
@@ -19,6 +19,12 @@
 //! (`generics`) and a second name for a function (`aliases`) among them. What
 //! a name leads to comes after, for an element of a container with a look at
 //! what the container holds (`elements`).
+//!
+//! A caller writes an edge to each of them (`edges`), to what runs for them in
+//! the classes below and behind a `Protocol` (`dispatch`), and to what it runs
+//! without a call: its operators (`operators`), its properties (`properties`)
+//! and the methods of a `with` statement's manager (`managers`). What it hands
+//! on without calling it is only referred to (`references`).
 
 use std::collections::HashMap;
 
@@ -27,15 +33,21 @@ mod body;
 mod callers;
 mod chains;
 mod classes;
+mod dispatch;
+mod edges;
 mod elements;
 mod flow;
 mod generics;
 mod imported;
+mod managers;
 mod module_names;
 mod names;
+mod operators;
+pub mod properties;
 mod reached;
 mod rebinding;
 mod receivers;
+mod references;
 mod resolver;
 #[cfg(test)]
 mod tests;
@@ -55,6 +67,9 @@ pub use aliases::Factory;
 use body::Body;
 use classes::Classes;
 pub use classes::ForeignBases;
+use dispatch::Conformers;
+use edges::Writing;
+pub use edges::{Edge, Properties};
 use names::Names;
 pub use reached::{Callee, Missed, Reached, Told};
 use resolver::{Held, Resolver, Site};
@@ -147,9 +162,7 @@ impl Verdict {
             Verdict::Overload => "overload",
         }
     }
-}
 
-impl Verdict {
     /// Whether it says the definition was guessed (`resolution_label`).
     pub fn is_guess(&self) -> bool {
         !matches!(self, Verdict::Exact | Verdict::Overload)
@@ -172,6 +185,7 @@ type Answers<A> = Vec<Option<Vec<A>>>;
 pub struct Callees<'a> {
     pub imports: &'a Imports<'a>,
     pub names: &'a Names<'a>,
+    pub conformers: &'a Conformers<'a>,
     held: Held,
 }
 
@@ -236,6 +250,52 @@ impl Engine {
         })
     }
 
+    /// The edges that each caller writes: those of its properties and its
+    /// operators, of what it hands on, of its calls and of its `with`
+    /// statements, asked and answered as above.
+    pub fn python_edges(
+        &self,
+        view: &View<'_>,
+        foreign_bases: &ForeignBases,
+        asked: &[(String, Vec<Calls<Placed>>)],
+    ) -> Vec<Answers<Edge>> {
+        self.each_caller(view, foreign_bases, asked, |callees, module_qn, callers| {
+            answers(callees, module_qn, callers, |resolver, nodes, asked| {
+                let class = asked.class.as_deref().filter(|class| !class.is_empty());
+                let node = nodes.at(asked.node.as_ref()?)?;
+                let types = &asked.types;
+                let body = Body::new(resolver, node, module_qn, named(asked), class, types);
+                let mut edges = body.properties();
+                edges.extend(body.operators());
+                edges.extend(body.references());
+                for call in &asked.calls {
+                    let Some(node) = nodes.0.get(&(call.start, call.end, py::CALL)) else {
+                        continue;
+                    };
+                    let reached = body.name_of(*node).map(|name| {
+                        let reached = body.reached(*node, &name, call.told.as_ref());
+                        (name, reached.callees)
+                    });
+                    let arguments = body.argument_references(*node);
+                    let reached = reached.filter(|(_, callees)| !callees.is_empty());
+                    let Some((name, callees)) = reached else {
+                        edges.extend(arguments);
+                        continue;
+                    };
+                    // Python writes the arguments' edges again for each callee.
+                    for callee in &callees {
+                        edges.extend(arguments.iter().cloned());
+                        let mut writing = Writing::new(&body, *node);
+                        writing.call(*node, &name, callee);
+                        edges.extend(writing.edges());
+                    }
+                }
+                edges.extend(body.managers());
+                Some(edges)
+            })
+        })
+    }
+
     /// `answer` for the callers of each module.
     fn each_caller<C: Sync, A: Send>(
         &self,
@@ -247,9 +307,11 @@ impl Engine {
         let imports = Imports::new(view);
         let classes = Classes::new(view, foreign_bases);
         let names = Names::new(&classes);
+        let conformers = Conformers::new(&names);
         let callees = Callees {
             imports: &imports,
             names: &names,
+            conformers: &conformers,
             held: Held::default(),
         };
         self.map_ordered(asked, |(module_qn, callers)| {

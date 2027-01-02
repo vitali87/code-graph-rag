@@ -17,7 +17,7 @@ use crate::engine::py::PYTHON_LANGUAGE;
 const MAX_BELOW: usize = 256;
 /// What a structural type extends, and its own name's ending
 /// (`cs.PY_PROTOCOL`).
-const PROTOCOL: &str = "Protocol";
+pub const PROTOCOL: &str = "Protocol";
 
 /// What a call leads to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +81,7 @@ impl<'a> Classes<'a> {
 
     /// The classes `class_qn` extends, as they are written
     /// (`class_inheritance`).
-    fn bases(&self, class_qn: &str) -> Vec<&str> {
+    pub fn bases(&self, class_qn: &str) -> Vec<&str> {
         let own = self.view.parents(class_qn);
         if !own.is_empty() {
             return own.to_vec();
@@ -102,7 +102,7 @@ impl<'a> Classes<'a> {
 
     /// Every class with its bases: each of Python's, and each another
     /// language's passes know the bases of.
-    fn each(&self) -> impl Iterator<Item = (&str, Vec<&str>)> {
+    pub fn each(&self) -> impl Iterator<Item = (&str, Vec<&str>)> {
         let labels = self.view.linked.index.registry.labels().iter();
         let own = labels.filter(|(_, label)| **label == Label::Class);
         let own = own.map(|(name, _)| name);
@@ -407,11 +407,16 @@ impl<'a> Classes<'a> {
         })
     }
 
+    /// The class that the protocol `class_qn` stands for by its name.
+    pub fn implementation_of(&self, class_qn: &str) -> Option<&str> {
+        self.implementations().get(class_qn).map(String::as_str)
+    }
+
     /// `_redirect_protocol_method`: the method of the class a protocol's
     /// stands for.
     pub fn implementation(&self, hit: Hit<'a>) -> Hit<'a> {
         let owner = container_of(&hit.qualified_name);
-        let Some(class) = self.implementations().get(owner) else {
+        let Some(class) = self.implementation_of(owner) else {
             return hit;
         };
         let method = last_part(&hit.qualified_name);

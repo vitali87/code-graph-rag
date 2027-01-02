@@ -151,6 +151,9 @@ struct Bindings {
     /// Every target of a name two imports bind apart
     /// (`python_import_rebinds`).
     rebinds: HashMap<String, BTreeSet<String>>,
+    /// The names first bound under an `if` or a `try`
+    /// (`conditional_imports`).
+    conditional: BTreeSet<String>,
     /// What its names hold once it has run, or its import map in its own
     /// order where that is not known.
     runtime: Result<Runtime, Scan<String>>,
@@ -168,6 +171,7 @@ impl Bindings {
             order,
             sites,
             rebinds,
+            conditional,
             ..
         } = &file.bindings;
         let in_order = match order {
@@ -197,6 +201,7 @@ impl Bindings {
                 .map(|((name, _), site)| (name.clone(), (site.at.0, site.scope.is_some())))
                 .collect(),
             rebinds: rebinds.iter().cloned().collect(),
+            conditional: conditional.clone(),
             runtime: runtime.ok_or_else(|| Scan::new(mapping.clone())),
             stars: mapping
                 .iter()
@@ -239,6 +244,12 @@ impl Tables {
     pub fn imports(&self, module_qn: &str) -> &[(String, String)] {
         let bindings = self.modules.get(module_qn);
         bindings.map_or(&[], |bindings| &bindings.imports.bound)
+    }
+
+    /// Whether an import that binds `name` in `module_qn` may not have run.
+    pub fn is_conditional(&self, module_qn: &str, name: &str) -> bool {
+        let bindings = self.modules.get(module_qn);
+        bindings.is_some_and(|bindings| bindings.conditional.contains(name))
     }
 
     /// What `module_qn` imports as `name`.

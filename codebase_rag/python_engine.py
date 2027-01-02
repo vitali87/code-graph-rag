@@ -614,6 +614,39 @@ def python_reached(
     }
 
 
+class PythonEdge(NamedTuple):
+    """A relationship a caller writes: its type, the label and the qualified
+    name of what it leads to, and its properties."""
+
+    rel_type: str
+    label: str
+    target: str
+    properties: PropertyDict
+
+
+def python_edges(
+    linked: PythonLinkedHandle,
+    foreign_bases: Mapping[str, list[str]],
+    asked: Mapping[str, Sequence[PythonPlacedCalls]],
+) -> dict[str, list[list[PythonEdge] | None]]:
+    """The edges that each caller of each module in `asked` writes, as the call
+    pass does (`CallProcessor._ingest_function_calls`): those of its properties
+    and operators, of the functions it hands on, of its calls and of its `with`
+    statements. None for a caller its file does not hold. `foreign_bases` as for `python_callees`. Raises `RuntimeError`
+    when the extension writes none."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_PYTHON_EDGES):
+        raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
+    found = made.python_edges(linked, dict(foreign_bases), list(asked.items()))
+    return {
+        module_qn: [
+            None if edges is None else [PythonEdge(*edge) for edge in edges]
+            for edges in callers
+        ]
+        for module_qn, callers in zip(asked, found, strict=True)
+    }
+
+
 def definition_rows(files: Iterable[PythonDefinitionFile]) -> list[JsTsDefinitionRows]:
     """The rows of `files` as `js_ts_engine.write_definition_rows` takes a
     file's: its definitions' nodes with its members', and what contains or

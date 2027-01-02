@@ -523,6 +523,7 @@ EG_RUST_PYTHON_IMPORTS = "python_imports"
 # part lacks.
 EG_RUST_PYTHON_CALLEES = "python_callees"
 EG_RUST_PYTHON_REACHED = "python_reached"
+EG_RUST_PYTHON_EDGES = "python_edges"
 # The fold of what it reads into the project index, in walk order.
 EG_RUST_JS_TS_INDEX = "js_ts_index"
 # The same files read before pass 2, held for the fold, which an extension
