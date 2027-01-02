@@ -216,10 +216,11 @@ class TestThePythonSections:
     def test_folded_overloads(self, tmp_path: Path) -> None:
         lines = _index(OVERLOADS, tmp_path)
 
-        source = OVERLOADS["parse.py"]
+        # Of the file as written, which on Windows has CRLF line ends.
+        source = (tmp_path / "repo" / "parse.py").read_bytes()
         starts = [
-            source.index("def parse(value: int)"),
-            source.index("def parse(value: str)"),
+            source.index(b"def parse(value: int)"),
+            source.index(b"def parse(value: str)"),
         ]
         # The Protocol's stubs have nothing to fold into, and stay.
         assert _lines_of(lines, cs.HandoffKind.PY_OVERLOAD) == [
