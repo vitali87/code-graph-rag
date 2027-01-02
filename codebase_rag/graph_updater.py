@@ -5372,6 +5372,9 @@ class GraphUpdater:
             *import_processor.js_namespace_export_targets(scope),
             *import_processor.js_dynamic_import_targets(scope),
             *import_processor.python_runtime_export_targets(scope),
+            # `import pkg.app` binds `pkg` alone, and `pkg.app.helper()`
+            # still reads what `pkg/app.py` passes on.
+            *import_processor.python_dotted_import_targets(scope),
             *displaced.get(scope, ()),
             *import_processor.rust_mod_scope_targets(scope),
             # A Lean import passes the module's own imports on, and its

@@ -62,7 +62,12 @@ class _StubProvider:
         return low + (result % (span + 1))
 
     def ConsumeBool(self) -> bool:  # noqa: N802
-        return bool(self.ConsumeIntInRange(0, 1))
+        # Off the front, where atheris's own integers come off the back.
+        if self._remaining == 0:
+            return False
+        flag = bool(self._data[self._front] & 1)
+        self._advance(1)
+        return flag
 
     def ConsumeBytes(self, count: int) -> bytes:  # noqa: N802
         count = min(count, self._remaining)
@@ -434,11 +439,19 @@ def test_incremental_harness_seeds_plans_and_closed_defect_detection(
         "new_file": [("pkg/util.py", 7)],
         "rename": [("pkg/util.py", 8)],
         "move_to_new_dir": [("pkg/util.py", 9)],
+        "repro_dotted_import_of_a_reexport": [("pkg/app.py", 7)],
+    }
+    on_a_new_updater = {
+        "rewrite",
+        "delete_recreate",
+        "multi_edit",
+        "rename",
+        "repro_dotted_import_of_a_reexport",
     }
     seen_kinds: set[int] = set()
     for stem, plan in expected_plans.items():
         p = _StubProvider((corpus / f"{stem}.bin").read_bytes())
-        p.ConsumeBool()
+        assert p.ConsumeBool() is (stem in on_a_new_updater), stem
         count = p.ConsumeIntInRange(1, 3)
         decoded = [
             (

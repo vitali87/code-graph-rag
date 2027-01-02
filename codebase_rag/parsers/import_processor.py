@@ -2764,6 +2764,7 @@ class ImportProcessor:
         "esm_default_exports",
         "conditional_imports",
         "python_import_rebinds",
+        "_python_dotted_imports",
         "python_module_all",
         "python_binding_order",
         "python_runtime_exports",
@@ -2923,6 +2924,8 @@ class ImportProcessor:
         self.conditional_imports: dict[str, set[str]] = {}
         # All targets for rebound Python names across try/if branches (#2360).
         self.python_import_rebinds: dict[str, dict[str, set[str]]] = {}
+        # The modules `import pkg.app` names, whose maps hold only `pkg`.
+        self._python_dotted_imports: dict[str, set[str]] = {}
         # Literal Python `__all__` per module; absent when omitted or dynamic (#2928).
         self.python_module_all: dict[str, frozenset[str]] = {}
         # Python import-map keys in last-bound order when different from `import_mapping` insertion order.
@@ -3391,6 +3394,7 @@ class ImportProcessor:
         # A re-parse that drops a fallback import must not leave the binding
         # it removed standing beside the one that remains.
         self.python_import_rebinds.pop(module_qn, None)
+        self._python_dotted_imports.pop(module_qn, None)
         self.python_module_all.pop(module_qn, None)
         self.python_binding_order.pop(module_qn, None)
         self.python_runtime_exports.pop(module_qn, None)
@@ -5635,6 +5639,10 @@ class ImportProcessor:
         )
         self.python_runtime_exports[module_qn] = flat
 
+    def python_dotted_import_targets(self, module_qn: str) -> list[str]:
+        """The modules `module_qn` imports by their dotted names."""
+        return sorted(self._python_dotted_imports.get(module_qn, ()))
+
     def python_runtime_export_targets(self, module_qn: str) -> list[str]:
         """All non-empty target qualified names referenced by `module_qn`'s runtime exports."""
         if (state := self.python_runtime_export_states.get(module_qn)) is not None:
@@ -5737,6 +5745,8 @@ class ImportProcessor:
             full_name = self._resolve_import_full_name(name, local)
             package = full_name.removesuffix(dot + tail)
             self.import_mapping[module_qn][local] = package
+            if tail:
+                self._python_dotted_imports.setdefault(module_qn, set()).add(full_name)
             if self._active_py_stmt_imports is not None:
                 self._active_py_stmt_imports.append((local, package))
             site = self._record_import_site(module_qn, local, import_node)
