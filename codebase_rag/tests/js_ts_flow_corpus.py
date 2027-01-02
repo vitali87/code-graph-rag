@@ -1,5 +1,5 @@
-"""JS/TS files that hand functions on in every way
-`test_js_ts_engine_flow.py` compares: to a parameter that is called where it
+"""JS/TS files that hand functions on in every way the recorded answers
+(`js_ts_recorded.py`) hold: to a parameter that is called where it
 is declared, in a function within, or in another file it is passed on to; and
 out of a factory, to whoever calls what it returned.
 

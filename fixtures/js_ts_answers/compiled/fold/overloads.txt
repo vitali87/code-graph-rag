@@ -1,0 +1,36 @@
+definition	demo.a.C	{"label":"Class"}
+definition	demo.a.C.m	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.g	{"label":"Function"}
+definition	demo.b.f	{"label":"Function"}
+definition	demo.b.f@2	{"label":"Function"}
+js_export	demo.a	{"binding":"demo.a.f","kind":"local","name":"f"}
+js_export	demo.b	{"binding":"demo.b.f","kind":"local","name":"f"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.b	{"language":"javascript","path":"b.js"}
+simple_name	C	["demo.a.C"]
+simple_name	f	["demo.a.f","demo.b.f","demo.b.f@2"]
+simple_name	f@2	["demo.b.f@2"]
+simple_name	g	["demo.a.g"]
+simple_name	m	["demo.a.C.m"]
+ts_overload	demo.a	[7,43]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.b"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.C"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.g"	{}
+E	DEFINES	Module	"demo.b"	Function	"demo.b.f"	{}
+E	DEFINES	Module	"demo.b"	Function	"demo.b.f@2"	{}
+E	DEFINES_METHOD	Class	"demo.a.C"	Method	"demo.a.C.m"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.a.C.m"	Parameter	"demo.a.C.m.0"	{"index":0}
+N	Class	"demo.a.C"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:478629642f9c71c5bea84c76b8ecc12ae09e7e80fe0947c969fb1b598ffabb42","decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"C","path":"a.ts","start_col":0,"start_line":4}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:8c32ba20976a45e3d7302533be94f1df1306da0617a25df8065aea2602bb6509","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"f","name_start_col":16,"name_start_line":3,"param_types":["any"],"path":"a.ts","start_col":7,"start_line":3}
+N	Function	"demo.a.g"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:06271793948b1f4384079414721439872ae7f688649dba9a9b298bef52cc374c","decorators":[],"end_line":8,"is_exported":false,"modifiers":[],"name":"g","name_start_col":17,"name_start_line":8,"param_types":[],"path":"a.ts","return_type":"void","start_col":8,"start_line":8}
+N	Function	"demo.b.f"	{"absolute_path":"<root>/b.js","anchor_hash":"ah1:2fa31645325779db5312d13c1261c705a6c3d334f7f51e19b82d38592441755f","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":1,"param_types":[],"path":"b.js","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.b.f@2"	{"absolute_path":"<root>/b.js","anchor_hash":"ah1:2fa31645325779db5312d13c1261c705a6c3d334f7f51e19b82d38592441755f","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":[],"path":"b.js","positional_params":[],"start_col":0,"start_line":2}
+N	Method	"demo.a.C.m"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:98654ef9145099aef5ff353c6767f9d97b85717344ca41768d962470a7d7aa1d","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"m","name_start_col":2,"name_start_line":6,"param_types":["number"],"path":"a.ts","start_col":2,"start_line":6}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"6c339419d5be9c1787b5cb009c6b384782cc8325ddd411219f0e40e2ac0665f5","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.b"	{"absolute_path":"<root>/b.js","flow_covered":true,"interface_fingerprint":"a0005d2b57ce8b89895c66b5ca3aa29f1db12c998425f9d351016cae64bc9987","name":"b.js","path":"b.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.C.m.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"a.ts","start_col":4,"start_line":6,"type_name":"number"}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"a.ts","start_col":18,"start_line":3,"type_name":"any"}

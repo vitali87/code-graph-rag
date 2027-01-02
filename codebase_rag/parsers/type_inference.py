@@ -15,7 +15,6 @@ from ..types_defs import (
     NodeType,
     SimpleNameLookup,
 )
-from ..utils.qn_markers import strip_dup_marker
 from .cpp import CppTypeInferenceEngine
 from .csharp.type_inference import CSharpTypeInferenceEngine
 from .csharp_frontend import CallSiteKey
@@ -24,8 +23,6 @@ from .dart.utils import dart_member_signature, dart_return_type_name
 from .frontends.protocol import ResolvedCallSite
 from .import_processor import ImportProcessor
 from .java import JavaTypeInferenceEngine
-from .js_ts import JsTypeInferenceEngine, prototypes
-from .js_ts import utils as js_ts_utils
 from .lua import LuaTypeInferenceEngine
 from .py import PythonTypeInferenceEngine, resolve_class_name
 from .py.ast_analyzer import names_bound_more_than_once, own_scope_names
@@ -117,66 +114,18 @@ def _rust_named_item(
     )
 
 
-# Languages whose nested functions and named arrows read the enclosing
-# function's locals and whose maps type them by name (issue #3200).
-_CLOSURE_LANGUAGES = frozenset(
-    {
-        cs.SupportedLanguage.PYTHON,
-        cs.SupportedLanguage.JS,
-        cs.SupportedLanguage.TS,
-        cs.SupportedLanguage.TSX,
-    }
-)
+# One Python function's own variables; a name mapped to None is declared
+# there without a type (issue #3200).
+type _ScopeBindings = Mapping[str, str | None]
 
 
-# One function's own variables by the byte span each holds in, innermost
-# spans nested in outer ones; a name mapped to None is declared there
-# without a type (issue #3200).
-type _ScopeBindings = Mapping[tuple[int, int], Mapping[str, str | None]]
-
-
-def _enclosing_function(
-    node: ASTNode, language: cs.SupportedLanguage
-) -> ASTNode | None:
-    # The function whose locals `node` closes over. A Python class body is
-    # not a scope its methods see, so it is passed through like any block.
-    function_types = (
-        (cs.TS_PY_FUNCTION_DEFINITION,)
-        if language == cs.SupportedLanguage.PYTHON
-        else cs.JS_TS_FUNCTION_NODES
-    )
+def _enclosing_python_function(node: ASTNode) -> ASTNode | None:
+    # The function whose locals `node` closes over. A class body is not a
+    # scope its methods see, so it is passed through like any block.
     current = node.parent
-    while current is not None:
-        if current.type in function_types:
-            return current
+    while current is not None and current.type != cs.TS_PY_FUNCTION_DEFINITION:
         current = current.parent
-    return None
-
-
-# JS/TS classes, whose own name holds inside their body.
-_JS_TS_NAMED_CLASS_TYPES = frozenset(
-    {*cs.JS_TS_CLASS_NODES, cs.TS_ABSTRACT_CLASS_DECLARATION}
-)
-
-
-def _js_ts_class_names_between(node: ASTNode, stop: ASTNode | None) -> set[str]:
-    # The names the classes around `node` below `stop` bind there: inside
-    # `return class r { static cb() { return r.reset(); } }` the `r` is the
-    # class, not a captured `r` of the function around it, and a class's
-    # `static { var r; ... }` block is a scope of its own whose `r` is not
-    # the function's (Greptile on #3331). Every other name a static block
-    # reads is still the function's around it.
-    names: set[str] = set()
-    current = node.parent
-    while current is not None and (stop is None or current.id != stop.id):
-        if current.type == cs.TS_CLASS_STATIC_BLOCK:
-            names |= js_ts_utils.js_ts_own_scope_names(current)
-        elif current.type in _JS_TS_NAMED_CLASS_TYPES and (
-            name := safe_decode_text(current.child_by_field_name(cs.FIELD_NAME))
-        ):
-            names.add(name)
-        current = current.parent
-    return names
+    return current
 
 
 def _nearest_python_class(node: ASTNode) -> ASTNode | None:
@@ -210,32 +159,15 @@ def _python_class_context(
     return None
 
 
-def _spans_around(bindings: _ScopeBindings, pos: int) -> list[tuple[int, int]]:
-    # Only the spans around the caller, innermost first: a block's `let r`
-    # hides the `r` of the block around it, and one in a sibling block is
-    # another variable the caller never reads.
-    return sorted(
-        (span for span in bindings if span[0] <= pos < span[1]),
-        key=lambda span: (-span[0], span[1]),
-    )
-
-
 def _take_captured(
-    bindings: _ScopeBindings,
-    around: list[tuple[int, int]],
-    hidden: set[str],
-    captured: dict[str, str],
+    bindings: _ScopeBindings, hidden: set[str], captured: dict[str, str]
 ) -> None:
-    # Types each name the spans around the caller hold, unless a nearer
-    # scope already bound it; each span then hides its names further out.
-    for span in around:
-        for name, type_name in bindings[span].items():
-            if (
-                type_name is not None
-                and name.split(cs.SEPARATOR_DOT, 1)[0] not in hidden
-            ):
-                captured.setdefault(name, type_name)
-        hidden.update(bindings[span])
+    # Types each name the scope holds, unless a nearer scope already bound
+    # it; the scope then hides its names further out.
+    for name, type_name in bindings.items():
+        if type_name is not None and name.split(cs.SEPARATOR_DOT, 1)[0] not in hidden:
+            captured.setdefault(name, type_name)
+    hidden.update(bindings)
 
 
 def _shared[T](value: T | None, empty: Callable[[], T]) -> T:
@@ -304,7 +236,6 @@ class TypeInferenceEngine:
         "_java_type_inference",
         "_csharp_type_inference",
         "_lua_type_inference",
-        "_js_type_inference",
         "_python_type_inference",
         "_rust_type_inference",
         "_cpp_type_inference",
@@ -315,7 +246,6 @@ class TypeInferenceEngine:
         "_scope_types_memo",
         "_scope_types_module",
         "_own_scope_names_memo",
-        "_js_assigned_names_memo",
     )
 
     def __init__(
@@ -407,10 +337,7 @@ class TypeInferenceEngine:
             tuple[int, int, int, str | None], _ScopeBindings
         ] = {}
         self._scope_types_module: str | None = None
-        self._own_scope_names_memo: dict[
-            tuple[int, int, int, cs.SupportedLanguage], frozenset[str]
-        ] = {}
-        self._js_assigned_names_memo: dict[tuple[int, int, int], frozenset[str]] = {}
+        self._own_scope_names_memo: dict[tuple[int, int, int], frozenset[str]] = {}
         # Shared reference (as with class_field_types): C# partial-class part
         # groups, populated during ingestion and read by the C# resolver to
         # span all parts of a split type.
@@ -487,7 +414,6 @@ class TypeInferenceEngine:
         self._csharp_type_inference: CSharpTypeInferenceEngine | None = None
         self._dart_type_inference: DartTypeInferenceEngine | None = None
         self._lua_type_inference: LuaTypeInferenceEngine | None = None
-        self._js_type_inference: JsTypeInferenceEngine | None = None
         self._python_type_inference: PythonTypeInferenceEngine | None = None
         self._rust_type_inference: RustTypeInferenceEngine | None = None
         self._cpp_type_inference: CppTypeInferenceEngine | None = None
@@ -597,7 +523,6 @@ class TypeInferenceEngine:
             self._python_type_inference._answers.clear()
         self._scope_types_memo.clear()
         self._own_scope_names_memo.clear()
-        self._js_assigned_names_memo.clear()
         self._scope_types_module = None
 
     @property
@@ -612,20 +537,6 @@ class TypeInferenceEngine:
         return self._lua_type_inference
 
     @property
-    def js_type_inference(self) -> JsTypeInferenceEngine:
-        if self._js_type_inference is None:
-            self._js_type_inference = JsTypeInferenceEngine(
-                import_processor=self.import_processor,
-                function_registry=self.function_registry,
-                project_name=self.project_name,
-                find_method_ast_node_func=self.python_type_inference._find_method_ast_node,
-                callable_result=self.js_callable_return_type,
-                queries=self.queries,
-                module_qn_to_file_path=self.module_qn_to_file_path,
-            )
-        return self._js_type_inference
-
-    @property
     def python_type_inference(self) -> PythonTypeInferenceEngine:
         if self._python_type_inference is None:
             self._python_type_inference = PythonTypeInferenceEngine(
@@ -638,7 +549,6 @@ class TypeInferenceEngine:
                 module_qn_to_file_path=self.module_qn_to_file_path,
                 class_inheritance=self.class_inheritance,
                 simple_name_lookup=self.simple_name_lookup,
-                js_type_inference_getter=lambda: self.js_type_inference,
             )
         return self._python_type_inference
 
@@ -664,11 +574,11 @@ class TypeInferenceEngine:
         local = self._build_local_variable_type_map(
             caller_node, module_qn, language, class_context
         )
-        if language in _CLOSURE_LANGUAGES:
+        if language == cs.SupportedLanguage.PYTHON:
             # Below the caller's own bindings, above the field overlay: a
             # bare name is the closure's variable, never a field.
             if captured := self._captured_variable_types(
-                caller_node, module_qn, language, class_context
+                caller_node, module_qn, class_context
             ):
                 local = {**captured, **local}
         # When the caller is a method, overlay its class's member-field types as a
@@ -699,137 +609,73 @@ class TypeInferenceEngine:
         return local
 
     def _captured_variable_types(
-        self,
-        caller_node: ASTNode,
-        module_qn: str,
-        language: cs.SupportedLanguage,
-        class_context: str | None,
+        self, caller_node: ASTNode, module_qn: str, class_context: str | None
     ) -> dict[str, str]:
-        """Types of the variables a nested function reads from the functions
-        around it (issue #3200). `r = Range()` in `outer` types `r.reset()`
-        in `outer.inner` too, unless `inner` or a function between them binds
-        `r` itself. Innermost scope first, so the nearest binding decides."""
-        scope = _enclosing_function(caller_node, language)
+        """Types of the variables a nested Python function reads from the
+        functions around it (issue #3200). `r = Range()` in `outer` types
+        `r.reset()` in `outer.inner` too, unless `inner` or a function between
+        them binds `r` itself. Innermost scope first, so the nearest binding
+        decides."""
+        scope = _enclosing_python_function(caller_node)
         if scope is None:
             # A top-level function or a method: nothing to capture, and its
             # own names need not be listed.
             return {}
         self._ensure_scope_module(module_qn)
-        hidden = set(self._own_scope_names(caller_node, language))
+        hidden = set(self._own_scope_names(caller_node))
         captured: dict[str, str] = {}
-        pos = caller_node.start_byte
-        python = language == cs.SupportedLanguage.PYTHON
-        if not python:
-            hidden |= _js_ts_class_names_between(caller_node, scope)
         while scope is not None:
-            # Both builders type only what `scope` itself binds, so every
+            # The builder types only what `scope` itself binds, so every
             # entry is the enclosing scope's own variable (or `self.<attr>`).
-            bindings = self._scope_variable_types(
-                scope,
-                module_qn,
-                language,
-                _python_class_context(scope, caller_node, class_context)
-                if python
-                else None,
+            _take_captured(
+                self._scope_variable_types(
+                    scope,
+                    module_qn,
+                    _python_class_context(scope, caller_node, class_context),
+                ),
+                hidden,
+                captured,
             )
-            around = _spans_around(bindings, pos)
-            _take_captured(bindings, around, hidden, captured)
-            hidden |= self._names_scope_hides(scope, bindings, around, pos, language)
-            outer = _enclosing_function(scope, language)
-            if not python:
-                hidden |= _js_ts_class_names_between(scope, outer)
-            scope = outer
+            hidden |= self._own_scope_names(scope)
+            scope = _enclosing_python_function(scope)
         return captured
 
     def _ensure_scope_module(self, module_qn: str) -> None:
         if module_qn != self._scope_types_module:
             self._scope_types_memo.clear()
             self._own_scope_names_memo.clear()
-            self._js_assigned_names_memo.clear()
             self._scope_types_module = module_qn
 
-    def _own_scope_names(
-        self, func_node: ASTNode, language: cs.SupportedLanguage
-    ) -> frozenset[str]:
-        key = (func_node.id, func_node.start_byte, func_node.end_byte, language)
+    def _own_scope_names(self, func_node: ASTNode) -> frozenset[str]:
+        key = (func_node.id, func_node.start_byte, func_node.end_byte)
         if (cached := self._own_scope_names_memo.get(key)) is not None:
             return cached
-        names = (
-            own_scope_names(func_node)
-            if language == cs.SupportedLanguage.PYTHON
-            else js_ts_utils.js_ts_own_scope_names(func_node)
-        )
+        names = own_scope_names(func_node)
         self._own_scope_names_memo[key] = names
         return names
 
-    def _js_assigned_names(self, scope: ASTNode) -> frozenset[str]:
-        key = (scope.id, scope.start_byte, scope.end_byte)
-        if (cached := self._js_assigned_names_memo.get(key)) is not None:
-            return cached
-        names = js_ts_utils.js_ts_assigned_names(scope)
-        self._js_assigned_names_memo[key] = names
-        return names
-
-    def _names_scope_hides(
-        self,
-        scope: ASTNode,
-        bindings: _ScopeBindings,
-        around: list[tuple[int, int]],
-        pos: int,
-        language: cs.SupportedLanguage,
-    ) -> frozenset[str]:
-        # The names `scope` binds itself, which no function further out may
-        # type for the caller.
-        own = self._own_scope_names(scope, language)
-        if language == cs.SupportedLanguage.PYTHON:
-            return own
-        # A `let r` in a block of `scope` the caller is not in is another
-        # variable: it hides nothing from the caller, unless `scope` also
-        # assigns `r` (Greptile on #3331).
-        held = {name for span in around for name in bindings[span]}
-        outside = {
-            name
-            for span, names in bindings.items()
-            if not span[0] <= pos < span[1]
-            for name in names
-        } - held
-        if not outside:
-            return own
-        return own - (outside - self._js_assigned_names(scope))
-
     def _scope_variable_types(
-        self,
-        scope: ASTNode,
-        module_qn: str,
-        language: cs.SupportedLanguage,
-        class_context: str | None,
+        self, scope: ASTNode, module_qn: str, class_context: str | None
     ) -> _ScopeBindings:
         self._ensure_scope_module(module_qn)
         key = (scope.id, scope.start_byte, scope.end_byte, class_context)
         if (cached := self._scope_types_memo.get(key)) is not None:
             return cached
-        bindings: _ScopeBindings
-        if language == cs.SupportedLanguage.PYTHON:
-            # The Python map is already this body's own: names a nested def
-            # binds are left out of it (#1922). A Python local holds in the
-            # whole def, blocks or not. A name bound at more than one place
-            # (`r = Range()`, then `if flag: r = Other()`) may hold either
-            # class when the nested def runs, so it lends no type, though it
-            # still hides an outer `r` (Greptile on #3331).
-            types: dict[str, str | None] = dict(
-                self.python_type_inference.build_local_variable_type_map(
-                    scope, module_qn, class_context
-                )
+        # The map is already this body's own: names a nested def binds are
+        # left out of it (#1922). A local holds in the whole def, blocks or
+        # not. A name bound at more than one place (`r = Range()`, then `if
+        # flag: r = Other()`) may hold either class when the nested def runs,
+        # so it lends no type, though it still hides an outer `r` (Greptile on
+        # #3331).
+        types: dict[str, str | None] = dict(
+            self.python_type_inference.build_local_variable_type_map(
+                scope, module_qn, class_context
             )
-            for name in names_bound_more_than_once(scope) & types.keys():
-                types[name] = None
-            bindings = {(scope.start_byte, scope.end_byte): types}
-        else:
-            bindings = self.js_type_inference.own_scope_variable_types(
-                scope, module_qn, language
-            )
-        self._scope_types_memo[key] = bindings
-        return bindings
+        )
+        for name in names_bound_more_than_once(scope) & types.keys():
+            types[name] = None
+        self._scope_types_memo[key] = types
+        return types
 
     def collect_rust_span_bindings(
         self,
@@ -1276,99 +1122,6 @@ class TypeInferenceEngine:
         # return type, so it leaves with it; a stale one would keep stamping
         # INSTANTIATES on a call that now reaches a static factory (#2012).
         self.dart_constructor_qns.difference_update(qns)
-
-    def js_callable_return_type(
-        self, callable_qn: str, static: bool, *, awaited: bool = False
-    ) -> str | None:
-        """The class a JS/TS method or function returns, read in its own file.
-
-        Unlike the languages that record a hop's return in
-        `method_return_types` as they ingest, TS needs its whole module scope
-        (imports included) to say which class a return names (issue #2468).
-        A method is found through its class's own qn path (a namespace, a
-        function or a method may hold the class); only a module-level
-        function is read. `static` picks a class's static member over an
-        instance one of the same name.
-        """
-        kind = self.function_registry.get(callable_qn)
-        if (
-            kind not in (NodeType.METHOD, NodeType.FUNCTION)
-            or (located := self._js_qn_path(callable_qn)) is None
-        ):
-            return None
-        root, language, module_qn, path = located
-        # A method's path holds its class; a function is read at module level.
-        if (kind == NodeType.FUNCTION) != (len(path) == 1):
-            return None
-        return self.js_type_inference.callable_return_type(
-            root, path, module_qn, language, static, awaited=awaited
-        )
-
-    def js_static_member(
-        self, class_qn: str, member_name: str
-    ) -> tuple[bool, int | None]:
-        """Whether a JS/TS class declares a static `member_name`, and its
-        method's line (see `JsTypeInferenceEngine.static_member`)."""
-        located = self._js_qn_path(class_qn)
-        body = (
-            js_ts_utils.find_class_body_at(located[0], located[3]) if located else None
-        )
-        if body is None:
-            return False, None
-        return self.js_type_inference.static_member(body, member_name)
-
-    def js_keeps_static(self, class_qn: str, member_name: str) -> bool:
-        """Whether a JS/TS class's constructor stores its static
-        `member_name` on the instance (see
-        `JsTypeInferenceEngine.keeps_static`)."""
-        located = self._js_qn_path(class_qn)
-        body = (
-            js_ts_utils.find_class_body_at(located[0], located[3]) if located else None
-        )
-        return body is not None and self.js_type_inference.keeps_static(
-            body, member_name
-        )
-
-    def js_member_sides(
-        self, class_qn: str, member_name: str, *, runtime: bool = False
-    ) -> tuple[bool, bool] | None:
-        """Whether a JS/TS class body declares `member_name` for instances
-        and statically (see `JsTypeInferenceEngine.member_sides`), or None
-        when the qn names no class body this can read."""
-        located = self._js_qn_path(class_qn)
-        body = (
-            js_ts_utils.find_class_body_at(located[0], located[3]) if located else None
-        )
-        if body is None:
-            return None
-        return self.js_type_inference.member_sides(body, member_name, runtime=runtime)
-
-    def js_prototype_members(self, constructor_qn: str) -> frozenset[str]:
-        """The members the module of a constructor function gives its
-        prototype; empty when it gives none or cannot be read."""
-        located = self._js_qn_path(constructor_qn)
-        if located is None:
-            return frozenset()
-        return prototypes.prototype_members(located[0]).get(
-            strip_dup_marker(located[3][-1]), frozenset()
-        )
-
-    def _js_qn_path(
-        self, qualified_name: str
-    ) -> tuple[ASTNode, cs.SupportedLanguage, str, list[str]] | None:
-        """The parsed JS/TS module a qn lives in (the longest prefix naming
-        one), and the qn's segments below it."""
-        module_qn = qualified_name
-        while cs.SEPARATOR_DOT in module_qn:
-            module_qn = module_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
-            if (file_path := self.module_qn_to_file_path.get(module_qn)) is None:
-                continue
-            entry = self.ast_cache.load(file_path)
-            if entry is None or entry[1] not in cs.JS_TS_LANGUAGES:
-                return None
-            path = qualified_name[len(module_qn) + 1 :].split(cs.SEPARATOR_DOT)
-            return entry[0], entry[1], module_qn, path
-        return None
 
     def _enrich_rust_call_locals(
         self, caller_node: ASTNode, module_qn: str, var_types: dict[str, str]
@@ -1923,14 +1676,6 @@ class TypeInferenceEngine:
                 # ahead of its assignment walk (issue #1901).
                 return self.python_type_inference.build_local_variable_type_map(
                     caller_node, module_qn, class_context
-                )
-            case (
-                cs.SupportedLanguage.JS
-                | cs.SupportedLanguage.TS
-                | cs.SupportedLanguage.TSX
-            ):
-                return self.js_type_inference.build_local_variable_type_map(
-                    caller_node, module_qn, language
                 )
             case cs.SupportedLanguage.JAVA:
                 return self.java_type_inference.build_variable_type_map(

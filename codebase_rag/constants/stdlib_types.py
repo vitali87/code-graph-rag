@@ -190,14 +190,6 @@ JS_GLOBAL_VALUE_NAMES: frozenset[str] = (
 JS_METHOD_BIND = "bind"
 JS_METHOD_CALL = "call"
 JS_METHOD_APPLY = "apply"
-JS_SUFFIX_BIND = ".bind"
-JS_SUFFIX_CALL = ".call"
-JS_SUFFIX_APPLY = ".apply"
-JS_FUNCTION_PROTOTYPE_SUFFIXES: dict[str, str] = {
-    JS_SUFFIX_BIND: JS_METHOD_BIND,
-    JS_SUFFIX_CALL: JS_METHOD_CALL,
-    JS_SUFFIX_APPLY: JS_METHOD_APPLY,
-}
 # `fn.bind(ctx)` / `fn.call(...)` / `fn.apply(...)` all use `fn`; in a value
 # position (`onError: handleError.bind(toast)`) the `.bind` resolves to the
 # Function.prototype builtin, so `fn` must be referenced separately or it

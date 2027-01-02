@@ -14,14 +14,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from codebase_rag import constants as cs
-from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.js_ts import utils as js_ts_utils
-from codebase_rag.parsers.js_ts.type_inference import JsTypeInferenceEngine
 from codebase_rag.tests.conftest import create_and_run_updater, get_relationships
 
 _Edges = dict[tuple[str, str], str | None]
@@ -207,40 +204,6 @@ def test_negative_constructions_and_property_reads_bind_nothing(
         assert f"{module}.Box.bump" not in _callees(mock_ingestor, f"{module}.{fn}"), fn
 
 
-def _construction_in(
-    language: cs.SupportedLanguage, source: str, receiver: str
-) -> str | None:
-    parsers, _ = load_parsers()
-    root = parsers[language].parse(source.encode()).root_node
-    start = len(source[: source.index(receiver)].encode())
-    node = js_ts_utils.construction_at(root, start, receiver)
-    return js_ts_utils.extract_constructor_name(node) if node is not None else None
-
-
-def test_construction_at_accepts_and_rejects_expressions() -> None:
-    for language, source, receiver in (
-        (cs.SupportedLanguage.TS, "new Box().bump();", "new Box()"),
-        (
-            cs.SupportedLanguage.TS,
-            "new Box<Map<string, number>>().bump();",
-            "new Box<Map<string, number>>()",
-        ),
-        (cs.SupportedLanguage.TSX, "(new Box).bump();", "(new Box)"),
-        (cs.SupportedLanguage.TS, "const s = 'é'; new Box().bump();", "new Box()"),
-    ):
-        assert _construction_in(language, source, receiver) == "Box", source
-
-    for source, receiver in (
-        ("(new Box() || other).bump();", "(new Box() || other)"),
-        ("newBox().bump();", "newBox()"),
-        ("new Box()().bump();", "new Box()()"),
-        ("new Box().bump();", "new Box"),
-    ):
-        assert _construction_in(cs.SupportedLanguage.TS, source, receiver) is None, (
-            source
-        )
-
-
 _DECOY = "export class Decoy { bump() { return 3; } }\n"
 
 _FORMS = {
@@ -366,32 +329,6 @@ def test_block_function_scoping_in_strict_and_sloppy_code(
         assert callees.get(f"{project}.m.Box.bump") == cs.EdgeResolution.EXACT
     else:
         assert f"{project}.m.Box.bump" not in callees
-
-
-def test_binding_scan_is_not_repeated_per_construction(
-    temp_repo: Path, mock_ingestor: MagicMock
-) -> None:
-    n = 200
-    body = "".join(
-        f"  const b{i} = new Box(); b{i}.bump();\n  new Box().bump();\n"
-        for i in range(n)
-    )
-    original = JsTypeInferenceEngine._js_declarator_span
-    with patch.object(
-        JsTypeInferenceEngine,
-        "_js_declarator_span",
-        autospec=True,
-        side_effect=original,
-    ) as scanned:
-        project = _index(
-            temp_repo / "many",
-            {"m.ts": _BOX_TS + "export function f() {\n" + body + "}\n"},
-            mock_ingestor,
-        )
-    assert _callees(mock_ingestor, f"{project}.m.f") == {
-        f"{project}.m.Box.bump": cs.EdgeResolution.EXACT
-    }
-    assert scanned.call_count <= 10 * n, scanned.call_count
 
 
 @pytest.mark.parametrize(

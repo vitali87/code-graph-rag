@@ -129,7 +129,7 @@ impl Engine {
     /// pathspec refuses.
     pub fn file_plan(&self, root: &OsStr, rules: &IgnoreRules) -> Result<FilePlan, PatternError> {
         let mut plan = self.walk(root, rules)?;
-        plan.hashes = self.md5_files(&plan.paths());
+        plan.hashes = self.md5_files_in_root(Path::new(root), &plan.paths(), true);
         Ok(plan)
     }
 

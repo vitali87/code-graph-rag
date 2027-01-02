@@ -1,0 +1,162 @@
+definition	demo.base.Base	{"label":"Function"}
+definition	demo.base.Base.describe	{"label":"Function"}
+definition	demo.base.Local	{"label":"Function"}
+definition	demo.base.Local.who	{"label":"Function"}
+definition	demo.fake.A	{"label":"Function"}
+definition	demo.fake.B	{"label":"Function"}
+definition	demo.fake.inherits	{"label":"Function"}
+definition	demo.kinds.Assigned	{"label":"Function"}
+definition	demo.kinds.Assigned.bye	{"label":"Function"}
+definition	demo.kinds.Child	{"label":"Function"}
+definition	demo.kinds.Created	{"label":"Function"}
+definition	demo.kinds.Literal	{"label":"Function"}
+definition	demo.kinds.Literal.arrow	{"label":"Function"}
+definition	demo.kinds.Literal.hello	{"label":"Function"}
+definition	demo.kinds.Literal.hi	{"label":"Function"}
+definition	demo.kinds.Literal.named	{"label":"Function"}
+definition	demo.kinds.Unknown.lost	{"label":"Function"}
+definition	demo.kinds.Whole	{"label":"Function"}
+definition	demo.kinds.f	{"label":"Function"}
+definition	demo.kinds.f.own	{"label":"Function"}
+definition	demo.kinds.g	{"label":"Function"}
+definition	demo.kinds.g.In	{"label":"Function"}
+definition	demo.kinds.g.In.own	{"label":"Function"}
+definition	demo.kinds.in_it	{"label":"Function"}
+imports	demo.kinds	{"B":"demo.base.Base","all":"demo.base","u":"util"}
+inherits	demo.base.Local	["demo.base.Base"]
+inherits	demo.kinds.Child	["demo.base.Base"]
+inherits	demo.kinds.Created	["demo.base.Base"]
+inherits	demo.kinds.In	["demo.base.Base"]
+inherits	demo.kinds.Whole	["demo.base.Base"]
+js_export	demo.base	{"binding":"demo.base.Base","kind":"local","name":"Base"}
+js_export	demo.base	{"binding":"demo.base.Local","kind":"local","name":"Local"}
+js_export	demo.kinds	{"binding":"demo.kinds.Assigned","kind":"local","name":"Assigned"}
+js_export	demo.kinds	{"binding":"demo.kinds.Child","kind":"local","name":"Child"}
+js_export	demo.kinds	{"binding":"demo.kinds.Created","kind":"local","name":"Created"}
+js_export	demo.kinds	{"binding":"demo.kinds.Literal","kind":"local","name":"Literal"}
+module	demo.base	{"language":"javascript","path":"base.js"}
+module	demo.fake	{"language":"javascript","path":"fake.js"}
+module	demo.kinds	{"language":"javascript","path":"kinds.js"}
+simple_name	A	["demo.fake.A"]
+simple_name	Assigned	["demo.kinds.Assigned"]
+simple_name	B	["demo.fake.B"]
+simple_name	Base	["demo.base.Base"]
+simple_name	Child	["demo.kinds.Child"]
+simple_name	Created	["demo.kinds.Created"]
+simple_name	In	["demo.kinds.g.In"]
+simple_name	Literal	["demo.kinds.Literal"]
+simple_name	Local	["demo.base.Local"]
+simple_name	Whole	["demo.kinds.Whole"]
+simple_name	arrow	["demo.kinds.Literal.arrow"]
+simple_name	bye	["demo.kinds.Assigned.bye"]
+simple_name	describe	["demo.base.Base.describe"]
+simple_name	f	["demo.kinds.f"]
+simple_name	g	["demo.kinds.g"]
+simple_name	hello	["demo.kinds.Literal.hello"]
+simple_name	hi	["demo.kinds.Literal.hi"]
+simple_name	in_it	["demo.kinds.in_it"]
+simple_name	inherits	["demo.fake.inherits"]
+simple_name	lost	["demo.kinds.Unknown.lost"]
+simple_name	named	["demo.kinds.Literal.named"]
+simple_name	own	["demo.kinds.f.own","demo.kinds.g.In.own"]
+simple_name	who	["demo.base.Local.who"]
+E	CALLS	Module	"demo.fake"	Function	"demo.fake.inherits"	{"arg_count":2,"col":2,"end_col":16,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.base"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.fake"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.kinds"	{}
+E	DEFINES	Function	"demo.base.Base"	Function	"demo.base.Base.describe"	{}
+E	DEFINES	Function	"demo.base.Local"	Function	"demo.base.Local.who"	{}
+E	DEFINES	Function	"demo.kinds.Assigned"	Function	"demo.kinds.Assigned.bye"	{}
+E	DEFINES	Function	"demo.kinds.Literal"	Function	"demo.kinds.Literal.arrow"	{}
+E	DEFINES	Function	"demo.kinds.Literal"	Function	"demo.kinds.Literal.hello"	{}
+E	DEFINES	Function	"demo.kinds.Literal"	Function	"demo.kinds.Literal.hi"	{}
+E	DEFINES	Function	"demo.kinds.Literal"	Function	"demo.kinds.Literal.named"	{}
+E	DEFINES	Function	"demo.kinds.Literal.hello"	Function	"demo.kinds.in_it"	{}
+E	DEFINES	Function	"demo.kinds.f"	Function	"demo.kinds.f.own"	{}
+E	DEFINES	Function	"demo.kinds.g"	Function	"demo.kinds.g.In"	{}
+E	DEFINES	Function	"demo.kinds.g.In"	Function	"demo.kinds.g.In.own"	{}
+E	DEFINES	Module	"demo.base"	Function	"demo.base.Base"	{}
+E	DEFINES	Module	"demo.base"	Function	"demo.base.Local"	{}
+E	DEFINES	Module	"demo.fake"	Function	"demo.fake.A"	{}
+E	DEFINES	Module	"demo.fake"	Function	"demo.fake.B"	{}
+E	DEFINES	Module	"demo.fake"	Function	"demo.fake.inherits"	{}
+E	DEFINES	Module	"demo.kinds"	Function	"demo.kinds.Assigned"	{}
+E	DEFINES	Module	"demo.kinds"	Function	"demo.kinds.Child"	{}
+E	DEFINES	Module	"demo.kinds"	Function	"demo.kinds.Created"	{}
+E	DEFINES	Module	"demo.kinds"	Function	"demo.kinds.Literal"	{}
+E	DEFINES	Module	"demo.kinds"	Function	"demo.kinds.Unknown.lost"	{}
+E	DEFINES	Module	"demo.kinds"	Function	"demo.kinds.Whole"	{}
+E	DEFINES	Module	"demo.kinds"	Function	"demo.kinds.f"	{}
+E	DEFINES	Module	"demo.kinds"	Function	"demo.kinds.g"	{}
+E	DEFINES_CONSTANT	Module	"demo.fake"	Constant	"demo.fake.u"	{}
+E	DEFINES_CONSTANT	Module	"demo.kinds"	Constant	"demo.kinds.B"	{}
+E	DEFINES_CONSTANT	Module	"demo.kinds"	Constant	"demo.kinds.all"	{}
+E	DEFINES_CONSTANT	Module	"demo.kinds"	Constant	"demo.kinds.u"	{}
+E	HAS_PARAMETER	Function	"demo.kinds.f"	Parameter	"demo.kinds.f.0"	{"index":0}
+E	IMPORTS	Module	"demo.kinds"	ExternalModule	"util"	{"alias":"u","col":0,"end_col":26,"end_line":1,"line":1}
+E	IMPORTS	Module	"demo.kinds"	Module	"demo.base"	{"alias":"B","col":0,"end_col":33,"end_line":2,"imported_name":"Base","line":2}
+E	IMPORTS	Module	"demo.kinds"	Module	"demo.base"	{"alias":"all","col":0,"end_col":30,"end_line":3,"line":3}
+E	INHERITS	Function	"demo.base.Local"	Function	"demo.base.Base"	{"base_index":0,"col":32,"end_col":36,"end_line":4,"line":4}
+E	INHERITS	Function	"demo.kinds.Child"	Function	"demo.base.Base"	{"base_index":0,"col":18,"end_col":19,"end_line":7,"line":7}
+E	INHERITS	Function	"demo.kinds.Created"	Function	"demo.base.Base"	{"base_index":0,"col":34,"end_col":35,"end_line":5,"line":5}
+E	INHERITS	Function	"demo.kinds.Whole"	Function	"demo.base.Base"	{"base_index":0,"col":18,"end_col":26,"end_line":9,"line":9}
+E	REFERENCES	Function	"demo.kinds.f"	Function	"demo.kinds.f.own"	{"col":42,"end_col":50,"end_line":15,"line":15,"resolution":"exact"}
+E	REFERENCES	Function	"demo.kinds.g"	Function	"demo.base.Base"	{"col":76,"end_col":77,"end_line":16,"line":16,"resolution":"exact"}
+E	REFERENCES	Function	"demo.kinds.g"	Function	"demo.kinds.g.In"	{"col":72,"end_col":74,"end_line":16,"line":16,"resolution":"exact"}
+E	REFERENCES	Function	"demo.kinds.g"	Function	"demo.kinds.g.In.own"	{"col":49,"end_col":57,"end_line":16,"line":16,"resolution":"exact"}
+E	REFERENCES	Module	"demo.base"	Function	"demo.base.Base"	{"col":19,"end_col":23,"end_line":6,"line":6,"resolution":"exact"}
+E	REFERENCES	Module	"demo.base"	Function	"demo.base.Base.describe"	{"col":26,"end_col":40,"end_line":2,"line":2,"resolution":"exact"}
+E	REFERENCES	Module	"demo.base"	Function	"demo.base.Local"	{"col":25,"end_col":30,"end_line":6,"line":6,"resolution":"exact"}
+E	REFERENCES	Module	"demo.base"	Function	"demo.base.Local.who"	{"col":22,"end_col":36,"end_line":5,"line":5,"resolution":"exact"}
+E	REFERENCES	Module	"demo.fake"	Function	"demo.fake.A"	{"col":11,"end_col":12,"end_line":4,"line":4,"resolution":"exact"}
+E	REFERENCES	Module	"demo.fake"	Function	"demo.fake.A"	{"col":17,"end_col":18,"end_line":5,"line":5,"resolution":"exact"}
+E	REFERENCES	Module	"demo.fake"	Function	"demo.fake.B"	{"col":14,"end_col":15,"end_line":4,"line":4,"resolution":"exact"}
+E	REFERENCES	Module	"demo.fake"	Function	"demo.fake.B"	{"col":14,"end_col":15,"end_line":5,"line":5,"resolution":"exact"}
+E	REFERENCES	Module	"demo.fake"	Function	"demo.fake.inherits"	{"col":12,"end_col":25,"end_line":1,"line":1,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.base.Base"	{"col":18,"end_col":19,"end_line":7,"line":7,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.base.Base"	{"col":18,"end_col":26,"end_line":9,"line":9,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.kinds.Assigned"	{"col":44,"end_col":52,"end_line":17,"line":17,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.kinds.Assigned.bye"	{"col":36,"end_col":44,"end_line":13,"line":13,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.kinds.Child"	{"col":11,"end_col":16,"end_line":7,"line":7,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.kinds.Child"	{"col":28,"end_col":33,"end_line":17,"line":17,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.kinds.Created"	{"col":19,"end_col":26,"end_line":17,"line":17,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.kinds.Literal"	{"col":35,"end_col":42,"end_line":17,"line":17,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.kinds.Literal.arrow"	{"col":82,"end_col":89,"end_line":11,"line":11,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.kinds.Literal.hello"	{"col":29,"end_col":64,"end_line":11,"line":11,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.kinds.Literal.hi"	{"col":66,"end_col":73,"end_line":11,"line":11,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.kinds.Literal.named"	{"col":98,"end_col":117,"end_line":11,"line":11,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.kinds.Unknown.lost"	{"col":22,"end_col":31,"end_line":14,"line":14,"resolution":"exact"}
+E	REFERENCES	Module	"demo.kinds"	Function	"demo.kinds.Whole"	{"col":11,"end_col":16,"end_line":9,"line":9,"resolution":"exact"}
+N	Constant	"demo.fake.u"	{"absolute_path":"<root>/fake.js","name":"u","path":"fake.js","start_col":6,"start_line":1,"value":"{ inherits() {} }"}
+N	Constant	"demo.kinds.B"	{"absolute_path":"<root>/kinds.js","name":"B","path":"kinds.js","start_col":6,"start_line":2,"value":"require('./base').Base"}
+N	Constant	"demo.kinds.all"	{"absolute_path":"<root>/kinds.js","name":"all","path":"kinds.js","start_col":6,"start_line":3,"value":"require('./base')"}
+N	Constant	"demo.kinds.u"	{"absolute_path":"<root>/kinds.js","name":"u","path":"kinds.js","start_col":6,"start_line":1,"value":"require('util')"}
+N	ExternalModule	"util"	{"name":"util","path":"util"}
+N	Function	"demo.base.Base"	{"absolute_path":"<root>/base.js","anchor_hash":"ah1:102506c70d38d0b836315333966068379aa70448de6f456e1ecd451694d4741b","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Base","name_start_col":9,"name_start_line":1,"param_types":[],"path":"base.js","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.base.Base.describe"	{"absolute_path":"<root>/base.js","anchor_hash":"ah1:9ab5bb91e150b642e2c22d851ce5b86640d647437615da9e18d9f0f80ff6ded8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"describe","name_start_col":26,"name_start_line":2,"path":"base.js","positional_params":[],"start_col":26,"start_line":2}
+N	Function	"demo.base.Local"	{"absolute_path":"<root>/base.js","anchor_hash":"ah1:6822ef97cb98c277fdf1ebf31b8ac6d9a390ba3f6c795f46b631dffccaa11c87","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Local","name_start_col":9,"name_start_line":3,"param_types":[],"path":"base.js","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.base.Local.who"	{"absolute_path":"<root>/base.js","anchor_hash":"ah1:9ab5bb91e150b642e2c22d851ce5b86640d647437615da9e18d9f0f80ff6ded8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"who","name_start_col":22,"name_start_line":5,"path":"base.js","positional_params":[],"start_col":22,"start_line":5}
+N	Function	"demo.fake.A"	{"absolute_path":"<root>/fake.js","anchor_hash":"ah1:e514a36d582782e41472ad9edd060306fba83889646509f8877fc6bebaadf751","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"A","name_start_col":9,"name_start_line":2,"param_types":[],"path":"fake.js","positional_params":[],"start_col":0,"start_line":2}
+N	Function	"demo.fake.B"	{"absolute_path":"<root>/fake.js","anchor_hash":"ah1:582b97e1de2cdd33ba0f843f59d43357fbf7fe5ffc983d3bcd4bcd6ec9989d61","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"B","name_start_col":9,"name_start_line":3,"param_types":[],"path":"fake.js","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.fake.inherits"	{"absolute_path":"<root>/fake.js","anchor_hash":"ah1:df797379502feddba7e8fb88d02972451032cf07c7f284719811fca0a84646c0","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"is_object_member":true,"modifiers":[],"name":"inherits","name_start_col":12,"name_start_line":1,"object_binding":"demo.fake.u","param_types":[],"path":"fake.js","positional_params":[],"start_col":12,"start_line":1}
+N	Function	"demo.kinds.Assigned"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:c2454c3ee24173aaf5b36a05680ad45f124390cc9d13542653b759df21a3180f","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":12,"is_exported":true,"modifiers":[],"name":"Assigned","name_start_col":9,"name_start_line":12,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":0,"start_line":12}
+N	Function	"demo.kinds.Assigned.bye"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:f52b299020dbb1036db5c3622c3c818eb58c00211772e0d502069754455396bd","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":13,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"bye","name_start_col":36,"name_start_line":13,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":36,"start_line":13}
+N	Function	"demo.kinds.Child"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:91ccf41fec8c8984c21890fd9db57ded60d4bbc6d02f47bef9ed5e45455c7fd8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"Child","name_start_col":9,"name_start_line":6,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":0,"start_line":6}
+N	Function	"demo.kinds.Created"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:94b495a4afcbb9f9678461431d859f7a07e24575b061fc2dfccd5c3edd659ed9","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Created","name_start_col":9,"name_start_line":4,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":0,"start_line":4}
+N	Function	"demo.kinds.Literal"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:03d80014181a8f1e25c36064e5bc57a164a2e20da379f965bed715ee60ca31de","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":10,"is_exported":true,"modifiers":[],"name":"Literal","name_start_col":9,"name_start_line":10,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":0,"start_line":10}
+N	Function	"demo.kinds.Literal.arrow"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:43fd1791db2922ecd472e17138839033fefa3bc2f3b42d06af54bfac8aa07c10","ast_branch_fingerprints":[],"ast_fingerprint":"4c76fb8fd6aaf528","ast_fingerprint_nodes":1,"decorators":[],"end_line":11,"is_exported":false,"modifiers":[],"name":"arrow","name_start_col":82,"name_start_line":11,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":82,"start_line":11}
+N	Function	"demo.kinds.Literal.hello"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:50e461b7505cbc260c4f767e18412b04d84d857b5c6c8c97458a1387c5d5619b","ast_branch_fingerprints":["d77c9bdc932103f5"],"ast_fingerprint":"94c4bf4a294581ba","ast_fingerprint_nodes":6,"decorators":[],"end_line":11,"is_exported":false,"modifiers":[],"name":"hello","name_start_col":29,"name_start_line":11,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":29,"start_line":11}
+N	Function	"demo.kinds.Literal.hi"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:603e14b9a8fbb51fe3b6d77f072b20f885435fec856ba0969a108b4acc8b6650","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":11,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"hi","name_start_col":66,"name_start_line":11,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":66,"start_line":11}
+N	Function	"demo.kinds.Literal.named"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:cee04a4b3b1a44b62857fab341fa83382e77374a6af09a64d38dd7518c5ba066","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":11,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"named","name_start_col":107,"name_start_line":11,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":98,"start_line":11}
+N	Function	"demo.kinds.Unknown.lost"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:1dcf059ff3b487552b02416c1e51406d9fe1c4be16c8aff33d8323093391ed33","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":14,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"lost","name_start_col":22,"name_start_line":14,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":22,"start_line":14}
+N	Function	"demo.kinds.Whole"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:f3728f7062671dec3a70d8546c653e646a957a903a496f87bb7a977030c916f2","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":8,"is_exported":false,"modifiers":[],"name":"Whole","name_start_col":9,"name_start_line":8,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":0,"start_line":8}
+N	Function	"demo.kinds.f"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:fc9b9750eb71d4b704daa487a29e24fa2942d926a9dfac1509a2c3731394a6a8","ast_branch_fingerprints":["96189737ab2ba567"],"ast_fingerprint":"66a2e789c945a6a1","ast_fingerprint_nodes":12,"decorators":[],"end_line":15,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":15,"param_types":[""],"path":"kinds.js","positional_params":["Shadow"],"start_col":0,"start_line":15}
+N	Function	"demo.kinds.f.own"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:af10dd4235f3d3c0b8d458eb1d25c8d68e2926b4ccac03d7733dab917f70c779","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":15,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"own","name_start_col":42,"name_start_line":15,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":42,"start_line":15}
+N	Function	"demo.kinds.g"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:9f76f8474ee6da260fadf57675e9b21e71096b11cc4c648110946f38355614c1","ast_branch_fingerprints":["5ea98da1446a9e6f","96189737ab2ba567","d77c9bdc932103f5"],"ast_fingerprint":"4be36f85dac1b635","ast_fingerprint_nodes":25,"decorators":[],"end_line":16,"is_exported":false,"modifiers":[],"name":"g","name_start_col":9,"name_start_line":16,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":0,"start_line":16}
+N	Function	"demo.kinds.g.In"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:e92d23520a60782bbda1efafe82bf23be3eee5e41655c31c48e6bc365d55ac10","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":16,"is_exported":false,"modifiers":[],"name":"In","name_start_col":24,"name_start_line":16,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":15,"start_line":16}
+N	Function	"demo.kinds.g.In.own"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:af10dd4235f3d3c0b8d458eb1d25c8d68e2926b4ccac03d7733dab917f70c779","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":16,"is_exported":false,"is_object_member":true,"modifiers":[],"name":"own","name_start_col":49,"name_start_line":16,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":49,"start_line":16}
+N	Function	"demo.kinds.in_it"	{"absolute_path":"<root>/kinds.js","anchor_hash":"ah1:99aaeb5ff98d7a5f10407b62d06be363a77b62b15c4c980d7c855940e10c4eb0","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":11,"is_exported":false,"modifiers":[],"name":"in_it","name_start_col":52,"name_start_line":11,"param_types":[],"path":"kinds.js","positional_params":[],"start_col":43,"start_line":11}
+N	Module	"demo.base"	{"absolute_path":"<root>/base.js","flow_covered":true,"interface_fingerprint":"5e7beec559e2c61c19c6cdca1a51f9245b06d1c835f84e7621ebc457170972aa","name":"base.js","path":"base.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.fake"	{"absolute_path":"<root>/fake.js","flow_covered":true,"interface_fingerprint":"94858c51e0e5c5cea30f988731644f9e6a017bcb06c8361f96c80df1255655d8","name":"fake.js","path":"fake.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.kinds"	{"absolute_path":"<root>/kinds.js","flow_covered":true,"interface_fingerprint":"51fc4fa055bd165d936c8942d31fcaa5dd6deb858e94151da63857bf803c9d75","name":"kinds.js","path":"kinds.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.kinds.f.0"	{"absolute_path":"<root>/kinds.js","has_default":false,"index":0,"is_variadic":false,"name":"Shadow","path":"kinds.js","start_col":11,"start_line":15}

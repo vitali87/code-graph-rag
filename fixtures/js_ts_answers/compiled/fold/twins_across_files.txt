@@ -1,0 +1,49 @@
+definition	demo.foo.bar	{"label":"Class"}
+definition	demo.foo.bar.X	{"label":"Method"}
+definition	demo.foo.bar.X2	{"label":"Class"}
+definition	demo.foo.bar.Y	{"label":"Class"}
+definition	demo.foo.bar.Y@4	{"label":"Class"}
+definition	demo.zz.Z	{"label":"Interface"}
+inherits	demo.foo.bar.Y	["Z"]
+js_export	demo.foo	{"binding":"demo.foo.X","kind":"local","name":"X"}
+js_export	demo.foo	{"binding":"demo.foo.Y","kind":"local","name":"Y"}
+js_export	demo.foo	{"binding":"demo.foo.bar","kind":"local","name":"bar"}
+js_export	demo.foo.bar	{"binding":"demo.foo.bar.X","kind":"local","name":"X"}
+js_export	demo.foo.bar	{"binding":"demo.foo.bar.X2","kind":"local","name":"X2"}
+js_export	demo.foo.bar	{"binding":"demo.foo.bar.Y","kind":"local","name":"Y"}
+js_export	demo.zz	{"binding":"demo.zz.Z","kind":"local","name":"Z"}
+module	demo.foo	{"language":"typescript","path":"foo.ts"}
+module	demo.foo.bar	{"language":"typescript","path":"foo/bar.ts"}
+module	demo.zz	{"language":"typescript","path":"zz.ts"}
+simple_name	X	["demo.foo.bar.X"]
+simple_name	X2	["demo.foo.bar.X2"]
+simple_name	Y	["demo.foo.bar.Y","demo.foo.bar.Y@4"]
+simple_name	Y@4	["demo.foo.bar.Y@4"]
+simple_name	Z	["demo.zz.Z"]
+simple_name	bar	["demo.foo.bar"]
+E	CONTAINS_MODULE	Folder	"<root>/foo"	Module	"demo.foo.bar"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.foo"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.zz"	{}
+E	DEFINES	Module	"demo.foo"	Class	"demo.foo.bar"	{}
+E	DEFINES	Module	"demo.foo"	Class	"demo.foo.bar.Y"	{}
+E	DEFINES	Module	"demo.foo.bar"	Class	"demo.foo.bar.X2"	{}
+E	DEFINES	Module	"demo.foo.bar"	Class	"demo.foo.bar.Y@4"	{}
+E	DEFINES	Module	"demo.foo.bar"	Interface	"demo.foo.bar.X"	{}
+E	DEFINES	Module	"demo.foo.bar"	Interface	"demo.foo.bar.Y"	{}
+E	DEFINES	Module	"demo.zz"	Interface	"demo.zz.Z"	{}
+E	DEFINES_METHOD	Class	"demo.foo.bar"	Method	"demo.foo.bar.X"	{}
+E	HAS_FIELD	Interface	"demo.foo.bar.X"	Field	"demo.foo.bar.X.a"	{}
+E	INHERITS	Interface	"demo.foo.bar.Y"	ExternalModule	"Z"	{"base_index":0,"col":27,"end_col":28,"end_line":2,"line":2}
+N	Class	"demo.foo.bar"	{"absolute_path":"<root>/foo.ts","anchor_hash":"ah1:5476c5f458d047ada385a7938125134ab3cb3ee47930f973e588592d3236b19b","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export","namespace"],"name":"bar","path":"foo.ts","start_col":7,"start_line":1}
+N	Class	"demo.foo.bar.X2"	{"absolute_path":"<root>/foo/bar.ts","anchor_hash":"ah1:0784d27c4f1d9e3e2a7b96aee1b6761e9c1f70a2c963cf46dce1023c3ff9251d","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"X2","path":"foo/bar.ts","start_col":7,"start_line":3}
+N	Class	"demo.foo.bar.Y"	{"absolute_path":"<root>/foo.ts","anchor_hash":"ah1:00f7d75baabdf27deb4574af3df3da8741033d9b7fb75b3943d08cfbbd42ce35","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Y","path":"foo.ts","start_col":53,"start_line":1}
+N	Class	"demo.foo.bar.Y@4"	{"absolute_path":"<root>/foo/bar.ts","anchor_hash":"ah1:00f7d75baabdf27deb4574af3df3da8741033d9b7fb75b3943d08cfbbd42ce35","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"Y","path":"foo/bar.ts","start_col":0,"start_line":4}
+N	ExternalModule	"Z"	{"name":"Z","path":"Z"}
+N	Field	"demo.foo.bar.X.a"	{"absolute_path":"<root>/foo/bar.ts","is_static":false,"modifiers":[],"name":"a","path":"foo/bar.ts","start_col":21,"start_line":1,"type_name":"number"}
+N	Interface	"demo.foo.bar.X"	{"absolute_path":"<root>/foo/bar.ts","anchor_hash":"ah1:51e8d65054cbe97a6b8a3f5c6dcc5f59d8e37091561b8b6542740628a05825a6","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"X","path":"foo/bar.ts","start_col":7,"start_line":1}
+N	Interface	"demo.foo.bar.Y"	{"absolute_path":"<root>/foo/bar.ts","anchor_hash":"ah1:5d3d00bf15fd7577a9aa5dbeeb4ae0d797a6d417b7f9e2bb4670990d99cc2139","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Y","path":"foo/bar.ts","start_col":7,"start_line":2}
+N	Interface	"demo.zz.Z"	{"absolute_path":"<root>/zz.ts","anchor_hash":"ah1:9f7ac0809bedff7f3d36999c728deec10a45e86f801dd514f019bd589bcdb80e","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Z","path":"zz.ts","start_col":7,"start_line":1}
+N	Method	"demo.foo.bar.X"	{"absolute_path":"<root>/foo.ts","anchor_hash":"ah1:6190fd4fed2445772aa2b6a4a934c7e9f102c1565ea949b07701c1d926f764b8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"X","name_start_col":39,"name_start_line":1,"param_types":[],"path":"foo.ts","positional_params":[],"start_col":30,"start_line":1}
+N	Module	"demo.foo"	{"absolute_path":"<root>/foo.ts","flow_covered":true,"interface_fingerprint":"9a5229ce8038a02f6a1f3fe6da7103b93339d75b833cf700f560ccff28055c1c","name":"foo.ts","path":"foo.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.foo.bar"	{"absolute_path":"<root>/foo/bar.ts","flow_covered":true,"interface_fingerprint":"5ab9844e381201fde99fb23042358e7253bc3d74bcd4b4938d2785ba7b04f2b5","name":"bar.ts","path":"foo/bar.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.zz"	{"absolute_path":"<root>/zz.ts","flow_covered":true,"interface_fingerprint":"0400275d5cbf52eb0fb61cbc822f0b64ae28cddd2dadcc828590c7e6b82b0217","name":"zz.ts","path":"zz.ts","unresolved_references":[],"unresolved_specifiers":[]}

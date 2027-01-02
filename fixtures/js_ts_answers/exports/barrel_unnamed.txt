@@ -1,0 +1,29 @@
+definition	demo.src.anon.anonymous_0_15	{"label":"Function"}
+definition	demo.src.listed.first	{"label":"Function"}
+definition	demo.src.listed.last	{"label":"Function"}
+js_default_export	demo.src.anon	{"binding":"demo.src.anon.anonymous_0_15"}
+js_export	demo.src.listed	{"binding":"demo.src.listed.first","kind":"local","name":"first"}
+js_export	demo.src.listed	{"binding":"demo.src.listed.last","kind":"local","name":"final"}
+module	demo.src.anon	{"language":"typescript","path":"src/anon.ts"}
+module	demo.src.blank	{"language":"typescript","path":"src/blank.ts"}
+module	demo.src.expr	{"language":"typescript","path":"src/expr.ts"}
+module	demo.src.listed	{"language":"typescript","path":"src/listed.ts"}
+simple_name	anonymous_0_15	["demo.src.anon.anonymous_0_15"]
+simple_name	first	["demo.src.listed.first"]
+simple_name	last	["demo.src.listed.last"]
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.anon"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.blank"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.expr"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.listed"	{}
+E	DEFINES	Module	"demo.src.anon"	Function	"demo.src.anon.anonymous_0_15"	{}
+E	DEFINES	Module	"demo.src.listed"	Function	"demo.src.listed.first"	{}
+E	DEFINES	Module	"demo.src.listed"	Function	"demo.src.listed.last"	{}
+E	DEFINES_CONSTANT	Module	"demo.src.expr"	Constant	"demo.src.expr.base"	{}
+N	Constant	"demo.src.expr.base"	{"absolute_path":"<root>/src/expr.ts","name":"base","path":"src/expr.ts","start_col":6,"start_line":1,"value":"40"}
+N	Function	"demo.src.anon.anonymous_0_15"	{"absolute_path":"<root>/src/anon.ts","anchor_hash":"ah1:d41b883af9e2b35332831495190553c467d31527e7839b5c858188fafd350506","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export","default"],"name":"anonymous_0_15","name_start_col":15,"name_start_line":1,"param_types":[],"path":"src/anon.ts","positional_params":[],"start_col":15,"start_line":1}
+N	Function	"demo.src.listed.first"	{"absolute_path":"<root>/src/listed.ts","anchor_hash":"ah1:8bc97dc34e1cc43838c1fa3e4c93b3209a9ab3467ac6b7db38ae9b2fd56498fa","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"first","name_start_col":9,"name_start_line":1,"param_types":[],"path":"src/listed.ts","positional_params":[],"return_type":"number","start_col":0,"start_line":1}
+N	Function	"demo.src.listed.last"	{"absolute_path":"<root>/src/listed.ts","anchor_hash":"ah1:2b99056cee474f1f212ac78e1b94401302b5db57ac66e3000b970f46e7d24fa3","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"last","name_start_col":9,"name_start_line":5,"param_types":[],"path":"src/listed.ts","positional_params":[],"return_type":"number","start_col":0,"start_line":5}
+N	Module	"demo.src.anon"	{"absolute_path":"<root>/src/anon.ts","flow_covered":true,"interface_fingerprint":"3c39dead8eccb274bff19752cd4d596c2e385603d7e6430795c6f32b80b9271f","name":"anon.ts","path":"src/anon.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.blank"	{"absolute_path":"<root>/src/blank.ts","flow_covered":true,"interface_fingerprint":"48cba21e298cda814c6b6f8a44c775ce933e364e0fd1f775f112dcebcee1bb88","name":"blank.ts","path":"src/blank.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.expr"	{"absolute_path":"<root>/src/expr.ts","flow_covered":true,"interface_fingerprint":"53a202c332e723cc38e3753c9b4b494546314ef592273bd02cc6832c7e2abf30","name":"expr.ts","path":"src/expr.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.listed"	{"absolute_path":"<root>/src/listed.ts","flow_covered":true,"interface_fingerprint":"e02fc0d3357c531b1e73ac3c159fbe16d974d2c46b0f1369396cb0e32adb808e","name":"listed.ts","path":"src/listed.ts","unresolved_references":[],"unresolved_specifiers":[]}

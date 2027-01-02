@@ -1,0 +1,33 @@
+definition	demo.work.js.run	{"label":"Function"}
+definition	demo.work.js.save	{"label":"Function"}
+definition	demo.work.py.save	{"label":"Function"}
+js_export	demo.work.js	{"binding":"demo.work.js.run","kind":"local","name":"run"}
+module	demo.work.js	{"language":"javascript","path":"work.js"}
+module	demo.work.py	{"language":"python","path":"work.py"}
+py_runtime	demo.work.py	{"paths":[[["save",null]]]}
+simple_name	run	["demo.work.js.run"]
+simple_name	save	["demo.work.js.save","demo.work.py.save"]
+E	CALLS	Function	"demo.work.js.run"	Function	"demo.work.js.save"	{"arg_count":1,"col":24,"end_col":48,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.work.js"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.work.py"	{}
+E	DEFINES	Module	"demo.work.js"	Function	"demo.work.js.run"	{}
+E	DEFINES	Module	"demo.work.js"	Function	"demo.work.js.save"	{}
+E	DEFINES	Module	"demo.work.py"	Function	"demo.work.py.save"	{}
+E	FLOWS_TO	Function	"demo.work.js.run"	Function	"demo.work.js.save"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Resource	"resource::ENV::HOLDER"	Resource	"resource::STDOUT::<dynamic>"	{"kind":"resource","scope":"demo.work.js.run","through":["demo.work.js.save"]}
+E	HAS_PARAMETER	Function	"demo.work.js.save"	Parameter	"demo.work.js.save.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.work.py.save"	Parameter	"demo.work.py.save.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.work.js"	CodeSmell	"demo.work.js.1.22.console_log"	{}
+E	READS_FROM	Function	"demo.work.js.run"	Resource	"resource::ENV::HOLDER"	{}
+E	WRITES_TO	Function	"demo.work.js.save"	Resource	"resource::STDOUT::<dynamic>"	{}
+E	WRITES_TO	Function	"demo.work.py.save"	Resource	"resource::STDOUT::<dynamic>"	{}
+N	CodeSmell	"demo.work.js.1.22.console_log"	{"end_line":1,"message":"Leftover console.log","name":"console_log","path":"work.js","snippet":"console.log(held)","start_line":1}
+N	Function	"demo.work.js.run"	{"absolute_path":"<root>/work.js","anchor_hash":"ah1:3c0e1ad0f5755c9bbffecf7f2aebd897f8902939984e49a4bf2f8eab9e6c340a","ast_branch_fingerprints":["6c7ec58b84c5a66e"],"ast_fingerprint":"9567f90b707a8188","ast_fingerprint_nodes":10,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"run","name_start_col":16,"name_start_line":2,"param_types":[],"path":"work.js","positional_params":[],"start_col":7,"start_line":2}
+N	Function	"demo.work.js.save"	{"absolute_path":"<root>/work.js","anchor_hash":"ah1:e16ae1def2349f3814db25ecb50e598af95a6ee79dc73ae745f52324c481a539","ast_branch_fingerprints":["7c5c13caccc68ab8"],"ast_fingerprint":"b917c650abf972a4","ast_fingerprint_nodes":8,"decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"save","name_start_col":9,"name_start_line":1,"param_types":[""],"path":"work.js","positional_params":["held"],"start_col":0,"start_line":1}
+N	Function	"demo.work.py.save"	{"absolute_path":"<root>/work.py","anchor_hash":"ah1:0f456558c07447321fff0afc57aa09c8dcb9f57f3599bac19cf8ccf1417c144e","ast_branch_fingerprints":["cff730a60793adcc"],"ast_fingerprint":"dc87e57d0c1afb4e","ast_fingerprint_nodes":6,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"save","name_start_col":4,"name_start_line":1,"param_types":[""],"path":"work.py","positional_params":["held"],"start_col":0,"start_line":1}
+N	Module	"demo.work.js"	{"absolute_path":"<root>/work.js","flow_covered":true,"interface_fingerprint":"14b8f2b669aaf0e9e134dfb588c098f5f64abe9bbf7c31051d97181af0058df9","name":"work.js","path":"work.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.work.py"	{"absolute_path":"<root>/work.py","flow_covered":true,"interface_fingerprint":"2317d6ad7ac4f85b58e9dbba579ae1a538ce57ca70c986b08af53109a150317a","name":"work.py","path":"work.py","unresolved_references":[]}
+N	Parameter	"demo.work.js.save.0"	{"absolute_path":"<root>/work.js","has_default":false,"index":0,"is_variadic":false,"name":"held","path":"work.js","start_col":14,"start_line":1}
+N	Parameter	"demo.work.py.save.0"	{"absolute_path":"<root>/work.py","has_default":false,"index":0,"is_variadic":false,"name":"held","path":"work.py","start_col":9,"start_line":1}
+N	Resource	"resource::ENV::HOLDER"	{"kind":"ENV","name":"HOLDER"}
+N	Resource	"resource::STDOUT::<dynamic>"	{"kind":"STDOUT","name":"<dynamic>"}

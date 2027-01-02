@@ -82,7 +82,7 @@ from codebase_rag.tests.fake_go_toolchain import (
     needs_posix,
     records,
 )
-from codebase_rag.tests.go_engine_corpus import ANSWERS
+from codebase_rag.tests.recorded_answers import GO_ANSWERS
 from codebase_rag.tests.test_go_frontend_modfile import (
     _graph,
     _keep_goflags,
@@ -107,7 +107,7 @@ from scripts.reference_graphs import DEFAULT_CACHE, fetch, load_manifest
 
 SHOWN_LEVELS = frozenset({"WARNING", "ERROR"})
 ALL_LEVELS = frozenset({"DEBUG", "INFO", *SHOWN_LEVELS})
-_PAYLOADS = ANSWERS / "payloads.json"
+_PAYLOADS = GO_ANSWERS.folder / "payloads.json"
 # Set to fetch the pinned repositories and run the type checker over them, as
 # the Go Frontend job does.
 _RUN_PINNED = "CGR_TEST_PINNED_GO"

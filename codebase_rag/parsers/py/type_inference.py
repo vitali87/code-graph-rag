@@ -31,10 +31,9 @@ from .variable_analyzer import PythonVariableAnalyzerMixin
 from .with_analyzer import PythonWithBindingMixin
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
 
     from ..factory import ASTCacheProtocol
-    from ..js_ts import JsTypeInferenceEngine
 
 
 # A name an annotation reads by itself, not as an attribute of another.
@@ -82,7 +81,6 @@ class PythonTypeInferenceEngine(
         "module_qn_to_file_path",
         "class_inheritance",
         "simple_name_lookup",
-        "_js_type_inference_getter",
         "_available_classes_cache",
         "_enum_members",
         "_answers",
@@ -101,7 +99,6 @@ class PythonTypeInferenceEngine(
         module_qn_to_file_path: dict[str, Path],
         class_inheritance: dict[str, list[str]],
         simple_name_lookup: SimpleNameLookup,
-        js_type_inference_getter: Callable[[], JsTypeInferenceEngine],
     ):
         self.import_processor = import_processor
         self.function_registry = function_registry
@@ -112,7 +109,6 @@ class PythonTypeInferenceEngine(
         self.module_qn_to_file_path = module_qn_to_file_path
         self.class_inheritance = class_inheritance
         self.simple_name_lookup = simple_name_lookup
-        self._js_type_inference_getter = js_type_inference_getter
 
         # Each enum's members by its qualified name. A Node as the key, or in
         # the value, would keep the enum's whole tree alive for the run.

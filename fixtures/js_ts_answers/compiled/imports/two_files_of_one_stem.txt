@@ -1,0 +1,22 @@
+definition	demo.lib.mjs.run	{"label":"Function"}
+definition	demo.lib.run	{"label":"Function"}
+imports	demo.app	{"run":"demo.lib.run"}
+js_export	demo.lib.mjs	{"binding":"demo.lib.mjs.run","kind":"local","name":"run"}
+module	demo.app	{"language":"javascript","path":"app.js"}
+module	demo.lib	{"language":"javascript","path":"lib.js"}
+module	demo.lib.mjs	{"language":"javascript","path":"lib.mjs"}
+simple_name	run	["demo.lib.mjs.run","demo.lib.run"]
+E	CALLS	Module	"demo.app"	Function	"demo.lib.run"	{"arg_count":0,"col":0,"end_col":5,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.lib"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.lib.mjs"	{}
+E	DEFINES	Module	"demo.lib"	Function	"demo.lib.run"	{}
+E	DEFINES	Module	"demo.lib.mjs"	Function	"demo.lib.mjs.run"	{}
+E	IMPORTS	Module	"demo.app"	Module	"demo.lib"	{"alias":"run","col":0,"end_col":32,"end_line":1,"imported_name":"run","line":1}
+E	REFERENCES	Module	"demo.lib"	Function	"demo.lib.run"	{"col":0,"end_col":31,"end_line":1,"line":1,"resolution":"exact"}
+E	REFERENCES	Module	"demo.lib"	Function	"demo.lib.run"	{"col":14,"end_col":31,"end_line":1,"line":1,"resolution":"exact"}
+N	Function	"demo.lib.mjs.run"	{"absolute_path":"<root>/lib.mjs","anchor_hash":"ah1:fa079a9d82fe8d6a19ebab133c5b2bf4ec54399b3febe4310b0e35df8b8c2e32","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"run","name_start_col":16,"name_start_line":1,"param_types":[],"path":"lib.mjs","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.lib.run"	{"absolute_path":"<root>/lib.js","anchor_hash":"ah1:2f7bf21543e45b54878cba2048e4575180ee527033ab9a8615c4f1978ebc24a1","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"run","name_start_col":23,"name_start_line":1,"param_types":[],"path":"lib.js","positional_params":[],"start_col":14,"start_line":1}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.js","flow_covered":true,"interface_fingerprint":"c9d644d1d10c34cfe5a24814e95aea0c6a853c0039c1147ff0254c42c45fdc86","name":"app.js","path":"app.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lib"	{"absolute_path":"<root>/lib.js","flow_covered":true,"interface_fingerprint":"c43ec025dc10bf0e60e29db37c3b4cb5a96449720318999586056ef833d4f6f7","name":"lib.js","path":"lib.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lib.mjs"	{"absolute_path":"<root>/lib.mjs","flow_covered":true,"interface_fingerprint":"b6fceba7e78c5f1997d62429106b7d3bb59fb3743e14f32bbc2bf24812f74b11","name":"lib.mjs","path":"lib.mjs","unresolved_references":[],"unresolved_specifiers":[]}

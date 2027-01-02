@@ -1,17 +1,14 @@
-"""What a run's own tables hold of JavaScript, TypeScript and TSX once the
-Rust engine reads the files and Python's pass 2 parses none
-(`js_ts_hand_back.py`, docs/reports/PHASE4_JSTS.md, steps 4d and 8c).
+"""What a run's own tables hold of JavaScript, TypeScript and TSX, which the
+Rust engine reads and Python's pass 2 parses none of (`js_ts_hand_back.py`,
+docs/reports/PHASE4_JSTS.md, steps 4d and 8c).
 
-The rows the engine writes are held to Python's in
-`test_js_ts_engine_definition_rows.py`, the lists the passes after stage 6
-read in `test_js_ts_engine_definition_facts.py` and the calls in
-`test_js_ts_engine_call_pass.py`. These tests hold the rest: every table of
-the run's registry, its definition processor and its import processor, as
-stage 6 leaves them, is the one the same run on Python leaves, on the corners
-of each rule, on generated files, on every snippet the tests write, and
-beside files of other languages that take the names a JS/TS file would.
-They hold too that a definition the fold names otherwise than the file's
-place in pass 2 did takes its place in all of them, and that a run parses and
+What the graph shows of them is held by the recorded answers
+(`js_ts_recorded.py`). These tests hold every table of the run's registry, its
+definition processor and its import processor, as stage 6 leaves them: a sync
+holds what a fresh index does, and a definition the fold names otherwise than
+the file's place in pass 2 did takes its place in all of them, on the corners
+of each rule, on generated files, and beside files of other languages that
+take the names a JS/TS file would. They hold too that a run parses and
 re-reads no more than it has to.
 """
 
@@ -20,37 +17,42 @@ from __future__ import annotations
 import json
 import random
 import re
-from collections.abc import Callable, Mapping, Sequence, Set
+from collections import defaultdict
+from collections.abc import Callable, Collection, Mapping, Sequence, Set
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag import exceptions as ex
-from codebase_rag import js_ts_hand_back
+from codebase_rag import js_ts_engine, js_ts_hand_back
+from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.services import IngestorProtocol
 from codebase_rag.services.graph_service import MemgraphIngestor
 from codebase_rag.tests.conftest import needs_binding_permissions
-from codebase_rag.tests.js_ts_calls_harness import SELECTION, written_repo
-from codebase_rag.tests.js_ts_engine_corpus import (
-    generated_definition_sources,
-    written_snippets,
-)
-from codebase_rag.tests.test_go_engine_incremental import (
-    Synced,
-    _assert_engines_agree,
-    _assert_same,
-)
-from codebase_rag.tests.test_js_ts_engine_definition_props import CORNERS, FOLD_CORNERS
+from codebase_rag.tests.engine_modes import not_compared
+from codebase_rag.tests.js_ts_calls_harness import written_repo
+from codebase_rag.tests.js_ts_definitions_corners import CORNERS, FOLD_CORNERS
+from codebase_rag.tests.js_ts_engine_corpus import generated_definition_sources
+from codebase_rag.tests.test_go_engine_incremental import Synced, _assert_fresh
 from codebase_rag.tests.test_js_ts_engine_exports import REPOSITORIES
-from codebase_rag.types_defs import NodeType, ResultRow
+from codebase_rag.types_defs import (
+    EngineDefinition,
+    GoFileProps,
+    JsTsFileRows,
+    JsTsIndexParts,
+    NodeType,
+    PropertyDict,
+    PropertyValue,
+    ResultRow,
+)
 from evals.cgr_graph import _StatefulIngestor
 
 _PROJECT = "demo"
-_PYTHON = cs.IndexEngine.PYTHON.value
 _SEED = 4801
 _GENERATED = 200
 
@@ -142,10 +144,16 @@ _REPOSITORIES: dict[str, Mapping[str, str | bytes]] = {
         if not name.startswith("fold_")
     },
     **{f"shared_{name}": files for name, files in SHARED_NAMES.items()},
+    "generated": {
+        f"d{at % 7}/m{at}{extension}": text
+        for at, (extension, text) in enumerate(
+            generated_definition_sources(random.Random(_SEED), _GENERATED)
+        )
+    },
 }
 # What a parse no run is to make raises.
 _PARSED = "a JS/TS file was parsed"
-# What a run on Python fills as it parses a file or resolves an import, and
+# What a run fills as it resolves an import, and
 # what it works out again, when it is asked, from a table held here.
 _CACHES = frozenset(
     {
@@ -215,12 +223,10 @@ class Run:
         self,
         repo: Path,
         scratch: Path,
-        spec: str,
         before: Callable[[GraphUpdater], None] | None = None,
     ) -> None:
         self.repo = repo
         self.state = scratch / "state"
-        self.spec = spec
         self.store = _StatefulIngestor()
         self.updater = self._new()
         self.tables: _Tables = {}
@@ -238,7 +244,6 @@ class Run:
             project_name=_PROJECT,
             skip_embeddings=True,
             state_dir=self.state,
-            index_engine=parse_index_engine(self.spec),
         )
 
     def index(
@@ -271,17 +276,11 @@ class Run:
             self.updater.run(force=force)
 
 
-def _assert_same_tables(rust: _Tables, python: _Tables) -> None:
-    assert rust.keys() == python.keys()
-    assert python
-    for name, table in python.items():
-        assert rust[name] == table, name
-
-
-def _assert_same_run(rust: Run, python: Run) -> None:
-    _assert_same_tables(rust.tables, python.tables)
-    assert rust.store.edge_props == python.store.edge_props
-    assert rust.store.keyed_edges == python.store.keyed_edges
+def _assert_same_tables(found: _Tables, expected: _Tables) -> None:
+    assert found.keys() == expected.keys()
+    assert expected
+    for name, table in expected.items():
+        assert found[name] == table, name
 
 
 def _named_otherwise(updater: GraphUpdater) -> None:
@@ -295,57 +294,19 @@ def _named_otherwise(updater: GraphUpdater) -> None:
     updater.simple_name_lookup["gone"].add(name)
 
 
-def _numbered(sources: Sequence[tuple[str, str]]) -> dict[str, str]:
-    return {
-        f"d{at % 7}/m{at}{extension}": text
-        for at, (extension, text) in enumerate(sources)
-    }
+@pytest.mark.parametrize("name", sorted(_REPOSITORIES))
+def test_the_folds_definitions_replace_every_one_placed_before_it(
+    name: str, tmp_path: Path
+) -> None:
+    repo = written_repo(tmp_path / "repo", _REPOSITORIES[name])
 
+    placed = Run(repo, tmp_path / "placed")
+    replaced = Run(repo, tmp_path / "replaced", _named_otherwise)
 
-class TestTheRunsTablesArePythons:
-    @pytest.mark.parametrize(
-        "before", [None, _named_otherwise], ids=["as_placed", "named_otherwise"]
-    )
-    @pytest.mark.parametrize("name", sorted(_REPOSITORIES))
-    def test_on_each_repository(
-        self,
-        name: str,
-        before: Callable[[GraphUpdater], None] | None,
-        tmp_path: Path,
-    ) -> None:
-        repo = written_repo(tmp_path / "repo", _REPOSITORIES[name])
-
-        python = Run(repo, tmp_path / "python", _PYTHON)
-        rust = Run(repo, tmp_path / "rust", SELECTION, before)
-
-        _assert_same_run(rust, python)
-        assert rust.updater.js_ts_engine_index is not None
-
-    @pytest.mark.parametrize(
-        "before", [None, _named_otherwise], ids=["as_placed", "named_otherwise"]
-    )
-    def test_on_generated_files(
-        self,
-        before: Callable[[GraphUpdater], None] | None,
-        tmp_path: Path,
-    ) -> None:
-        sources = generated_definition_sources(random.Random(_SEED), _GENERATED)
-        repo = written_repo(tmp_path / "repo", _numbered(sources))
-
-        python = Run(repo, tmp_path / "python", _PYTHON)
-        rust = Run(repo, tmp_path / "rust", SELECTION, before)
-
-        _assert_same_run(rust, python)
-
-    def test_on_every_js_ts_source_the_tests_write(self, tmp_path: Path) -> None:
-        sources = written_snippets()
-        assert len(sources) > _GENERATED
-        repo = written_repo(tmp_path / "repo", _numbered(sources))
-
-        python = Run(repo, tmp_path / "python", _PYTHON)
-        rust = Run(repo, tmp_path / "rust", SELECTION)
-
-        _assert_same_run(rust, python)
+    _assert_same_tables(replaced.tables, placed.tables)
+    assert replaced.store.edge_props == placed.store.edge_props
+    assert replaced.store.keyed_edges == placed.store.keyed_edges
+    assert replaced.updater.js_ts_engine_files is not None
 
 
 class _NoParser:
@@ -361,9 +322,6 @@ class _Unparsed(Synced):
 
     def _new(self, ingestor: MemgraphIngestor) -> GraphUpdater:
         made = super()._new(ingestor)
-        # `--engine-mode both` indexes the repository beside it with replicas,
-        # Python's among them, which parse it.
-        made.replica = super()._new(ingestor).replica
         stand_in = _NoParser()
         made.parsers = {
             language: stand_in if language in cs.JS_TS_LANGUAGES else parser
@@ -456,47 +414,40 @@ class TestARunAfterAnEdit:
         # The engine reads every JS/TS file on every run, so what a sync holds
         # of one no edit reached is no less than of one it re-parsed.
         repo = written_repo(tmp_path / "repo", _SYNCED)
-        rust = Run(repo, tmp_path / "rust", SELECTION)
+        synced = Run(repo, tmp_path / "synced")
         written_repo(repo, {edited: _EDITS[edited]})
-        rust.index()
-        fresh = Run(repo, tmp_path / "fresh", _PYTHON)
+        synced.index()
+        fresh = Run(repo, tmp_path / "fresh")
 
-        _assert_same_tables(_kept(rust.tables), _kept(fresh.tables))
+        _assert_same_tables(_kept(synced.tables), _kept(fresh.tables))
 
     def test_no_pass_parses_a_js_ts_file(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Read by the engine alone, on a full build, a sync and a re-ingest.
-        # What a sync asks of a file to choose what it re-parses (an edited
-        # one's interface, an importer's module instances) is Python's until
-        # phase 5.
-        for name in ("_source_interface_fingerprint", "_holds_module_instance"):
-            _with_parsers(monkeypatch, name)
+        # An edited file's interface, by which a sync chooses what it
+        # re-parses, is Python's until phase 5.
+        _with_parsers(monkeypatch, "_source_interface_fingerprint")
         repo = written_repo(tmp_path / "repo", _SYNCED)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", held_open, spec=_PYTHON)
-            rust = _Unparsed(repo, tmp_path / "rust", held_open, spec=SELECTION)
-            _assert_engines_agree(python, rust, fresh=True)
-            for rel, text in _EDITS.items():
+            run = _Unparsed(repo, tmp_path / "run", held_open)
+            for at, (rel, text) in enumerate(_EDITS.items()):
                 written_repo(repo, {rel: text})
-                for run in (python, rust):
-                    run.run()
-                _assert_same(python.graph, rust.graph, f"graph after {rel}")
+                run.run()
+                _assert_fresh(run, tmp_path / f"fresh_{at}")
                 written_repo(repo, {rel: _SYNCED[rel]})
-                for run in (python, rust):
-                    run.reingest([rel], [])
-                _assert_same(python.graph, rust.graph, f"graph with {rel} back")
+                run.reingest([rel], [])
+                _assert_fresh(run, tmp_path / f"fresh_{at}_back")
 
     def test_a_reingest_leaves_out_a_file_no_run_has_indexed(
         self, tmp_path: Path
     ) -> None:
         # `a/late.ts` is on the disk, and neither named to the re-ingest nor
-        # in the graph: the import that names it reaches no module, on either
-        # engine, until a run indexes it.
+        # in the graph: the import that names it reaches no module until a run
+        # indexes it.
         repo = written_repo(tmp_path / "repo", _SYNCED)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", held_open, spec=_PYTHON)
-            rust = Synced(repo, tmp_path / "rust", held_open, spec=SELECTION)
+            run = Synced(repo, tmp_path / "run", held_open)
             late = f"{_PROJECT}.a.late"
             written_repo(
                 repo,
@@ -508,16 +459,15 @@ class TestARunAfterAnEdit:
                     ),
                 },
             )
-            for run in (python, rust):
-                run.reingest(["b/user.js"], [])
-            _assert_same(python.graph, rust.graph, "graph after the re-ingest")
-            assert rust.held is not None
-            modules = rust.held.factory.definition_processor.module_qn_to_file_path
+            run.reingest(["b/user.js"], [])
+            assert not _edges(run.graph, cs.RelationshipType.CALLS, f"{late}.late")
+            assert run.held is not None
+            modules = run.held.factory.definition_processor.module_qn_to_file_path
             assert late not in modules
 
-            for run in (python, rust):
-                run.run()
-            _assert_same(python.graph, rust.graph, "graph after the run")
+            run.run()
+            assert _edges(run.graph, cs.RelationshipType.CALLS, f"{late}.late")
+            _assert_fresh(run, tmp_path / "fresh")
             assert late in modules
 
     @needs_binding_permissions
@@ -536,8 +486,8 @@ class TestARunAfterAnEdit:
             {"base.ts": f"export class {base} {{}}\n", "kept.ts": importer},
         )
         with ExitStack() as held_open:
-            rust = Synced(repo, tmp_path / "rust", held_open, spec=SELECTION)
-            (inherits,) = _edges(rust.graph, cs.RelationshipType.INHERITS)
+            run = Synced(repo, tmp_path / "run", held_open)
+            (inherits,) = _edges(run.graph, cs.RelationshipType.INHERITS)
             written_repo(repo, {"kept.ts": importer + "export const added = 1;\n"})
             read_ahead = GraphUpdater._read_js_ts_ahead
 
@@ -549,21 +499,41 @@ class TestARunAfterAnEdit:
                     (repo / "base.ts").chmod(0o644)
 
             monkeypatch.setattr(GraphUpdater, "_read_js_ts_ahead", denied)
-            rust.run()
+            run.run()
 
-            assert _edges(rust.graph, cs.RelationshipType.INHERITS) == [inherits]
-
-
-def _edges(graph: Sequence[str], kind: cs.RelationshipType) -> list[str]:
-    return [line for line in graph if line.startswith(f"E\t{kind.value}\t")]
+            assert _edges(run.graph, cs.RelationshipType.INHERITS) == [inherits]
 
 
-def test_a_fold_not_asked_for_the_calls_is_refused(tmp_path: Path) -> None:
+def _edges(
+    graph: Sequence[str], kind: cs.RelationshipType, named: str = ""
+) -> list[str]:
+    return [
+        line
+        for line in graph
+        if line.startswith(f"E\t{kind.value}\t") and named in line
+    ]
+
+
+def test_a_fold_not_asked_for_the_calls_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # What it reads of each file's tables comes with the calls' index.
     repo = written_repo(tmp_path / "repo", _SYNCED)
-    updater = Run(repo, tmp_path / "rust", SELECTION).updater
-    parts = updater.js_ts_engine_index
-    assert parts is not None
+    handed: list[JsTsIndexParts] = []
+    hand_back = js_ts_hand_back.hand_back
+
+    def recorded(
+        parts: JsTsIndexParts,
+        reparsed: Collection[str],
+        into: js_ts_hand_back.JsTsTables,
+    ) -> None:
+        handed.append(parts)
+        hand_back(parts, reparsed, into)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(js_ts_hand_back, "hand_back", recorded)
+        updater = Run(repo, tmp_path / "run").updater
+    parts = handed[-1]
     into = js_ts_hand_back.JsTsTables(
         repo_path=repo,
         registry=updater.function_registry,
@@ -578,3 +548,112 @@ def test_a_fold_not_asked_for_the_calls_is_refused(tmp_path: Path) -> None:
         js_ts_hand_back.hand_back(unlinked, (), into)
 
     assert _tables(updater) == before
+
+
+@pytest.mark.parametrize("how", ["sync", "reingest"])
+def test_a_caller_of_what_the_store_refused_is_read_again(
+    how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `make.ts` changes in nothing its caller could see, so the run keeps the
+    # caller's edge and puts it back once the file is written. The store
+    # refuses `make`, so the edge has nothing to hang on and is lost: the next
+    # run must read the caller again, which nothing changed.
+    source = (
+        "function log(n: number): void {}\nexport function make(): void { log(1); }\n"
+    )
+    repo = written_repo(
+        tmp_path / "repo",
+        {
+            "make.ts": source,
+            "use.ts": (
+                "import { make } from './make';\n"
+                "export function use(): void { make(); }\n"
+            ),
+        },
+    )
+    refused = f"{_PROJECT}.make.make"
+    write = js_ts_engine.write_definition_rows
+
+    class Refusing:
+        def __init__(self, inner: IngestorProtocol) -> None:
+            self._inner = inner
+
+        def ensure_node_batch(self, label: str, properties: PropertyDict) -> None:
+            if properties.get(cs.KEY_QUALIFIED_NAME) == refused:
+                raise RuntimeError("store refused")
+            self._inner.ensure_node_batch(label, properties)
+
+        def ensure_relationship_batch(
+            self,
+            start: tuple[str, str, PropertyValue],
+            rel_type: str,
+            end: tuple[str, str, PropertyValue],
+            properties: PropertyDict | None = None,
+        ) -> None:
+            self._inner.ensure_relationship_batch(
+                start, rel_type, end, properties=properties
+            )
+
+    def refusing(
+        found: Sequence[JsTsFileRows],
+        file_props: Mapping[str, GoFileProps],
+        sink: IngestorProtocol,
+    ) -> None:
+        write(found, file_props, Refusing(sink))
+
+    def calls(run: Synced) -> list[str]:
+        return [line for line in run.graph if refused in line and "CALLS" in line]
+
+    with not_compared():
+        run = Synced(repo, tmp_path / "run")
+        called = calls(run)
+        assert called
+        (repo / "make.ts").write_text(
+            source.replace("log(1)", "log(2)"), encoding=cs.ENCODING_UTF8
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(js_ts_engine, "write_definition_rows", refusing)
+            again = run.run if how == "sync" else partial(run.reingest, ["make.ts"], [])
+            with pytest.raises(RuntimeError, match="store refused"):
+                again()
+
+        run.run()
+
+        assert calls(run) == called
+
+
+def test_a_type_of_another_language_keeps_the_name_a_function_takes(
+    tmp_path: Path,
+) -> None:
+    # A Go interface and a TypeScript function of one full name hold it both,
+    # the function its entry. Handing TypeScript's definitions back leaves the
+    # name Go's in a type's place too.
+    simple_names: defaultdict[str, set[str]] = defaultdict(set)
+    registry = FunctionRegistryTrie(simple_name_lookup=simple_names)
+    with registry.in_language(cs.SupportedLanguage.GO):
+        registry["p.api.Shape"] = NodeType.INTERFACE
+        registry["p.api.Gone"] = NodeType.INTERFACE
+    own = ["p.api.Shape", "p.api.Gone", "p.api.old"]
+    with registry.in_language(cs.SupportedLanguage.TS):
+        for name in own:
+            registry.claim_other_space(name, NodeType.FUNCTION)
+            registry[name] = NodeType.FUNCTION
+    adopted = [
+        EngineDefinition(
+            f"p.api.{name}", f"p.api.{name}", NodeType.FUNCTION, name, line, 0, None
+        )
+        for line, name in enumerate(("Shape", "new"), 1)
+    ]
+
+    registry.replace_definitions(
+        own, adopted, languages=[cs.SupportedLanguage.TS] * len(adopted)
+    )
+
+    assert registry.get("p.api.Shape") == NodeType.FUNCTION
+    assert registry.type_kind("p.api.Shape") == NodeType.INTERFACE
+    # The interface alone holds a name no function has any more.
+    assert registry.get("p.api.Gone") == NodeType.INTERFACE
+    assert registry.language_of("p.api.Gone") == cs.SupportedLanguage.GO
+    assert simple_names["Gone"] == {"p.api.Gone"}
+    assert "p.api.old" not in registry
+    assert registry.get("p.api.new") == NodeType.FUNCTION

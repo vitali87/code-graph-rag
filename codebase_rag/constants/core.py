@@ -579,7 +579,6 @@ PREFIX_IIFE = "iife_"
 PREFIX_IIFE_DIRECT = "iife_direct_"
 PREFIX_FUNC = "func"
 
-
 IMPORT_DEFAULT_SUFFIX = ".default"
 # The simple name of a JS/TS module's default export: an unnamed
 # `export default class {...}` registers under it, so the `<module>.default`

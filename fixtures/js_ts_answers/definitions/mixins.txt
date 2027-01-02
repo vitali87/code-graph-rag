@@ -1,0 +1,71 @@
+definition	demo.m.Base	{"label":"Class"}
+definition	demo.m.Mix	{"label":"Function"}
+definition	demo.m.Mix.anonymous_1_25	{"label":"Class"}
+definition	demo.m.One	{"label":"Class"}
+definition	demo.m.ts.Base	{"label":"Class"}
+definition	demo.m.ts.Four	{"label":"Class"}
+definition	demo.m.ts.Mix	{"label":"Function"}
+definition	demo.m.ts.Mix.anonymous_1_25	{"label":"Class"}
+definition	demo.m.ts.One	{"label":"Class"}
+definition	demo.m.ts.Three	{"label":"Class"}
+definition	demo.m.ts.Two	{"label":"Class"}
+inherits	demo.m.Mix.anonymous_1_25	["B"]
+inherits	demo.m.One	["demo.m.Base"]
+inherits	demo.m.ts.Mix.anonymous_1_25	["B"]
+inherits	demo.m.ts.One	["demo.m.ts.Base"]
+inherits	demo.m.ts.Three	["demo.m.ts.Base"]
+inherits	demo.m.ts.Two	["demo.m.ts.Base"]
+module	demo.m	{"language":"javascript","path":"m.js"}
+module	demo.m.ts	{"language":"typescript","path":"m.ts"}
+simple_name	Base	["demo.m.Base","demo.m.ts.Base"]
+simple_name	Four	["demo.m.ts.Four"]
+simple_name	Mix	["demo.m.Mix","demo.m.ts.Mix"]
+simple_name	One	["demo.m.One","demo.m.ts.One"]
+simple_name	Three	["demo.m.ts.Three"]
+simple_name	Two	["demo.m.ts.Two"]
+simple_name	anonymous_1_25	["demo.m.Mix.anonymous_1_25","demo.m.ts.Mix.anonymous_1_25"]
+E	CALLS	Module	"demo.m"	Function	"demo.m.Mix"	{"arg_count":1,"col":18,"end_col":27,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Module	"demo.m.ts"	Function	"demo.m.ts.Mix"	{"arg_count":0,"col":19,"end_col":24,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Module	"demo.m.ts"	Function	"demo.m.ts.Mix"	{"arg_count":1,"col":18,"end_col":27,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Module	"demo.m.ts"	Function	"demo.m.ts.Mix"	{"arg_count":1,"col":18,"end_col":32,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Module	"demo.m.ts"	Function	"demo.m.ts.Mix"	{"arg_count":1,"col":22,"end_col":31,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Module	"demo.m.ts"	Function	"demo.m.ts.Mix"	{"arg_count":2,"col":20,"end_col":39,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.m"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.m.ts"	{}
+E	DEFINES	Function	"demo.m.Mix"	Class	"demo.m.Mix.anonymous_1_25"	{}
+E	DEFINES	Function	"demo.m.ts.Mix"	Class	"demo.m.ts.Mix.anonymous_1_25"	{}
+E	DEFINES	Module	"demo.m"	Class	"demo.m.Base"	{}
+E	DEFINES	Module	"demo.m"	Class	"demo.m.One"	{}
+E	DEFINES	Module	"demo.m"	Function	"demo.m.Mix"	{}
+E	DEFINES	Module	"demo.m.ts"	Class	"demo.m.ts.Base"	{}
+E	DEFINES	Module	"demo.m.ts"	Class	"demo.m.ts.Four"	{}
+E	DEFINES	Module	"demo.m.ts"	Class	"demo.m.ts.One"	{}
+E	DEFINES	Module	"demo.m.ts"	Class	"demo.m.ts.Three"	{}
+E	DEFINES	Module	"demo.m.ts"	Class	"demo.m.ts.Two"	{}
+E	DEFINES	Module	"demo.m.ts"	Function	"demo.m.ts.Mix"	{}
+E	HAS_PARAMETER	Function	"demo.m.Mix"	Parameter	"demo.m.Mix.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.m.ts.Mix"	Parameter	"demo.m.ts.Mix.0"	{"index":0}
+E	IMPLEMENTS	Class	"demo.m.ts.Two"	ExternalModule	"I"	{"col":47,"end_col":48,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.m.Mix.anonymous_1_25"	ExternalModule	"B"	{"base_index":0,"col":39,"end_col":40,"end_line":2,"line":2}
+E	INHERITS	Class	"demo.m.One"	Class	"demo.m.Base"	{"base_index":0,"col":22,"end_col":26,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.m.ts.Mix.anonymous_1_25"	ExternalModule	"B"	{"base_index":0,"col":39,"end_col":40,"end_line":2,"line":2}
+E	INHERITS	Class	"demo.m.ts.One"	Class	"demo.m.ts.Base"	{"base_index":0,"col":22,"end_col":26,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.m.ts.Three"	Class	"demo.m.ts.Base"	{"base_index":0,"col":24,"end_col":28,"end_line":5,"line":5}
+E	INHERITS	Class	"demo.m.ts.Two"	Class	"demo.m.ts.Base"	{"base_index":0,"col":26,"end_col":30,"end_line":4,"line":4}
+N	Class	"demo.m.Base"	{"absolute_path":"<root>/m.js","anchor_hash":"ah1:d3547084b7969d3dbffe16c2a9604529bfdccb02ab43466e0cabe6a94c1f1e2c","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Base","path":"m.js","start_col":0,"start_line":1}
+N	Class	"demo.m.Mix.anonymous_1_25"	{"absolute_path":"<root>/m.js","anchor_hash":"ah1:f2472f357f0ed88eacf06c68f47b2a5da2324256da4d7677a36388abdee2f172","decorators":[],"end_line":2,"is_exported":false,"modifiers":["extends"],"name":"anonymous_1_25","path":"m.js","start_col":25,"start_line":2}
+N	Class	"demo.m.One"	{"absolute_path":"<root>/m.js","anchor_hash":"ah1:1329f73f02fda7e08416d2e8e4156a71f6bd1ef7968b0597866c7f3f81d118ac","decorators":[],"end_line":3,"is_exported":true,"modifiers":["extends"],"name":"One","path":"m.js","start_col":0,"start_line":3}
+N	Class	"demo.m.ts.Base"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:58efe855b7ad35164b11c14586ab2f6cecb62f5fc027d89e69525f4b06cd5211","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Base","path":"m.ts","start_col":0,"start_line":1}
+N	Class	"demo.m.ts.Four"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:bd03b0de6a4240d456bbc00d2f2013fb2519e042fd2a6fceb22272309094033d","decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"Four","path":"m.ts","start_col":0,"start_line":6}
+N	Class	"demo.m.ts.Mix.anonymous_1_25"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:398f8ae2839f48bd882b0304766ff529951893ba093871467f7066eca7a0f732","decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"anonymous_1_25","path":"m.ts","start_col":25,"start_line":2}
+N	Class	"demo.m.ts.One"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:13909c2ec786e826bd9a23e2359fd715de40ff363d640aaf219f1e541f6cb8a3","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"One","path":"m.ts","start_col":0,"start_line":3}
+N	Class	"demo.m.ts.Three"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:0e6d76302c036ac42df0f2ed149a7d0f2b01cdd469bc008efc63d7804fb57e2e","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Three","path":"m.ts","start_col":0,"start_line":5}
+N	Class	"demo.m.ts.Two"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:9d529e5f200a769eb3b8d9aca1ece2d81287aff8f2bb087ba005e57a627bd160","decorators":[],"end_line":4,"is_exported":true,"modifiers":["implements"],"name":"Two","path":"m.ts","start_col":0,"start_line":4}
+N	ExternalModule	"B"	{"name":"B","path":"B"}
+N	ExternalModule	"I"	{"name":"I","path":"I"}
+N	Function	"demo.m.Mix"	{"absolute_path":"<root>/m.js","anchor_hash":"ah1:17232d6f3383a3f5d348f9c7b9aa4a5867f05404b12a6ddbae8751a674a4f437","ast_branch_fingerprints":["0a5dbc9ec51fb142"],"ast_fingerprint":"c260ce799dc84bd7","ast_fingerprint_nodes":9,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Mix","name_start_col":9,"name_start_line":2,"param_types":[""],"path":"m.js","positional_params":["B"],"start_col":0,"start_line":2}
+N	Function	"demo.m.ts.Mix"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:fa4efc8143ddad2cd004bd96348b6b196909766176e1c94778ec04e291c8bc6c","ast_branch_fingerprints":["b8f0df939c643d9f"],"ast_fingerprint":"93e1a1335aa69462","ast_fingerprint_nodes":10,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Mix","name_start_col":9,"name_start_line":2,"param_types":[""],"path":"m.ts","positional_params":["B"],"start_col":0,"start_line":2}
+N	Module	"demo.m"	{"absolute_path":"<root>/m.js","flow_covered":true,"interface_fingerprint":"c75e612f2cc0313d5d6731f3cb730ce558e2b95f8faf15c69c42d57bc97174fb","name":"m.js","path":"m.js","unresolved_references":["B"],"unresolved_specifiers":[]}
+N	Module	"demo.m.ts"	{"absolute_path":"<root>/m.ts","flow_covered":true,"interface_fingerprint":"6c2c64a01bdaad2999ec8d43ce7c00d141c4a26a4823af91e6ee24942fa36907","name":"m.ts","path":"m.ts","unresolved_references":["B","I"],"unresolved_specifiers":[]}
+N	Parameter	"demo.m.Mix.0"	{"absolute_path":"<root>/m.js","has_default":false,"index":0,"is_variadic":false,"name":"B","path":"m.js","start_col":13,"start_line":2}
+N	Parameter	"demo.m.ts.Mix.0"	{"absolute_path":"<root>/m.ts","has_default":false,"index":0,"is_variadic":false,"name":"B","path":"m.ts","start_col":13,"start_line":2}

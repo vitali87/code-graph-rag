@@ -26,7 +26,6 @@ from ...utils.path_utils import (
 )
 from ..build_lock import build_cached_artifact, toolchain_runs
 from ..frontend_mode import resolve_frontend_mode
-from ..js_ts.module_paths import discover_js_workspace_packages
 
 if TYPE_CHECKING:
     from ..frontends.protocol import SemanticFacts
@@ -327,7 +326,9 @@ def run_ts_frontend(repo_path: Path, files: Sequence[Path]) -> SemanticFacts:
         ).path
         if not compiler:
             return empty_facts()
-        packages = discover_js_workspace_packages(repo)
+        from ..js_configs import workspace_packages
+
+        packages = workspace_packages(repo)
         data = {
             "root": str(repo),
             "files": selected,

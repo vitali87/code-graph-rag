@@ -73,13 +73,13 @@ from .parsers.python_runtime_exports import (
 from .types_defs import (
     DeferredImportEdge,
     EngineDefinition,
-    JsTsDefinitionRows,
     JsTsMemberGroups,
     NodeType,
     PropertyDict,
     PythonBase,
     PythonClaim,
     PythonDefinitionFile,
+    PythonFileRows,
     PythonImport,
     PythonImportEdge,
     PythonImportTables,
@@ -231,9 +231,9 @@ def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
 
 
 def _raw_groups(groups: JsTsMemberGroups | None) -> engine_frame.RawPythonGroups:
-    parameters, fields, variants, constants = groups or JsTsMemberGroups()
-    limit = cs.CONSTANT_VALUE_MAX_CHARS if constants else None
-    return parameters, fields, variants, limit
+    asked = groups or JsTsMemberGroups()
+    limit = cs.CONSTANT_VALUE_MAX_CHARS if asked.constants else None
+    return asked.parameters, asked.fields, asked.variants, limit
 
 
 def python_read(
@@ -550,12 +550,12 @@ def python_callees(
     }
 
 
-def definition_rows(files: Iterable[PythonDefinitionFile]) -> list[JsTsDefinitionRows]:
+def definition_rows(files: Iterable[PythonDefinitionFile]) -> list[PythonFileRows]:
     """The rows of `files` as `js_ts_engine.write_definition_rows` takes a
     file's: its definitions' nodes with its members', and what contains or
     declares each."""
     return [
-        JsTsDefinitionRows(
+        PythonFileRows(
             path=file.path,
             nodes=[*file.rows, *file.members],
             updates=(),

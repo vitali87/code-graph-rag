@@ -28,17 +28,16 @@ from codebase_rag import engine_frame
 from codebase_rag.engine_frame import RawGoConstraint
 from codebase_rag.parsers.native_trees import describe
 from codebase_rag.tests.go_engine_corpus import (
-    ANSWERS,
     EXTRA_SOURCES,
     HAND_CLAUSE_HEADS,
     HAND_HEADS,
     HAND_NAMES,
-    RECORDING,
     generated_clause_heads,
     generated_heads,
     generated_names,
     whitespace_heads,
 )
+from codebase_rag.tests.recorded_answers import GO_ANSWERS
 from codebase_rag.types_defs import DescribedNode, JsonValue
 
 # Python's Go grammar, which only the treesitter-full extra installs.
@@ -66,7 +65,7 @@ MAX_TOKENS = 1000
 MAX_EXPR_SIZE = 4096
 MAX_FREE_TAGS = 10
 GO_FILE = "a.go"
-_ANSWERS = ANSWERS / "builds.json"
+_ANSWERS = GO_ANSWERS.folder / "builds.json"
 # The constraint every build meets, and one the reader does not read.
 ALWAYS: RawGoConstraint = ("and", "", (), 1, 1)
 UNKNOWN: RawGoConstraint = ("unknown", "", (), 1, 1)
@@ -337,7 +336,7 @@ def _asked(engine: engine_frame.Engine, corpus: Corpus) -> Answers:
 
 @pytest.fixture(scope="module")
 def recorded(corpus: Corpus) -> Answers:
-    if RECORDING:
+    if GO_ANSWERS.recording:
         engine = engine_frame.new_engine(1)
         assert engine is not None, "the extension lacks the engine; rebuild the crate"
         _record(_asked(engine, corpus))

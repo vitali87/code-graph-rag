@@ -1,5 +1,5 @@
-"""Sources whose calls name a definition in every way, for
-`test_js_ts_engine_names.py`: a library of modules that export and pass on
+"""Sources whose calls name a definition in every way, for the recorded answers
+(`js_ts_recorded.py`): a library of modules that export and pass on
 the same few names (`NAMES_LIBRARY`), and files of nested functions, classes
 and prototypes that call them (`generated_name_sources`).
 
