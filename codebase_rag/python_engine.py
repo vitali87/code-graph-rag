@@ -31,6 +31,10 @@ place in the walk from that read (`PythonSlotFile`), and stage 6 folds them
 on Python parse the files they walk themselves, the call pass first. A re-ingest
 is Python's. Where the project keeps its packages comes from the run
 (`PythonProject`).
+
+Step 7 moves the calls. Its first part types the variables of a caller
+(`python_local_types`), as `TypeInferenceEngine.build_local_variable_type_map`
+does, from the fold and the files it was made of. No run asks for them yet.
 """
 
 from __future__ import annotations
@@ -43,7 +47,13 @@ from typing import NamedTuple
 from . import constants as cs
 from . import engine_frame
 from . import exceptions as ex
-from .engine_frame import ModuleClaim, PythonReadHandle, RawPythonHeldName
+from .engine_frame import (
+    ModuleClaim,
+    PythonLinkedHandle,
+    PythonReadHandle,
+    RawPythonCaller,
+    RawPythonHeldName,
+)
 from .function_registry import FunctionRegistryTrie
 from .go_engine import pending_facts
 from .parsers import py_stdlib
@@ -418,6 +428,20 @@ def python_index(
         unreadable=tuple(unreadable),
         linked=linked,
     )
+
+
+def python_local_types(
+    linked: PythonLinkedHandle, callers: Mapping[str, Sequence[RawPythonCaller]]
+) -> dict[str, list[dict[str, str] | None]]:
+    """The types of the variables of each Python caller of `callers`, by
+    module, as `PythonTypeInferenceEngine.build_local_variable_type_map`
+    answers them: None for a node its file does not hold. Raises
+    `RuntimeError` when the extension holds none."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_PYTHON_LOCAL_TYPES):
+        raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
+    found = made.python_local_types(linked, list(callers.items()))
+    return dict(zip(callers, found, strict=True))
 
 
 def definition_rows(files: Iterable[PythonDefinitionFile]) -> list[JsTsDefinitionRows]:

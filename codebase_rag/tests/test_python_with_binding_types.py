@@ -27,6 +27,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import pytest
 from tree_sitter import Node
 
 from codebase_rag import constants as cs
@@ -172,10 +173,14 @@ LOCAL_PKG_CLASS = (
 
 
 def _build(tmp_path: Path, source: str, managers: bool) -> GraphUpdater:
-    repo = tmp_path / PROJECT
     files = {**PKG, "app.py": source}
     if managers:
         files["managers.py"] = MANAGERS
+    return _indexed(tmp_path, files)
+
+
+def _indexed(tmp_path: Path, files: dict[str, str]) -> GraphUpdater:
+    repo = tmp_path / PROJECT
     for rel, content in files.items():
         path = repo / rel
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -892,3 +897,47 @@ def test_package_root_beats_child_for_constructor_and_unpacked_calls(
     assert calls.get(f"{PROJECT}.pkg.api.First.ping") == EXACT
     assert calls.get(f"{PROJECT}.pkg.api.Second.pong") == EXACT
     assert f"{PROJECT}.pkg.child.Wrong.ping" not in calls
+
+
+# --- a manager a package hands on by `import *` ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "from tools import opened\n\ndef use():\n    with opened() as held:\n",
+        "import tools\n\ndef use():\n    with tools.opened() as held:\n",
+    ],
+    ids=["imported", "of-the-module"],
+)
+@pytest.mark.parametrize(
+    ("package", "bound"),
+    [
+        ("from .first import *\nfrom .second import *\n", "second"),
+        # `hidden` lists what it exports, and not this.
+        ("from .first import *\nfrom .hidden import *\n", "first"),
+    ],
+    ids=["the-last-one-binds", "one-that-does-not-export-it"],
+)
+def test_a_star_import_binds_a_context_manager_as_python_does(
+    tmp_path: Path, use: str, package: str, bound: str
+) -> None:
+    module = (
+        "from contextlib import contextmanager\n\n"
+        "class Held:\n    def send(self):\n        return 1\n\n"
+        "@contextmanager\ndef opened():\n    yield Held()\n"
+    )
+    updater = _indexed(
+        tmp_path,
+        {
+            "tools/__init__.py": package,
+            "tools/first.py": module,
+            "tools/second.py": module,
+            "tools/hidden.py": '__all__ = ["Held"]\n' + module,
+            "app.py": f"{use}        held.send()\n",
+        },
+    )
+
+    assert isinstance(updater.ingestor, _StatefulIngestor)
+    called = f"{PROJECT}.tools.{bound}.Held.send"
+    assert _app_calls(updater.ingestor)["use"].get(called) == EXACT

@@ -1752,7 +1752,32 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
 
    With the last: Jedi's facts joined, the call rows, IMPORTS and
    unresolved references, the callable flow's finalize, and the Python
-   evaluations on both engines in Toolchain Tests. *Tests:* itsdangerous's,
+   evaluations on both engines in Toolchain Tests.
+
+   The first comes ahead of steps 5 and 6, which it does not read:
+   - Type inference (#4463): the types a caller's variables hold
+     (`TypeInferenceEngine.build_local_variable_type_map`), from parameters,
+     annotations, assignments, loops, comprehensions, `with`, patterns,
+     fixtures and the returns of what the caller calls, with the narrowing of
+     guards and the cycle rule step 0 settled. The engine holds a fold with
+     the files it read (`PythonLinked`), keeps the trees it parses while it
+     answers, and answers the callers of each file on its pool
+     (`Engine.python_local_types`). Nothing calls it yet: the resolution
+     families that follow do, inside the engine.
+     *Tests:* `test_python_engine_types.py` records what Python answers for
+     each caller while it indexes and asks the engine the same, on written
+     sources whose types are spelled out, the snippets of the suite, generated
+     classes that hold, make and return one another, and damaged ones, on any
+     number of threads and in any order of asking. A new fuzz target,
+     `python_types`, reads, folds and types any bytes. By hand, the types of
+     django (32,064 callers), Superset (6,631), attrs, itsdangerous, asyncio,
+     rtoml and open-location-code are the same, name by name; django's take
+     5.5 seconds on four cores. Comparing found four faults in Python's own
+     answers, fixed there first: two classes of one name were asked in an
+     order that changed from run to run, a context manager under a star import
+     was looked up without the module's rules for stars, one byte that is not
+     UTF-8 lost a function all its types, and so did a comma too many in its
+     type parameters. *Tests:* itsdangerous's,
    attrs's and cJSON's graphs and answers on the preview equal the
    recorded ones, with Jedi off; `compare` with Jedi on; the preview count
    posted.

@@ -9,6 +9,7 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ... import logs as lg
+from ...language_spec import decode_node_text
 from ...types_defs import (
     FunctionRegistryTrieProtocol,
     LanguageQueries,
@@ -135,7 +136,7 @@ class PythonTypeInferenceEngine(
             )
         if first is None or first.text is None:
             return None
-        return first.text.decode(cs.ENCODING_UTF8)
+        return decode_node_text(first.text)
 
     @staticmethod
     def _parameter_names(def_node: Node) -> set[str]:
@@ -151,7 +152,7 @@ class PythonTypeInferenceEngine(
                 )
             )
             if ident is not None and ident.text is not None:
-                names.add(ident.text.decode(cs.ENCODING_UTF8))
+                names.add(decode_node_text(ident.text))
         return names
 
     @staticmethod
@@ -161,7 +162,7 @@ class PythonTypeInferenceEngine(
             return False
         for child in parent.named_children:
             if child.type == cs.TS_PY_DECORATOR and child.text is not None:
-                text = child.text.decode(cs.ENCODING_UTF8).lstrip("@").strip()
+                text = decode_node_text(child.text).lstrip("@").strip()
                 if text.split("(", 1)[0].rsplit(".", 1)[-1] in names:
                     return True
         return False
@@ -189,7 +190,7 @@ class PythonTypeInferenceEngine(
         return cls._has_decorator(method, cs.CLASSMETHOD_DECORATORS) or (
             name is not None
             and name.text is not None
-            and name.text.decode(cs.ENCODING_UTF8) in cs.PY_IMPLICIT_CLASS_RECEIVERS
+            and decode_node_text(name.text) in cs.PY_IMPLICIT_CLASS_RECEIVERS
         )
 
     @staticmethod
@@ -205,7 +206,7 @@ class PythonTypeInferenceEngine(
         while stack:
             node = stack.pop()
             if node.type == cs.TS_PY_IDENTIFIER:
-                if node.text is not None and node.text.decode(cs.ENCODING_UTF8) == name:
+                if node.text is not None and decode_node_text(node.text) == name:
                     return True
                 continue
             if node.type in _PATTERN_TYPES:
@@ -323,7 +324,7 @@ class PythonTypeInferenceEngine(
         return (
             node.type == cs.TS_PY_IDENTIFIER
             and node.text is not None
-            and node.text.decode(cs.ENCODING_UTF8) == name
+            and decode_node_text(node.text) == name
         )
 
     @classmethod
@@ -446,7 +447,7 @@ class PythonTypeInferenceEngine(
             if (
                 param.type == cs.TS_PY_IDENTIFIER
                 and param.text is not None
-                and (name := param.text.decode(cs.ENCODING_UTF8))
+                and (name := decode_node_text(param.text))
                 and (
                     class_name := self._infer_type_from_parameter_name(name, module_qn)
                 )

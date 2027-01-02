@@ -25,8 +25,8 @@ use cgr_graph_rs::engine::js_ts::facts::Groups;
 use cgr_graph_rs::engine::js_ts::resolve::COMPONENT_EXTENSIONS;
 use cgr_graph_rs::engine::js_ts::{Claim, JsTsFile, WalkRules};
 use cgr_graph_rs::engine::Engine;
-use cgr_graph_rs::trees::{NodeTypes, Rules};
-use cgr_graph_rs_fuzz::{require, Input};
+use cgr_graph_rs::trees::Rules;
+use cgr_graph_rs_fuzz::{require, rules, Input};
 use libfuzzer_sys::fuzz_target;
 
 const MAX_SOURCE_BYTES: usize = 4096;
@@ -145,47 +145,6 @@ fn source(input: &mut Input<'_>) -> Vec<u8> {
         out.extend_from_slice(input.pick(FRAGMENTS).as_bytes());
     }
     out
-}
-
-fn set(items: &[&str]) -> NodeTypes {
-    items.iter().map(|item| item.as_bytes().to_vec()).collect()
-}
-
-fn list(items: &[&str]) -> Vec<Vec<u8>> {
-    items.iter().map(|item| item.as_bytes().to_vec()).collect()
-}
-
-/// The tree walks' rules as `native_trees.rules()` hands them over.
-fn rules() -> Rules {
-    Rules {
-        anchor_version: "ah1:".into(),
-        comment: b"comment".to_vec(),
-        punct: set(&["(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "->", "=>"]),
-        id_token: b"\x01ID".to_vec(),
-        lit_token: b"\x02LIT".to_vec(),
-        id_substring: b"identifier".to_vec(),
-        id_extras: set(&[
-            "name",
-            "word",
-            "variable_name",
-            "simple_identifier",
-            "label",
-        ]),
-        lit_substrings: list(&["literal", "string", "number"]),
-        lit_extras: set(&["true", "false", "null", "escape_sequence"]),
-        block_substrings: list(&["block", "body"]),
-        block_extras: set(&["statement_list"]),
-        min_branch_nodes: 5,
-        wrapped_def_substring: b"function".to_vec(),
-        expression_body_types: set(&[]),
-        self_body_types: set(&[]),
-        hash_open: b"(".to_vec(),
-        hash_close: b")".to_vec(),
-        body_field: b"body".to_vec(),
-        dart_signature_types: set(&[]),
-        dart_signature_wrappers: set(&[]),
-        dart_function_body: b"function_body".to_vec(),
-    }
 }
 
 /// Each file read and summarised by `engine`.

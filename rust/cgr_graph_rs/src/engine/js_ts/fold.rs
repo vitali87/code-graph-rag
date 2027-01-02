@@ -488,7 +488,7 @@ fn bases(
         registry,
         others,
         walk_index: at.walk_index,
-        kinds: &BASE_LABELS,
+        kinds: Some(&BASE_LABELS),
     };
     let named = |parents: &[ParentRef]| {
         parents
@@ -552,7 +552,7 @@ fn deferred_bases(
                 registry: &index.registry,
                 others: inputs.others,
                 walk_index: usize::MAX,
-                kinds: &BASE_LABELS,
+                kinds: Some(&BASE_LABELS),
             },
             tables: &tables,
             whole: &whole,

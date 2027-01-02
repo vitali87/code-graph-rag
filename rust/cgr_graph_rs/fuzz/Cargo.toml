@@ -147,3 +147,10 @@ path = "fuzz_targets/python_notebook.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "python_types"
+path = "fuzz_targets/python_types.rs"
+test = false
+doc = false
+bench = false

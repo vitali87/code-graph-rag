@@ -235,14 +235,15 @@ pub struct Base {
 
 /// What the fold makes of a run's Python files: the project's index, whose
 /// modules are those of every claim and whose registry holds Python's
-/// definitions; the label of each name another language holds among them; each
-/// file it read, in walk order, what it imports pointed at the modules Python
+/// definitions; the label of each name another language holds among them, and
+/// which of these a class can extend; each file it read, in walk order, what it imports pointed at the modules Python
 /// loads; what their names are followed by; the bases of their classes, in the
 /// order the classes register; and the files it could not read, by their path
 /// from the root.
 pub struct PythonIndex {
     pub index: ProjectIndex,
     pub foreign: HashMap<String, String>,
+    pub foreign_types: HashSet<String>,
     pub files: Vec<PythonFile>,
     pub tables: Tables,
     pub bases: Vec<Base>,
@@ -472,6 +473,7 @@ impl Engine {
         PythonIndex {
             index,
             foreign,
+            foreign_types,
             files,
             tables,
             bases,

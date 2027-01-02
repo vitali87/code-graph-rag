@@ -921,7 +921,10 @@ class PythonExpressionAnalyzerMixin(_ExprBase):
         ):
             return result
 
-        for qn in self.simple_name_lookup.get(class_name, []):
+        # In one order, so that two classes of one name give the same answer
+        # in every run: the lookup holds a set, and Python orders one of
+        # strings anew in each process.
+        for qn in sorted(self.simple_name_lookup.get(class_name, [])):
             if result := self._try_resolve_method(qn, method_name):
                 logger.debug(
                     "Resolved {class_name}.{method_name} to {method_qn}",

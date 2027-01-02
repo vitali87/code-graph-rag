@@ -4,15 +4,14 @@
 //!
 //! A call can turn on another file's body: `const w = Shop.make()` takes the
 //! type `Shop.make` returns, read in the file that declares `Shop`. `Store`
-//! holds the trees the workers of a run read last, up to a bound of source
-//! bytes, as Python bounds its AST cache (issue #2926), and `Files` what one
-//! file's reading has opened of them.
+//! holds the trees the workers of a run read last (`HeldTrees`), and `Files`
+//! what one file's reading has opened of them.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use tree_sitter::{Node, Tree};
 
@@ -22,14 +21,12 @@ use super::intros::OwnNames;
 use super::nodes::{self, HOISTED};
 use super::scopes::{self, BindingIndex};
 use crate::engine::go::extract::named_children;
+use crate::engine::held_trees::HeldTrees;
 use crate::engine::js_ts::ancestry::Ancestry;
 use crate::engine::js_ts::docs::{definition_docstring, SiblingIndex};
 use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::syntax as sx;
 use crate::engine::js_ts::{read_source, Grammar, Parsers, Sources};
-
-/// How many bytes of source the trees a run keeps for later may hold.
-const KEPT_BYTES: usize = 32 << 20;
 
 /// A file's bytes, as its grammar reads them, their md5 and their tree.
 pub struct Source {
@@ -38,19 +35,12 @@ pub struct Source {
     pub tree: Tree,
 }
 
-/// The trees read last, newest at the back, and the bytes they hold.
-#[derive(Default)]
-struct Kept {
-    sources: VecDeque<(String, Arc<Source>)>,
-    bytes: usize,
-}
-
 /// The files of a run read again for its calls, under `root`, or from the
 /// bytes the run read itself (`Sources`).
 pub struct Store<'a> {
     root: &'a Path,
     sources: &'a Sources,
-    kept: Mutex<Kept>,
+    kept: HeldTrees<Source>,
 }
 
 impl<'a> Store<'a> {
@@ -58,50 +48,24 @@ impl<'a> Store<'a> {
         Store {
             root,
             sources,
-            kept: Mutex::default(),
+            kept: HeldTrees::default(),
         }
     }
 
     /// The file at `path` from the root, read and parsed now or a little
     /// earlier; None when it cannot be read or its parse does not finish.
     pub fn read(&self, path: &str, grammar: Grammar) -> Option<Arc<Source>> {
-        if let Some(found) = self.taken(path) {
-            return Some(found);
-        }
-        let (bytes, digest) = read_source(self.root, path, self.sources)?;
-        let tree = Parsers::default().of(grammar)?.parse(&bytes, None)?;
-        let source = Arc::new(Source {
-            bytes,
-            digest,
-            tree,
-        });
-        self.keep(path, &source);
-        Some(source)
-    }
-
-    /// The kept tree of `path`, put back as the newest.
-    fn taken(&self, path: &str) -> Option<Arc<Source>> {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        let at = kept.sources.iter().position(|(held, _)| held == path)?;
-        let entry = kept.sources.remove(at)?;
-        let source = Arc::clone(&entry.1);
-        kept.sources.push_back(entry);
-        Some(source)
-    }
-
-    fn keep(&self, path: &str, source: &Arc<Source>) {
-        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        if kept.sources.iter().any(|(held, _)| held == path) {
-            return;
-        }
-        kept.bytes += source.bytes.len();
-        kept.sources
-            .push_back((path.to_owned(), Arc::clone(source)));
-        while kept.bytes > KEPT_BYTES && kept.sources.len() > 1 {
-            if let Some((_, dropped)) = kept.sources.pop_front() {
-                kept.bytes -= dropped.bytes.len();
-            }
-        }
+        self.kept.get(path, || {
+            let (bytes, digest) = read_source(self.root, path, self.sources)?;
+            let tree = Parsers::default().of(grammar)?.parse(&bytes, None)?;
+            let read = bytes.len();
+            let source = Source {
+                bytes,
+                digest,
+                tree,
+            };
+            Some((source, read))
+        })
     }
 }
 

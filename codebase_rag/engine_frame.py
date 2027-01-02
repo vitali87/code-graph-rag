@@ -653,6 +653,9 @@ type RawJsTsTables = tuple[
     list[tuple[str, str]],
     list[tuple[str, list[tuple[str, int]]]],
 ]
+# `Engine.python_local_types`: a caller of a Python file by its node's start
+# byte, end byte and kind, and the class whose method it is.
+type RawPythonCaller = tuple[int, int, str, str | None]
 # `Engine.js_ts_local_types`: a caller of a JS/TS file by its node's start
 # byte, end byte and kind; and its variables' types, with where they hold
 # another, `(start byte, end byte, variable, type)`.
@@ -768,7 +771,8 @@ class JsTsLinkedHandle(Protocol):
 
 class PythonLinkedHandle(Protocol):
     """What the fold of a run's Python files leaves for the passes after it:
-    the registry, and what each module binds."""
+    the registry, what each module binds and each class extends, and where the
+    files are."""
 
     # Where each name leads through the modules that re-export it
     # (`follow_reexports`): by `python_runtime_star_rules` when `runtime` is
@@ -1149,6 +1153,14 @@ class Engine(Protocol):
         constant_limit: int | None = None,
         read: JsTsReadHandle | None = None,
     ) -> RawJsTsIndex | RawJsTsLinkedIndex: ...
+
+    # The types of the variables of Python callers, each module's in the order
+    # asked, None for a caller its file does not hold.
+    def python_local_types(
+        self,
+        linked: PythonLinkedHandle,
+        callers: Sequence[tuple[str, Sequence[RawPythonCaller]]],
+    ) -> list[list[dict[str, str] | None]]: ...
 
     # The types of the variables of JS/TS callers (phase 4, step 7), each
     # module's in the order asked, None for a caller its file does not hold;

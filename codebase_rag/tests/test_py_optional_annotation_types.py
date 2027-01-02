@@ -16,6 +16,8 @@ import pytest
 from codebase_rag import constants as cs
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
+from codebase_rag.parsers.py.forward_refs import unquote_forward_refs
+from codebase_rag.parsers.py.utils import reduce_optional_annotation
 from evals.cgr_graph import _StatefulIngestor
 
 PROJECT = "pyopt"
@@ -242,9 +244,6 @@ def test_optional_and_quoted_parameters_bind_exactly(
 
 
 def test_optional_and_forward_ref_reduction_rules() -> None:
-    from codebase_rag.parsers.py.forward_refs import unquote_forward_refs
-    from codebase_rag.parsers.py.utils import reduce_optional_annotation
-
     for annotation, reduced in (
         ("Optional[Repo]", "Repo"),
         ("typing.Optional[Repo]", "Repo"),
@@ -270,6 +269,62 @@ def test_optional_and_forward_ref_reduction_rules() -> None:
     assert unquote_forward_refs('Dict[str, "Node"]') == "Dict[str, Node]"
     assert unquote_forward_refs('Literal["Node"]') == 'Literal["Node"]'
     assert unquote_forward_refs('"a node"') == '"a node"'
+
+
+@pytest.mark.parametrize(
+    ("annotation", "read"),
+    [
+        ("\"Optional['Node']\"", "Optional[Node]"),
+        ('"No" "de"', "Node"),
+        ('"""\n    Node\n"""', "Node"),
+        ('r"Node"', "Node"),
+        (r'"N\x6fde"', "Node"),
+        ('"Node  # the root"', "Node"),
+        ('Dict[ str,"Node" ]', "Dict[ str,Node ]"),
+        ('Annotated["Node", "doc"]', 'Annotated[Node, "doc"]'),
+        ('typing.Annotated["Node", "doc"]', 'typing.Annotated[Node, "doc"]'),
+        ('Callable[["Node"], "Leaf"]', "Callable[[Node], Leaf]"),
+        ('"Node" | None', "Node | None"),
+        ('List[Literal["a"] | "Node"]', 'List[Literal["a"] | Node]'),
+        ('Dict["ключ", "Node"]', "Dict[ключ, Node]"),
+    ],
+)
+def test_a_forward_reference_is_read_where_a_type_stands(
+    annotation: str, read: str
+) -> None:
+    assert unquote_forward_refs(annotation) == read
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        "typing.Literal['Node']",
+        'f"Node"',
+        'f"{x}" "Node"',
+        'b"Node"',
+        '""',
+        '"# only a comment"',
+        '"Node; Leaf"',
+        '"Node = Leaf"',
+        '"Node += Leaf"',
+        '"(yield Node"',
+        '"yield Node"',
+        '"*Node"',
+        '"Node := Leaf"',
+        '"import node"',
+        r'"\x6"',
+        r'"\ud800"',
+        'Dict[str, "Node"',
+    ],
+)
+def test_a_string_that_spells_no_type_stays_as_it_is(annotation: str) -> None:
+    assert unquote_forward_refs(annotation) == annotation
+
+
+def test_a_forward_reference_within_thousands_of_brackets_is_read() -> None:
+    depth = 5_000
+    annotation = "List[" * depth + '"Node"' + "]" * depth
+    assert unquote_forward_refs(annotation) == annotation.replace('"', "")
 
 
 def test_unions_and_literal_strings_do_not_bind_exactly(

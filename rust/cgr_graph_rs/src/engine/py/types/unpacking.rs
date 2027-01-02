@@ -1,0 +1,283 @@
+//! What annotations and unpackings give the names they bind
+//! (`_process_assignment_annotation` and `_process_assignment_unpacking` in
+//! `codebase_rag/parsers/py/ast_analyzer.py`): `q: T`, and `a, b = pair()` by
+//! the `tuple[A, B]` the callee returns.
+
+use std::collections::{BTreeSet, HashSet};
+
+use super::annotations::{annotation_text, unquoted};
+use super::answers::Answered;
+use super::infer::Infer;
+use super::returns::Element;
+use super::syntax_node::Syn;
+use super::traversal::bound_name;
+use super::walks::{
+    belongs_to, binds_only_its_own_class, defining_call, nonlocal_names, supersedes_annotation,
+    Decisions,
+};
+use super::Types;
+use crate::engine::ignore::python_str::strip;
+use crate::engine::py::syntax as py;
+
+const DOT: char = '.';
+/// `cs.PY_UNPACKING_TARGET_TYPES`.
+pub const TARGETS: [&str; 3] = [py::PATTERN_LIST, py::TUPLE_PATTERN, py::LIST_PATTERN];
+/// `cs.PY_UNPACKING_VALUE_TYPES`.
+pub const VALUES: [&str; 3] = [py::EXPRESSION_LIST, py::LIST, py::TUPLE];
+const SPLATS: [&str; 2] = [py::LIST_SPLAT, py::DICTIONARY_SPLAT];
+
+/// The caller an unpacking stands in, and every name it reads as a local.
+struct Caller<'f, 'c> {
+    node: Syn<'f>,
+    bound: HashSet<String>,
+    module_qn: &'c str,
+}
+
+pub fn without_comments(node: Syn<'_>) -> Vec<Syn<'_>> {
+    let children = node.named().into_iter();
+    children.filter(|child| !child.is(py::COMMENT)).collect()
+}
+
+impl<'f> Infer<'f> {
+    /// `_process_assignment_annotation`: an annotation types a name its value
+    /// gave no type for; of several the last.
+    pub fn type_annotated(&self, function: Syn<'f>, assignments: &[Syn<'f>], types: &mut Types) {
+        let mut written: BTreeSet<String> = BTreeSet::new();
+        let mut assignments = assignments.to_vec();
+        assignments.sort_by_key(|assignment| assignment.start());
+        for assignment in assignments {
+            let annotation = assignment.field(py::FIELD_TYPE);
+            let target = assignment.field(py::FIELD_LEFT);
+            let Some((annotation, target)) = annotation.zip(target) else {
+                continue;
+            };
+            if assignment.scope() != Some(function) {
+                continue;
+            }
+            let Some(name) = bound_name(target) else {
+                continue;
+            };
+            if types.contains_key(&name) && !written.contains(&name) {
+                continue;
+            }
+            let text = annotation_text(annotation).unwrap_or_default();
+            if let Some(found) = self.annotated_name_type(&text) {
+                types.insert(name.clone(), found);
+                written.insert(name);
+            }
+        }
+    }
+
+    /// `_type_of_annotated_name`: a `tuple[...]` alone keeps its text, which
+    /// an unpacking splits.
+    pub fn annotated_name_type(&self, text: &str) -> Option<String> {
+        let text = unquoted(strip(text));
+        if !self.tuple_elements(text, "").is_empty() {
+            return Some(text.to_owned());
+        }
+        self.annotated(text, "")
+    }
+
+    /// `_process_assignment_unpacking`.
+    pub fn type_unpacked(
+        &self,
+        function: Syn<'f>,
+        assignments: &[Syn<'f>],
+        types: &mut Types,
+        module_qn: &str,
+        decisions: &Decisions,
+    ) -> Answered<()> {
+        let is_unpacking = |assignment: &Syn<'f>| {
+            let target = assignment.field(py::FIELD_LEFT);
+            target.is_some_and(|target| target.one_of(&TARGETS))
+                && belongs_to(*assignment, function)
+        };
+        let assignments = assignments.iter().copied();
+        let unpackings: Vec<Syn<'f>> = assignments.filter(is_unpacking).collect();
+        if unpackings.is_empty() {
+            return Ok(());
+        }
+        let caller = Caller {
+            node: function,
+            bound: self.bound_names(function, module_qn),
+            module_qn,
+        };
+        for unpacking in unpackings {
+            let reads = decisions.reads_at(types, unpacking.start());
+            self.bind_unpacked(unpacking, &caller, &reads, types)?;
+        }
+        Ok(())
+    }
+
+    /// `_bind_unpacked_targets`: each target takes the type at its position.
+    fn bind_unpacked(
+        &self,
+        unpacking: Syn<'f>,
+        caller: &Caller<'f, '_>,
+        reads: &Types,
+        types: &mut Types,
+    ) -> Answered<()> {
+        let target = unpacking.field(py::FIELD_LEFT);
+        let Some((target, value)) = target.zip(unpacking.field(py::FIELD_RIGHT)) else {
+            return Ok(());
+        };
+        let mut elements = self.unpacked_elements(value, caller, reads)?;
+        if elements.is_empty() && value.one_of(&VALUES) {
+            // `r, w = Reader(), Writer()`: each position by its own value.
+            elements = self.value_elements(value, caller, reads)?;
+        }
+        let targets = without_comments(target);
+        if let [(_, true)] = elements[..] {
+            elements = vec![elements.remove(0); targets.len()];
+        }
+        if elements.len() != targets.len() {
+            return Ok(());
+        }
+        // One taken only for a `nonlocal` target binds the declared names
+        // here; the others are the nested def's own.
+        let is_nested = unpacking.scope().map(Syn::id) != Some(caller.node.id());
+        let declared = is_nested.then(|| nonlocal_names(unpacking, caller.node));
+        for (target, (element, _)) in targets.into_iter().zip(elements) {
+            let Some(name) = bound_name(target).filter(|_| !element.is_empty()) else {
+                continue;
+            };
+            if declared
+                .as_ref()
+                .is_none_or(|declared| declared.contains(&name))
+            {
+                types.entry(name).or_insert(element);
+            }
+        }
+        Ok(())
+    }
+
+    /// `_unpacked_value_elements`: the type of each value of a literal
+    /// sequence, "" for one without; none where a splat shifts the positions.
+    fn value_elements(
+        &self,
+        sequence: Syn<'f>,
+        caller: &Caller<'f, '_>,
+        reads: &Types,
+    ) -> Answered<Vec<Element>> {
+        let values = without_comments(sequence);
+        let holds_splat = |value: &Syn<'f>| {
+            let is_splat = |node: &Syn<'f>| node.one_of(&SPLATS);
+            is_splat(value) || value.named().iter().any(is_splat)
+        };
+        if values.iter().any(holds_splat) {
+            return Ok(Vec::new());
+        }
+        let element = |value: Syn<'f>| {
+            let found = self.unpacked_value(value, caller, reads)?;
+            Ok((found.unwrap_or_default(), false))
+        };
+        values.into_iter().map(element).collect()
+    }
+
+    /// `_unpacked_value_type`: a callee the function binds itself is not the
+    /// module's of that name, unless it is a class the function defines.
+    fn unpacked_value(
+        &self,
+        value: Syn<'f>,
+        caller: &Caller<'f, '_>,
+        reads: &Types,
+    ) -> Answered<Option<String>> {
+        let callee = value.is(py::CALL).then(|| value.field(py::FIELD_FUNCTION));
+        if let Some(name) = callee.flatten().and_then(bound_name) {
+            if caller.bound.contains(&name) && !binds_only_its_own_class(caller.node, &name) {
+                return Ok(self.parameter_call_type(value, &name, caller.module_qn));
+            }
+        }
+        self.read_type(value, caller.module_qn, reads)
+    }
+
+    /// `_unpacked_elements`: the positions of the tuple a value carries: by
+    /// what its call returns, else by the `tuple[...]` the name is annotated
+    /// with, unless the name was bound again since.
+    fn unpacked_elements(
+        &self,
+        value: Syn<'f>,
+        caller: &Caller<'f, '_>,
+        reads: &Types,
+    ) -> Answered<Vec<Element>> {
+        if let Some(call) = defining_call(value, caller.node) {
+            let elements = self.returned_elements(call, caller, reads)?;
+            if !elements.is_empty() {
+                return Ok(elements);
+            }
+        }
+        if !value.is(py::IDENTIFIER) {
+            return Ok(Vec::new());
+        }
+        let name = value.text();
+        let Some(stored) = reads.get(name.as_ref()) else {
+            return Ok(Vec::new());
+        };
+        if supersedes_annotation(&name, value.start(), caller.node) {
+            return Ok(Vec::new());
+        }
+        Ok(self.tuple_elements(stored, ""))
+    }
+
+    /// `_tuple_return_elements`: the positions of the `tuple[...]` the callee
+    /// is annotated to return.
+    fn returned_elements(
+        &self,
+        call: Syn<'f>,
+        caller: &Caller<'f, '_>,
+        reads: &Types,
+    ) -> Answered<Vec<Element>> {
+        let Some((definition, qualified_name)) = self.callee_definition(call, caller, reads)?
+        else {
+            return Ok(Vec::new());
+        };
+        let annotation = definition.field(py::FIELD_RETURN_TYPE);
+        let text = annotation.and_then(annotation_text);
+        Ok(text.map_or_else(Vec::new, |text| self.tuple_elements(&text, &qualified_name)))
+    }
+
+    /// `_callee_definition`: what a call invokes and its qualified name; none
+    /// for a name bound in the caller's own scope.
+    fn callee_definition(
+        &self,
+        call: Syn<'f>,
+        caller: &Caller<'f, '_>,
+        reads: &Types,
+    ) -> Answered<Option<(Syn<'f>, String)>> {
+        let Some(callee) = call.field(py::FIELD_FUNCTION) else {
+            return Ok(None);
+        };
+        let (text, module_qn) = (callee.text(), caller.module_qn);
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let function = |function_qn: String| {
+            let definition = self.function_node(&function_qn)?;
+            Some((definition, function_qn))
+        };
+        if callee.is(py::IDENTIFIER) {
+            if caller.bound.contains(text.as_ref()) {
+                return Ok(None);
+            }
+            let imported = self.view.imported(module_qn, &text).map(str::to_owned);
+            let found = imported.and_then(function);
+            return Ok(found.or_else(|| function(format!("{module_qn}{DOT}{text}"))));
+        }
+        if !callee.is(py::ATTRIBUTE) {
+            return Ok(None);
+        }
+        // `helpers.make_pair()`, through the package's re-exports.
+        if let Some((head, rest)) = text.split_once(DOT).filter(|(_, rest)| !rest.is_empty()) {
+            let is_free = !caller.bound.contains(head);
+            let module = is_free
+                .then(|| self.view.imported(module_qn, head))
+                .flatten();
+            let found = module.map(|module| self.view.follow(&format!("{module}{DOT}{rest}")));
+            if let Some(found) = found.and_then(function) {
+                return Ok(Some(found));
+            }
+        }
+        let method_qn = self.method_named(&text, module_qn, Some(reads))?;
+        Ok(method_qn.and_then(|method_qn| Some((self.method_node(&method_qn)?, method_qn))))
+    }
+}
