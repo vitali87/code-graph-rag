@@ -33,10 +33,9 @@ from ..types_defs import (
     PropertyDict,
     SimpleNameLookup,
 )
-from ..utils import qn_markers
 from ..utils.fqn_resolver import scoped_name_parts
 from ..utils.path_utils import cached_relative_path, cached_resolve_posix
-from . import export_detection
+from . import export_detection, js_bindings
 from .anchor_hash import anchor_hash_props
 from .ast_fingerprint import fingerprint_props
 from .cpp import out_of_line
@@ -50,8 +49,6 @@ from .dart import (
     dart_return_type_name,
 )
 from .endpoints import emit_endpoints, queue_endpoints
-from .js_ts import prototypes
-from .js_ts import utils as js_ts_utils
 from .lean import utils as lean_utils
 from .lean.names import lean_candidates
 from .lua import utils as lua_utils
@@ -481,11 +478,7 @@ class FunctionIngestMixin:
                 # `instance` with no type to be named after) is not given
                 # an invented one.
                 return lean_utils.lean_declaration_name(func_node) is None
-            case (
-                cs.SupportedLanguage.PYTHON
-                | cs.SupportedLanguage.TS
-                | cs.SupportedLanguage.TSX
-            ):
+            case cs.SupportedLanguage.PYTHON:
                 return func_node.start_byte in self.folded_overloads.get(
                     module_qn, frozenset()
                 )
@@ -595,23 +588,6 @@ class FunctionIngestMixin:
         lang_config: LanguageSpec,
         lang_queries: LanguageQueries,
     ) -> bool:
-        # A nameless JS/TS function expression may be one a NAMED pass
-        # (object literal, export, assignment, prototype) registers under its
-        # real name; those passes run after this one, so hold the anonymous
-        # registration back and flush only unclaimed spans (each eager
-        # registration was a duplicate node).
-        if language in cs.JS_TS_LANGUAGES and resolution.is_anonymous:
-            self._deferred_js_anonymous.append(
-                _DeferredRegistration(
-                    func_node,
-                    resolution,
-                    module_qn,
-                    language,
-                    lang_config,
-                    lang_queries,
-                )
-            )
-            return True
 
         # A Rust item written inside a function body, a closure or a
         # const/static initializer is reachable by path from nowhere, yet it
@@ -662,46 +638,6 @@ class FunctionIngestMixin:
         ):
             self.method_return_types[qualified_name] = return_type
 
-    def _function_span_claimed(self, module_qn: str, func_node: Node) -> bool:
-        # A span is claimed when a pass recorded THIS function node's location;
-        # the column in the key keeps a same-line neighbour's claim from masking
-        # this node's own.
-        return function_span_key(module_qn, func_node) in self.function_locations
-
-    def _span_claimed_for_qn(
-        self, module_qn: str, func_node: Node, candidate_qn: str
-    ) -> bool:
-        # A named pass re-deriving the SAME qn another pass already registered for
-        # this span is a pure duplicate (it would collide into a spurious `qn@line`
-        # twin). A DIFFERENT qn is the deliberate twin model:
-        # `X.prototype.m = function m()` keeps both the fn-expr's own-name node and
-        # the member-name node (duplicate-QN design: keep both, CALLS-to-both), so
-        # it must still register.
-        loc = self.function_locations.get(function_span_key(module_qn, func_node))
-        if loc is None:
-            return False
-        claimed_base = qn_markers.natural_qn(loc.qualified_name)
-        return claimed_base == candidate_qn
-
-    def _claim_function_span(
-        self, module_qn: str, func_node: Node, label: str, qualified_name: str
-    ) -> None:
-        # First claim wins; a later pass deriving a different qn for the same
-        # source function skips registration rather than mint a twin. One
-        # that did register (`X.prototype.m = function m()`) is that span's
-        # twin: a call bound to either name also reaches the other.
-        key = function_span_key(module_qn, func_node)
-        if (loc := self.function_locations.get(key)) is None:
-            self.function_locations[key] = FunctionLocation(
-                label=label,
-                qualified_name=qualified_name,
-                container_qn=None,
-            )
-        elif loc.qualified_name != qualified_name:
-            self.function_registry.mark_same_definition(
-                loc.qualified_name, qualified_name
-            )
-
     def _flush_deferred_rust_body_local(self) -> None:
         """Register the file's held-back Rust body-local items (issue #1037)."""
         deferred = self._deferred_rust_body_local
@@ -729,21 +665,6 @@ class FunctionIngestMixin:
             ):
                 self.method_return_types[location.qualified_name] = return_type
 
-    def _flush_deferred_js_anonymous(self) -> None:
-        deferred = self._deferred_js_anonymous
-        self._deferred_js_anonymous = []
-        for entry in deferred:
-            if self._function_span_claimed(entry.module_qn, entry.func_node):
-                continue
-            self._register_function(
-                entry.func_node,
-                entry.resolution,
-                entry.module_qn,
-                entry.language,
-                entry.lang_config,
-                entry.lang_queries,
-            )
-
     def _resolve_function_identity(
         self,
         func_node: Node,
@@ -752,20 +673,6 @@ class FunctionIngestMixin:
         lang_config: LanguageSpec,
         file_path: Path | None,
     ) -> FunctionResolution | None:
-        if language in cs.JS_TS_LANGUAGES and (
-            member := prototypes.literal_member(func_node)
-        ):
-            owner_qn = f"{module_qn}{cs.SEPARATOR_DOT}{member.owner}"
-            if member.constructor is not None:
-                owner_qn = (
-                    self._js_constructor_qn(
-                        member.constructor, module_qn, language, lang_config, file_path
-                    )
-                    or owner_qn
-                )
-            return FunctionResolution(
-                f"{owner_qn}{cs.SEPARATOR_DOT}{member.key}", member.key, False
-            )
         resolution = self._try_unified_fqn_resolution(
             func_node, module_qn, language, file_path
         )
@@ -775,25 +682,6 @@ class FunctionIngestMixin:
         return self._fallback_function_resolution(
             func_node, module_qn, language, lang_config
         )
-
-    def _js_constructor_qn(
-        self,
-        constructor: Node,
-        module_qn: str,
-        language: cs.SupportedLanguage,
-        lang_config: LanguageSpec,
-        file_path: Path | None,
-    ) -> str | None:
-        """The qualified name of a constructor declared in a function: the one
-        it is registered under, else the one it will be."""
-        if location := self.function_locations.get(
-            function_span_key(module_qn, constructor)
-        ):
-            return location.qualified_name
-        resolution = self._resolve_function_identity(
-            constructor, module_qn, language, lang_config, file_path
-        )
-        return resolution.qualified_name if resolution else None
 
     def _try_unified_fqn_resolution(
         self,
@@ -1304,6 +1192,7 @@ class FunctionIngestMixin:
         )
         self.function_registry[method_qn] = NodeType.METHOD
         self.simple_name_lookup[entry.method_name].add(method_qn)
+        self.function_registry.invalidate_name(entry.method_name)
         if entry.return_type:
             self.method_return_types[method_qn] = entry.return_type
 
@@ -1578,9 +1467,7 @@ class FunctionIngestMixin:
         language: cs.SupportedLanguage,
         props: PropertyDict,
     ) -> None:
-        if language in cs.JS_TS_LANGUAGES:
-            self._mark_js_ts_name_scope(func_node, resolution.qualified_name, props)
-        elif func_node.type == cs.TS_PHP_FUNCTION_DEFINITION:
+        if func_node.type == cs.TS_PHP_FUNCTION_DEFINITION:
             namespace = php_namespace(func_node)
             if namespace:
                 props[cs.KEY_NAMESPACE] = namespace
@@ -1608,7 +1495,6 @@ class FunctionIngestMixin:
             resolution.qualified_name,
             func_node.start_point[0] + 1,
             func_node.start_point[1],
-            kind=NodeType.FUNCTION if language in cs.JS_TS_LANGUAGES else None,
         )
         if unique_qn != resolution.qualified_name:
             resolution = resolution._replace(qualified_name=unique_qn)
@@ -1694,6 +1580,7 @@ class FunctionIngestMixin:
         )
         if resolution.name:
             self.simple_name_lookup[resolution.name].add(resolution.qualified_name)
+            self.function_registry.invalidate_name(resolution.name)
         # Record where this function landed so Pass-3 call attribution reuses the
         # registered qn/label instead of re-deriving it (C++ preprocessor
         # distortion, TS declaration merging, and duplicate-suffixed qns all make
@@ -1756,26 +1643,6 @@ class FunctionIngestMixin:
         # resolution needs the module that defines it (#3154).
         if language in cs.C_FAMILY_LANGUAGES and has_internal_linkage(func_props):
             self.function_registry.mark_internal_linkage(qualified_name, module_qn)
-
-    def _mark_js_ts_name_scope(
-        self, func_node: Node, qualified_name: str, func_props: PropertyDict
-    ) -> None:
-        if js_ts_utils.is_object_literal_method(func_node):
-            # `{delay () {...}}` registers here, under its key, before the
-            # object-literal pass would; only its object reaches it (issue
-            # #2435), and the persisted mark keeps that across incremental runs.
-            func_props[cs.KEY_IS_OBJECT_MEMBER] = True
-            self.function_registry.mark_object_member(qualified_name)
-            js_ts_utils.mark_js_ts_object_binding(
-                self.function_registry, func_props, qualified_name, func_node
-            )
-        # A JS/TS function expression whose name only its own body can call:
-        # bare-name resolution skips it everywhere else (issue #2402), and the
-        # persisted property lets an incremental run's rehydrated registry
-        # skip it too (the is_macro pattern).
-        if js_ts_utils.name_is_body_scoped(func_node):
-            func_props[cs.KEY_IS_BODY_SCOPED_NAME] = True
-            self.function_registry.mark_body_scoped_name(qualified_name)
 
     def _record_csharp_local_function(
         self, func_node: Node, qualified_name: str, module_qn: str
@@ -1912,19 +1779,6 @@ class FunctionIngestMixin:
             func_node, resolution.qualified_name, module_qn, lang_config
         ):
             return
-
-        if (
-            language in cs.JS_TS_LANGUAGES
-            and prototypes.literal_member(func_node) is not None
-        ):
-            self._emit_or_defer_defines(
-                cs.NodeLabel.FUNCTION,
-                resolution.qualified_name.rpartition(cs.SEPARATOR_DOT)[0],
-                cs.NodeLabel.FUNCTION,
-                resolution.qualified_name,
-                module_qn,
-            )
-            return
         parent_type, parent_qn, parent_span = self._determine_function_parent(
             func_node, resolution.qualified_name, module_qn, lang_config, language
         )
@@ -1986,7 +1840,7 @@ class FunctionIngestMixin:
         # binding-name climb (they must agree or the caller qn is a phantom and
         # the arrow's body callbacks report dead). One shared helper keeps both
         # passes' naming identical.
-        return js_ts_utils.arrow_binding_name(func_node)
+        return js_bindings.arrow_binding_name(func_node)
 
     def _generate_anonymous_function_name(self, func_node: Node) -> str:
         parent = func_node.parent
@@ -2098,10 +1952,6 @@ class FunctionIngestMixin:
         ):
             return lua_utils.function_value_name(current)
         if current.type in lang_config.function_node_types:
-            if lang_config.language in cs.JS_TS_LANGUAGES and (
-                bound := js_ts_utils.named_expression_binding(current)
-            ):
-                return bound
             return self._get_name_from_function_ancestor(current)
 
         if current.type in lang_config.class_node_types:
@@ -2142,12 +1992,7 @@ class FunctionIngestMixin:
             # under the callable it is written in (issue #2538).
             if name := php_utils.anonymous_class_scope_name(class_node):
                 return name
-            # An anonymous class expression (`static Proxy = class {...}`) has no
-            # `name` field; recover its binding name so a closure nested in its
-            # methods keeps the full `Outer.Proxy.method.<name>` path the call
-            # pass builds, instead of an orphaned `Outer.method.<name>` (issue
-            # #970).
-            return js_ts_utils.class_binding_name(class_node)
+            return None
         return False
 
     def _is_nested_within_class_member(
@@ -2560,31 +2405,6 @@ class FunctionIngestMixin:
             if self._is_method(current, lang_config)
             else cs.NodeLabel.FUNCTION
         )
-        # Bind to the enclosing function's OWN qn, recomputed from its node.
-        # A function nested in an anonymous callback otherwise loses that
-        # callback: anonymous scopes contribute no segment to the child qn,
-        # so trimming would skip the callback and hoist the child to the
-        # nearest named ancestor.
-        # Reuse the enclosing function's REGISTERED identity when its span is
-        # claimed: structural re-derivation produces the pre-claim qn (an
-        # anonymous name whose node no longer exists for
-        # `exports.f = function`, or the FIRST `t` for the second same-name
-        # fn expr registered as `t@line`), hoisting the child to the module
-        # or the wrong function.
-        if language in cs.JS_TS_LANGUAGES:
-            recorded = self.function_locations.get(
-                function_span_key(module_qn, current)
-            )
-            if (
-                recorded is not None
-                and recorded.qualified_name != func_qn
-                and recorded.qualified_name in self.function_registry
-            ):
-                return (
-                    cs.NodeLabel(recorded.label),
-                    recorded.qualified_name,
-                    None,
-                )
         resolution = (
             self._resolve_function_identity(
                 current, module_qn, language, lang_config, file_path

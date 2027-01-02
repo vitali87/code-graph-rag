@@ -74,8 +74,6 @@ class FunctionRegistryTrie:
         "_non_method_members",
         "_non_method_holders",
         "_object_members",
-        "_object_bindings",
-        "_object_binding_of",
         "_abstracts",
         "_module_private",
         "_rust_visibility",
@@ -140,10 +138,6 @@ class FunctionRegistryTrie:
         # pays for an exact MRO walk when some class hides the name.
         self._non_method_holders: dict[str, set[QualifiedName]] = {}
         self._object_members: set[QualifiedName] = set()
-        # binding qn -> {member key -> member qns}, and its inverse, for the
-        # object literals bound to a name (issue #2763).
-        self._object_bindings: dict[QualifiedName, dict[str, set[QualifiedName]]] = {}
-        self._object_binding_of: dict[QualifiedName, tuple[QualifiedName, str]] = {}
         self._abstracts: set[QualifiedName] = set()
         # JS/TS declarations their module does not export. `export * from`
         # passes on only exported names, so a private one in a star source is
@@ -403,40 +397,6 @@ class FunctionRegistryTrie:
     def is_object_member(self, qualified_name: QualifiedName) -> bool:
         return qualified_name in self._object_members
 
-    def mark_object_binding(
-        self, qualified_name: QualifiedName, binding_qn: QualifiedName, key: str
-    ) -> None:
-        """Record that `binding.key` names this object member.
-
-        `const api = { fetchUser() {} }` registers `fetchUser` under its scope,
-        without the object's name; this is how `api.fetchUser()` finds it.
-        """
-        # A member bound before under another name (the object renamed)
-        # leaves that binding first.
-        if self._object_binding_of.get(qualified_name) != (binding_qn, key):
-            self._forget_object_binding(qualified_name)
-        self._object_bindings.setdefault(binding_qn, {}).setdefault(key, set()).add(
-            qualified_name
-        )
-        self._object_binding_of[qualified_name] = (binding_qn, key)
-
-    def object_binding_member(
-        self, binding_qn: QualifiedName, key: str
-    ) -> QualifiedName | None:
-        # Two literals bound to one name in sibling blocks of a function
-        # share its qn, and which one a call means is not known here, so
-        # neither is chosen (bot review on PR #3118).
-        members = self._object_bindings.get(binding_qn, {}).get(key)
-        if not members or len(members) != 1:
-            return None
-        return next(iter(members))
-
-    def has_object_bindings(self) -> bool:
-        return bool(self._object_bindings)
-
-    def has_object_binding(self, binding_qn: QualifiedName) -> bool:
-        return binding_qn in self._object_bindings
-
     def mark_abstract(self, qualified_name: QualifiedName) -> None:
         self._abstracts.add(qualified_name)
 
@@ -474,9 +434,6 @@ class FunctionRegistryTrie:
         if first != second:
             self._same_definition.setdefault(first, set()).add(second)
             self._same_definition.setdefault(second, set()).add(first)
-
-    def same_definition(self, qualified_name: QualifiedName) -> set[QualifiedName]:
-        return self._same_definition.get(qualified_name, set())
 
     def register_unique_qn(
         self,
@@ -591,12 +548,15 @@ class FunctionRegistryTrie:
 
         With `languages`, each definition's, they are recorded as theirs, and
         a type and a value of one name keep it both (TypeScript's
-        declaration spaces, `claim_other_space`).
+        declaration spaces, `claim_other_space`). So does another language's
+        type whose name a value of `dropped` shared: it keeps the name beside
+        the engine's value, or alone once the engine has none.
         """
         adopted = list(adopted)
         taken = {entry.qualified_name for entry in adopted}
         naturals = {qn_markers.natural_qn(qn) for qn in dropped}
         naturals.update(entry.natural for entry in adopted)
+        others = self._types_of_others(dropped)
         self._forget_definitions(dropped, taken)
         self._forget_variants(naturals)
         for name in held:
@@ -611,10 +571,20 @@ class FunctionRegistryTrie:
         if languages is None:
             for entry in adopted:
                 self._adopt_definition(entry)
-            return
-        for name in taken | set(dropped):
-            self._type_twins.pop(name, None)
-            self._twin_languages.pop(name, None)
+        else:
+            for name in taken | set(dropped):
+                self._type_twins.pop(name, None)
+                self._twin_languages.pop(name, None)
+            self._adopt_in_languages(adopted, languages, dropped)
+        for name, (kind, language) in others.items():
+            self._keep_type(name, kind, language)
+
+    def _adopt_in_languages(
+        self,
+        adopted: Iterable[EngineDefinition],
+        languages: Iterable[cs.SupportedLanguage],
+        dropped: Collection[QualifiedName],
+    ) -> None:
         adopting: set[QualifiedName] = set()
         for entry, language in zip(adopted, languages, strict=True):
             name = entry.qualified_name
@@ -625,6 +595,33 @@ class FunctionRegistryTrie:
                     self.claim_other_space(name, entry.label)
                 self._adopt_definition(entry)
             adopting.add(name)
+
+    def _types_of_others(
+        self, names: Iterable[QualifiedName]
+    ) -> dict[QualifiedName, tuple[NodeType, cs.SupportedLanguage]]:
+        """The type each of `names` shares its name with (`claim_other_space`)
+        where it is another language family's, with that language."""
+        found: dict[QualifiedName, tuple[NodeType, cs.SupportedLanguage]] = {}
+        for name in names:
+            if (kind := self._type_twins.get(name)) is None:
+                continue
+            if (own := self._languages.get(name)) is None:
+                continue
+            family = language_family(own)
+            for language in self._twin_languages.get(name, ()):
+                if language is not None and language not in family:
+                    found[name] = kind, language
+        return found
+
+    def _keep_type(
+        self, name: QualifiedName, kind: NodeType, language: cs.SupportedLanguage
+    ) -> None:
+        # `language`'s type under a name whose value was handed back: beside
+        # the new value, or the name's own entry where there is none. A type
+        # that took the name holds its only place.
+        with self.in_language(language):
+            if name not in self._entries or self.claim_other_space(name, kind):
+                self.insert(name, kind)
 
     def _forget_definitions(
         self,
@@ -918,10 +915,10 @@ class FunctionRegistryTrie:
     def invalidate_name(self, name: str) -> None:
         """Drop a `find_ending_with` answer cached for `name`.
 
-        For a caller that removes qns from the simple-name index itself:
-        `__delitem__` invalidates only a qn's last segment, never the name
-        `index_name` or a parser added it under (`Info` for
-        `ILog.Info(string)`).
+        For a caller that adds qns to the simple-name index itself, or removes
+        them: `insert` and `__delitem__` invalidate only a qn's last segment,
+        never the name `index_name` or a parser adds it under (`Info` for
+        `ILog.Info(string)`, `run` for the variant `run@7`).
         """
         self._invalidate_ending_with_cache(name)
 
@@ -996,7 +993,6 @@ class FunctionRegistryTrie:
             qualified_name, natural_simple, self._setters, self._setter_names
         )
         self._object_members.discard(qualified_name)
-        self._forget_object_binding(qualified_name)
         self._abstracts.discard(qualified_name)
         self._module_private.discard(qualified_name)
         self._rust_visibility.pop(qualified_name, None)
@@ -1017,20 +1013,6 @@ class FunctionRegistryTrie:
 
         parts = qualified_name.split(cs.SEPARATOR_DOT)
         self._cleanup_trie_path(parts, self.root)
-
-    def _forget_object_binding(self, qualified_name: QualifiedName) -> None:
-        # Drop the `binding.key` entry mark_object_binding recorded for a
-        # removed object member, and the binding once it has no members left.
-        if (bound := self._object_binding_of.pop(qualified_name, None)) is None:
-            return
-        binding_qn, key = bound
-        members = self._object_bindings.get(binding_qn, {})
-        if (named := members.get(key)) is not None:
-            named.discard(qualified_name)
-            if not named:
-                del members[key]
-        if not members:
-            self._object_bindings.pop(binding_qn, None)
 
     def _forget_same_definition(self, qualified_name: QualifiedName) -> None:
         for other in self._same_definition.pop(qualified_name, set()):

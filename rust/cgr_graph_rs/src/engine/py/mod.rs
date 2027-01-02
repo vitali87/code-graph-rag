@@ -51,6 +51,7 @@
 pub mod aliases;
 pub mod bases;
 pub mod bindings;
+pub mod calls;
 pub mod dunder_all;
 pub mod exports;
 pub mod extract;
@@ -84,10 +85,11 @@ use std::collections::BTreeSet;
 
 use tree_sitter::{Language, Parser};
 
+use super::checkout_read::read_checkout_head;
 use super::go::props::NodeRow;
 use super::js_ts::facts::{Groups, Member, Pending};
 use super::merge::Registry;
-use super::read::{joined, python_source, read_head, PythonSource, Sources};
+use super::read::{joined, python_source, PythonSource, Sources};
 use super::{md5_bytes, Engine};
 use crate::grammars;
 use crate::trees::interface::InterfaceRules;
@@ -256,8 +258,9 @@ impl Engine {
             let read: Cow<'_, [u8]> = match held {
                 Some(held) => Cow::Borrowed(held),
                 None => {
-                    let path = joined(project.files.root(), &claim.path);
-                    Cow::Owned(read_head(&path, usize::MAX)?)
+                    let root = project.files.root();
+                    let path = joined(root, &claim.path);
+                    Cow::Owned(read_checkout_head(root, &path, true, usize::MAX)?)
                 }
             };
             let digest = md5_bytes(&read);

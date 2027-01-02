@@ -1,0 +1,29 @@
+definition	demo.a.Kit	{"label":"Class"}
+definition	demo.a.Kit.constructor	{"label":"Method"}
+definition	demo.a.Kit.go	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	Kit	["demo.a.Kit"]
+simple_name	constructor	["demo.a.Kit.constructor"]
+simple_name	f	["demo.a.f"]
+simple_name	go	["demo.a.Kit.go"]
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.constructor"	{"arg_count":2,"col":14,"end_col":8,"end_line":4,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":1,"col":6,"end_col":15,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact","spread_args":true}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.go"	{"arg_count":2,"candidates":1,"col":20,"end_col":30,"end_line":5,"heuristic_kind":"unique_name","kwarg_names":[],"line":5,"resolution":"heuristic","spread_args":true}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Kit"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES_METHOD	Class	"demo.a.Kit"	Method	"demo.a.Kit.constructor"	{}
+E	DEFINES_METHOD	Class	"demo.a.Kit"	Method	"demo.a.Kit.go"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.a.Kit.constructor"	Parameter	"demo.a.Kit.constructor.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.a.Kit.constructor"	Parameter	"demo.a.Kit.constructor.1"	{"index":1}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.a.Kit"	{"arg_count":2,"col":14,"end_col":8,"end_line":4,"kwarg_names":[],"line":3,"resolution":"exact"}
+N	Class	"demo.a.Kit"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:f77d8cb15e0f2b384388c53a7637d7660e1370ed4f1f512e8e2708d857be17af","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Kit","path":"a.js","start_col":0,"start_line":1}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:88d582a9e6b1de141e1ffcbc394f1801598d6de22428a63451ac0ac7439918a1","ast_branch_fingerprints":["039237addc00d92c","6909c95debd8d731","eb1befe34e894ef4"],"ast_fingerprint":"e0c7110d937f7226","ast_fingerprint_nodes":27,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":[""],"path":"a.js","positional_params":["at"],"start_col":0,"start_line":2}
+N	Method	"demo.a.Kit.constructor"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:02a11cb48e8554808f8f77eb4e8c742edad0745a692c3c2add0cc4e2528ac3f1","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"constructor","name_start_col":12,"name_start_line":1,"param_types":["",""],"path":"a.js","positional_params":["a","b"],"start_col":12,"start_line":1}
+N	Method	"demo.a.Kit.go"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:2737259ca053058affc7b31a3bc541e6c0d02487619038881b5a81c2d007de87","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"go","name_start_col":33,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":33,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"371fae4dab6c36a8d0122d14502a3fffa747c5ee4ca89d574363589617c35b25","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.Kit.constructor.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"a.js","start_col":24,"start_line":1}
+N	Parameter	"demo.a.Kit.constructor.1"	{"absolute_path":"<root>/a.js","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"a.js","start_col":27,"start_line":1}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"at","path":"a.js","start_col":11,"start_line":2}

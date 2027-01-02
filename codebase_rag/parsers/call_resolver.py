@@ -58,10 +58,6 @@ from .dart.utils import dart_binding_spans
 from .engine_io_view import site_key as engine_site_key
 from .frontends.protocol import CallSiteKey
 from .import_processor import ImportProcessor
-from .js_ts import prototypes
-from .js_ts import utils as js_ts_utils
-from .js_ts.commonjs_exports import is_js_binding_shadowed_at
-from .js_ts.reexports import js_ts_module_qn
 from .lua import utils as lua_utils
 from .notebook import NotebookSkipped, is_notebook_path, read_notebook
 from .overload_arity import default_minimums
@@ -126,27 +122,6 @@ _CPP_NAMESPACE_BINDING = re.compile(
     rb"\bnamespace\s+\w+\s*=|\binline\s+namespace\b"
     rb"|\busing\s+(?:namespace\b|[\w:\s]+;)"
 )
-# Chain bases whose value depends on the member they are written in.
-_JS_THIS_RECEIVERS = frozenset({cs.TS_THIS, cs.KEYWORD_SUPER})
-_JS_RECEIVER_MARKERS = frozenset({cs.JS_RECEIVER_INSTANCE, cs.JS_RECEIVER_CLASS})
-
-
-def _class_value_of(type_name: str) -> str | None:
-    # The class qn a hop's value is the class itself of (`typeof C`), else
-    # None for an instance type.
-    if type_name.startswith(cs.JS_CLASS_VALUE_PREFIX):
-        return type_name[len(cs.JS_CLASS_VALUE_PREFIX) :]
-    return None
-
-
-def _bind_receiver(returned: str | None, receiver: str | None) -> str | None:
-    # A `this` return is the class the call went through: an instance of
-    # it, or the class itself. With no such class there is nothing to name.
-    if returned == cs.JS_RECEIVER_INSTANCE:
-        return receiver
-    if returned == cs.JS_RECEIVER_CLASS:
-        return f"{cs.JS_CLASS_VALUE_PREFIX}{receiver}" if receiver else None
-    return returned
 
 
 _QN_SPLIT_CACHE: dict[str, tuple[list[str], int]] = {}
@@ -490,15 +465,12 @@ class CallResolver:
         "python_name_typed_params",
         "python_shadowed_imports",
         "cpp_local_scopes",
-        "js_bare_bindings",
-        "js_local_scopes",
         "python_function_scopes",
         "python_local_names",
         "python_rebound_receivers",
         "python_bound_receivers",
         "python_hidden_receiver_spans",
         "_py_instance_attrs_memo",
-        "js_parameter_names",
         "function_registry",
         "import_processor",
         "type_inference",
@@ -552,7 +524,6 @@ class CallResolver:
         "_php_namespace_modules",
         "_php_fqcn_bases_cache",
         "php_members",
-        "_js_return_class_cache",
         "_module_variable_types",
         "_py_module_ast_cache",
         "_py_module_line_starts_cache",
@@ -614,12 +585,6 @@ class CallResolver:
         # calls resolve: a bare call to one of them there calls that value,
         # not a base's member it hides (PR #2948).
         self.cpp_local_scopes: dict[str, dict[str, tuple[tuple[int, int], ...]]] = {}
-        # JS/TS caller qn -> the names it and each function around it
-        # introduce, filled by the call processor before the caller's calls
-        # resolve: `api.run()` on one of them is that local's, never the
-        # module's or an import's `api` (#2763 review).
-        self.js_bare_bindings: tuple[str, js_ts_utils.JsBareBindings] = ("", {})
-        self.js_local_scopes: dict[str, js_ts_utils.JsLocalIntros] = {}
         self.python_function_scopes: dict[str, PythonFunctionScope] = {}
         # caller qn -> every name local to it or an enclosing function (#2666);
         # filled alongside python_shadowed_imports.
@@ -640,10 +605,6 @@ class CallResolver:
         # Python module qn -> {class name: the attributes its methods assign
         # on their receiver}, read from the module's tree once per pass.
         self._py_instance_attrs_memo: dict[str, dict[str, frozenset[str]]] = {}
-        # JS/TS caller qn -> the names its own parameters bind: a bare call to
-        # one calls the argument, never the import or module function of the
-        # name (`function run(pad) { pad("x") }`), filled the same way.
-        self.js_parameter_names: dict[str, frozenset[str]] = {}
         # Every inline `mod` qn the class pass ingested (shared ref). A Rust
         # enclosing scope is an inline mod IFF it is in here: an impl target is
         # not, and neither is registered under a type label when it is a
@@ -749,9 +710,6 @@ class CallResolver:
         # it}, built on first use.
         self._php_fqcn_bases_cache: dict[str, list[str]] | None = None
         self.php_members = PhpMemberTypes(self)
-        # {JS/TS callable qn: the class a call to it returns}, read off its
-        # declaration on first use (issue #2468).
-        self._js_return_class_cache: dict[tuple[str, bool, bool], str | None] = {}
         self._module_variable_types: dict[str, dict[str, str]] = {}
         self._dart_local_binding_spans: dict[str, dict[str, list[tuple[int, int]]]] = {}
         # {definition qn: recorded file path} for definitions an incremental
@@ -1202,10 +1160,7 @@ class CallResolver:
             target = import_map[var_type]
             if cs.SEPARATOR_DOUBLE_COLON in target:
                 return self._resolve_rust_class_qn(target, module_qn)
-            return self._follow_reexports(
-                target,
-                member=self.import_processor.is_js_member_import(module_qn, var_type),
-            )
+            return self._follow_reexports(target)
         if (scoped := self._rust_glob_imported_type(var_type, module_qn)) is not None:
             return scoped
         return self._resolve_class_name(var_type, module_qn) or ""
@@ -1343,8 +1298,6 @@ class CallResolver:
         self._php_cased_index = None
         self._php_namespace_modules = None
         self._php_fqcn_bases_cache = None
-        # A re-parsed TS file may declare a different return.
-        self._js_return_class_cache.clear()
         self._module_variable_types.clear()
         # The rel-path -> module qn inverse rebuilds only when its size
         # differs from `module_qn_to_file_path`; a rename removes one entry
@@ -1655,22 +1608,6 @@ class CallResolver:
             if scope_kind == "local_import":
                 return False
         return True
-
-    def _is_js_parameter_name(self, call: _CallSite) -> bool:
-        if not call.caller_qn or not (
-            params := self.js_parameter_names.get(call.caller_qn)
-        ):
-            return False
-        head, dot, _ = call.call_name.partition(cs.SEPARATOR_DOT)
-        if head not in params:
-            return False
-        if not dot:
-            return True
-        # A parameter hides an imported namespace for this caller only.
-        # A known local type can still resolve the member on its own.
-        return head in self.import_processor.import_mapping.get(
-            call.module_qn, {}
-        ) and not (call.local_var_types and head in call.local_var_types)
 
     def _receiver_is_untyped_shadow(
         self,
@@ -2007,69 +1944,6 @@ class CallResolver:
         # imported module (issue #2919).
         return self.function_registry.has_prefix(target)
 
-    def _resolve_js_prototype_sibling(
-        self,
-        call_name: str,
-        caller_qn: str | None,
-        language: cs.SupportedLanguage | None,
-        module_qn: str,
-        call_point: int | None,
-    ) -> tuple[str, str] | None:
-        # Only a two-part `this.m` call in a JS/TS caller qualifies; the caller's
-        # parent scope (module.Date for Date.prototype.strftime) is where the
-        # prototype siblings were registered. A module-level caller degrades to
-        # the same module-method lookup the CommonJS fallback performs.
-        # A dotless caller_qn has no parent scope: rsplit would return the
-        # caller itself and the lookup would land on the caller's own NESTED
-        # function, which `this.m` never names.
-        if language not in cs.JS_TS_LANGUAGES or not caller_qn:
-            return None
-        if cs.SEPARATOR_DOT not in caller_qn:
-            return None
-        if not call_name.startswith(cs.JS_THIS_CALL_PREFIX):
-            return None
-        method_name = call_name[len(cs.JS_THIS_CALL_PREFIX) :]
-        if not method_name or cs.SEPARATOR_DOT in method_name:
-            return None
-        parent_scope = caller_qn.rsplit(cs.SEPARATOR_DOT, 1)[0]
-        if (
-            call_point is not None
-            and self.function_registry.get(parent_scope) == NodeType.FUNCTION
-            and (root := self._cached_module_root(module_qn)) is not None
-            and prototypes.in_literal_arrow(root, call_point)
-        ):
-            # The arrow's `this` is the one around the literal.
-            parent_scope = self._parent_qn(parent_scope)
-        method_qn = f"{parent_scope}{cs.SEPARATOR_DOT}{method_name}"
-        if func_type := self.function_registry.get(method_qn):
-            return func_type, method_qn
-        if self.function_registry.get(parent_scope) == NodeType.FUNCTION:
-            return self._js_inherited_prototype_member(parent_scope, method_name)
-        return None
-
-    def _js_inherited_prototype_member(
-        self, constructor: str, method: str
-    ) -> tuple[str, str] | None:
-        # The nearest base whose prototype has the member: a function a base
-        # constructor only nests is private to it, though its qualified name
-        # is spelled like a member's.
-        queue = deque(self.class_inheritance.get(constructor, ()))
-        seen = {constructor}
-        while queue:
-            base = self._follow_reexports(queue.popleft())
-            if base in seen:
-                continue
-            seen.add(base)
-            if self.function_registry.get(base) == NodeType.CLASS:
-                return self._js_instance_member(base, method)
-            member = f"{base}{cs.SEPARATOR_DOT}{method}"
-            if (
-                kind := self.function_registry.get(member)
-            ) and method in self.type_inference.js_prototype_members(base):
-                return kind, member
-            queue.extend(self.class_inheritance.get(base, ()))
-        return None
-
     def _resolve_enclosing_scope(
         self,
         call_name: str,
@@ -2085,7 +1959,7 @@ class CallResolver:
         # bindings from its methods. Skip the class itself (#3337). PHP also
         # spells $this->f() as f here, so use the call's receiver there.
         scope: str | None = caller_qn
-        lexical = language in cs.JS_TS_LANGUAGES or (
+        lexical = (
             language in {cs.SupportedLanguage.PYTHON, cs.SupportedLanguage.PHP}
             and receiver is cs.CallReceiver.NONE
         )
@@ -2394,26 +2268,6 @@ class CallResolver:
         # `__init__`, so a class here is a duplicate the schema rejects outright
         # (issue #1650).
         return {target for target in targets if target[0] != cs.NodeLabel.CLASS.value}
-
-    def js_member_twin_targets(self, callee_qn: str) -> set[tuple[str, str]]:
-        # `View.prototype.lookup = function lookup(...)` registers TWO nodes for
-        # one method: the prototype path's `View.lookup` and the fn-expr's
-        # own-name module-flat `view.lookup`. A call binds one twin and the
-        # other reports dead, so the caller edges both (the duplicate-QN
-        # keep-both design). Only the same definition is a twin: matching a
-        # same-name function by its parent's path paired `Store.get` with the
-        # module's own `function get()`, so `s.get()` called both (#3174).
-        # Leaves compare without the duplicate marker: a free `lookup` written
-        # above makes the fn-expr's name `view.lookup@5`, still the same leaf.
-        leaf = qn_markers.natural_qn(callee_qn).rpartition(cs.SEPARATOR_DOT)[2]
-        twins: set[tuple[str, str]] = set()
-        for qn in self.function_registry.same_definition(callee_qn):
-            if qn_markers.natural_qn(qn).rpartition(cs.SEPARATOR_DOT)[2] != leaf:
-                continue
-            label = self.function_registry.get(qn)
-            if label in (cs.NodeLabel.FUNCTION, cs.NodeLabel.METHOD):
-                twins.add((str(label), qn))
-        return twins
 
     def java_constructor_targets(self, class_qn: str) -> set[tuple[str, str]]:
         # A Java constructor is registered as a method directly under its class whose
@@ -3249,16 +3103,12 @@ class CallResolver:
         return self._resolve_via_trie_last(call, cache_key)
 
     def _with_module_receiver_type(self, call: _CallSite) -> _CallSite:
-        language = call.language
-        if language not in cs.JS_TS_LANGUAGES and language != cs.SupportedLanguage.DART:
+        if call.language != cs.SupportedLanguage.DART:
             return call
         head, dot, _ = call.call_name.partition(cs.SEPARATOR_DOT)
         if not dot or head in (call.local_var_types or {}) or call.call_point is None:
             return call
-        if language == cs.SupportedLanguage.DART:
-            qn = self._dart_module_receiver_type(call, head, call.call_point)
-        else:
-            qn = self._js_module_receiver_type(call, head, call.call_point)
+        qn = self._dart_module_receiver_type(call, head, call.call_point)
         if not qn:
             return call
         return call._replace(local_var_types={**(call.local_var_types or {}), head: qn})
@@ -3274,52 +3124,8 @@ class CallResolver:
                 types = self.type_inference.dart_type_inference.module_variable_types(
                     root
                 )
-            elif language is not None and language in cs.JS_TS_LANGUAGES:
-                types = self.type_inference.js_type_inference.module_variable_types(
-                    root, module_qn, language
-                )
         self._module_variable_types[module_qn] = types
         return types
-
-    def _js_module_receiver_type(
-        self, call: _CallSite, name: str, point: int
-    ) -> str | None:
-        module = call.module_qn
-        owner = module
-        written = self._module_bindings(module).get(name)
-        if written is None:
-            target = self.import_processor.import_mapping.get(module, {}).get(name)
-            if not target or self.js_member_head_is_external(call.call_name, module):
-                return None
-            paths = self.type_inference.module_qn_to_file_path
-            followed = self.import_processor.follow_js_reexports(
-                target, paths, self.function_registry
-            )
-            owner, _, binding = followed.rpartition(cs.SEPARATOR_DOT)
-            owner = js_ts_module_qn(owner, paths) or owner
-            if (
-                followed == target
-                and binding
-                not in self.import_processor.js_export_bindings.get(owner, {})
-            ):
-                return None
-            written = self._module_bindings(owner).get(binding)
-        if written is None or call.language is None:
-            return None
-        if (root := self._cached_module_root(module)) is None or (
-            self.type_inference.js_type_inference.module_binding_is_shadowed(
-                root, name, point, call.language
-            )
-        ):
-            return None
-        if cs.SEPARATOR_DOT not in written:
-            written = self.import_processor.import_mapping.get(owner, {}).get(
-                written, f"{owner}{cs.SEPARATOR_DOT}{written}"
-            )
-        qn = self._follow_reexports(written)
-        return (
-            qn if self.function_registry.get(qn) in _CONSTRUCTIBLE_NODE_TYPES else None
-        )
 
     def _dart_module_receiver_type(
         self, call: _CallSite, name: str, point: int
@@ -3520,47 +3326,15 @@ class CallResolver:
         for stage in (
             self._resolve_receiver_shadow,
             self._resolve_rust_block_scope,
-            self._resolve_js_bare_binding,
             self._resolve_caller_scope,
             self._resolve_c_family_inherited_member,
             self._resolve_inherited_bare_call,
-            self._resolve_js_object_member,
             self._resolve_local_name_or_self_method,
         ):
             handled, result = stage(call)
             if handled:
                 return True, result
         return False, None
-
-    def _js_receiver_is_shadowed(
-        self, module_qn: str, name: str, call_point: int | None
-    ) -> bool:
-        if call_point is None:
-            return False
-        file_path = self.type_inference.module_qn_to_file_path.get(module_qn)
-        if file_path is None:
-            return False
-        entry = self.type_inference.ast_cache.load(file_path)
-        if entry is None:
-            return False
-        return is_js_binding_shadowed_at(entry[0], call_point, name)
-
-    def _is_js_shadowed_import_receiver(self, call: _CallSite) -> bool:
-        if (
-            call.language not in cs.JS_TS_LANGUAGES
-            or call.call_point is None
-            or cs.SEPARATOR_DOT not in call.call_name
-        ):
-            return False
-        head = call.call_name.split(cs.SEPARATOR_DOT, 1)[0]
-        if call.local_var_types and head in call.local_var_types:
-            return False
-        target = self.import_processor.import_mapping.get(call.module_qn, {}).get(head)
-        if not target or not target.endswith(
-            (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX)
-        ):
-            return False
-        return self._js_receiver_is_shadowed(call.module_qn, head, call.call_point)
 
     def _resolve_local_name_or_self_method(
         self, call: _CallSite
@@ -3571,15 +3345,6 @@ class CallResolver:
         # the definition it shadows (issue #2666). Before the cache, whose
         # answers are caller-independent.
         if self._is_python_local_name(call):
-            return True, None
-        if self._is_js_parameter_name(call):
-            # Leave dotted member calls open to annotation-based recovery in
-            # `_judge_js_member_pick` (e.g. `math: Local`), while blocking
-            # lookup through the shadowed namespace import (CodeRabbit, PR #4047).
-            if cs.SEPARATOR_DOT in call.call_name:
-                self.last_verdict = cs.EdgeResolution.HEURISTIC
-            return True, None
-        if self._is_js_shadowed_import_receiver(call):
             return True, None
         if (result := self._resolve_python_self_method(call)) is not None:
             return True, result
@@ -3684,111 +3449,6 @@ class CallResolver:
             return None
         return self._rust_bound_type_method(bound, item, first, call)
 
-    def _resolve_js_this_member(
-        self, call: _CallSite
-    ) -> tuple[bool, tuple[str, str] | None]:
-        # In a class member, `this` follows either the prototype or the
-        # constructor chain. The two lookups cannot share a cached answer.
-        if (
-            call.language not in cs.JS_TS_LANGUAGES
-            or not call.class_context
-            or not call.call_name.startswith(cs.JS_THIS_CALL_PREFIX)
-            or call.call_name.count(cs.SEPARATOR_DOT) != 1
-        ):
-            return False, None
-        static = self._js_this_names_class(call.module_qn, call.call_point)
-        method = call.call_name.removeprefix(cs.JS_THIS_CALL_PREFIX)
-        if static is None or not self._method_by_mro(call.class_context, method):
-            return False, None
-        if not static and (own := self._js_instance_member(call.class_context, method)):
-            return True, own
-        if static or self._js_keeps_static(call.class_context, method):
-            return True, self._js_static_member_target(call.class_context, method)
-        return True, None
-
-    def _js_keeps_static(self, class_qn: str, method: str) -> bool:
-        # `this.m = this.constructor.m` in the constructor of the class or of
-        # an ancestor gives every instance the static `m` of its own class.
-        return any(
-            self.type_inference.js_keeps_static(owner, method)
-            for owner in self._mro(class_qn)
-        )
-
-    def _js_module_definition(
-        self, module_qn: str, name: str, hidden: set[str | None]
-    ) -> tuple[str, str] | None:
-        # What the module itself defines as `name`, of those whose qualified
-        # name does not tell them from a callback's local of that name.
-        qn = f"{module_qn}{cs.SEPARATOR_DOT}{name}"
-        if qn not in self.function_registry:
-            return None
-        own = [
-            variant
-            for variant in self.function_registry.variants(qn)
-            if variant not in hidden and not self._only_object_members(variant)
-        ]
-        return (self.function_registry[own[0]], own[0]) if len(own) == 1 else None
-
-    def _js_binding_cut_off(
-        self, entries: list[js_ts_utils.JsBareBinding], point: int
-    ) -> tuple[str, str] | None:
-        """The one function a file binds a name to, when a syntax error may
-        have closed its scope too early or opened it too late: a Flow type in
-        a `describe` callback leaves tests above or below it outside the
-        callback that declares their helpers. A guess."""
-        targets = {
-            entry.target
-            for entry in entries
-            if entry.target
-            and entry.may_be_cut_off
-            and not entry.start <= point < entry.end
-        }
-        if len(targets) != 1:
-            return None
-        target = targets.pop()
-        self.last_verdict = cs.EdgeResolution.HEURISTIC
-        return self.function_registry[target], target
-
-    def _resolve_js_bare_binding(
-        self, call: _CallSite
-    ) -> tuple[bool, tuple[str, str] | None]:
-        # Before the module cache: two sibling callbacks can use the same
-        # spelling at different sites, even under the very same caller.
-        module, bindings = self.js_bare_bindings
-        point = call.call_point
-        if (
-            module != call.module_qn
-            or point is None
-            or not (entries := bindings.get(call.call_name))
-        ):
-            return False, None
-        if call.caller_qn and self._own_body_scoped_name(
-            call.caller_qn, call.call_name
-        ):
-            return False, None
-        visible = min(
-            (entry for entry in entries if entry.start <= point < entry.end),
-            key=lambda entry: entry.end - entry.start,
-            default=None,
-        )
-        if visible is None or visible.imported:
-            # A local helper hidden here can share the spelling of an import
-            # or of the module's own class.
-            hidden = {entry.target for entry in entries}
-            return True, self._try_resolve_via_imports(
-                call.call_name,
-                module,
-                call.local_var_types,
-                call.language,
-                call.caller_qn,
-            ) or self._js_module_definition(
-                module, call.call_name, hidden
-            ) or self._js_binding_cut_off(entries, point)
-        if visible.target is None:
-            return True, None
-        self.last_bound_member = visible.target
-        return True, (self.function_registry[visible.target], visible.target)
-
     def _resolve_caller_scope(
         self, call: _CallSite
     ) -> tuple[bool, tuple[str, str] | None]:
@@ -3801,10 +3461,6 @@ class CallResolver:
             )
             if handled:
                 return True, result
-
-        handled, result = self._resolve_js_this_member(call)
-        if handled:
-            return True, result
 
         # Enclosing-scope (nested def) lookup is caller-specific, so it must run
         # before the module-keyed cache/trie, which would otherwise return a sibling
@@ -3822,20 +3478,6 @@ class CallResolver:
                 call.receiver,
             )
         ) and (not call.constructing or result[0] == cs.NodeLabel.CLASS.value):
-            return True, result
-
-        # `this.m()` inside a prototype-assigned function dispatches to a sibling
-        # method of the same prototype target (Date.prototype.strftime calling
-        # this.getTwoDigitMonth()); the caller's parent scope names that target.
-        # Caller-specific, so it too must run before the module-keyed cache; the
-        # CommonJS module-receiver fallback still applies when no sibling exists.
-        if result := self._resolve_js_prototype_sibling(
-            call.call_name,
-            call.caller_qn,
-            call.language,
-            call.module_qn,
-            call.call_point,
-        ):
             return True, result
 
         return False, None
@@ -4267,144 +3909,6 @@ class CallResolver:
                 return None
         return None
 
-    def _js_object_member_call(self, call: _CallSite) -> tuple[str, str, str] | None:
-        # `<receiver>.<key>(...)` split as (head, rest of the receiver, key)
-        # for a JS/TS call when some object literal is bound to a name; None
-        # otherwise. A receiver the type map holds is a typed value, which
-        # the typed paths own.
-        if (
-            call.language not in cs.JS_TS_LANGUAGES
-            or not self.function_registry.has_object_bindings()
-        ):
-            return None
-        receiver, sep, key = call.call_name.rpartition(cs.SEPARATOR_DOT)
-        if not sep or not receiver:
-            return None
-        head, _, rest = receiver.partition(cs.SEPARATOR_DOT)
-        if call.local_var_types and head in call.local_var_types:
-            return None
-        return head, rest, key
-
-    def _object_member_result(
-        self, binding_qn: str, key: str
-    ) -> tuple[str, str] | None:
-        member = self.function_registry.object_binding_member(binding_qn, key)
-        if member is None or member not in self.function_registry:
-            return None
-        return self.function_registry[member].value, member
-
-    def _js_local_receiver(
-        self, call: _CallSite, head: str
-    ) -> js_ts_utils.JsLocalIntro | None:
-        # The innermost introduction of `head` around the call by the calling
-        # function or one enclosing it; None when only the module or an
-        # import binds the name there.
-        if not call.caller_qn:
-            return None
-        intros = self.js_local_scopes.get(call.caller_qn, {}).get(head, ())
-        point = call.call_point
-        enclosing = [i for i in intros if point is None or i.start <= point < i.end]
-        if not enclosing:
-            return None
-        return max(enclosing, key=lambda intro: intro.start)
-
-    def _resolve_js_object_member(
-        self, call: _CallSite
-    ) -> tuple[bool, tuple[str, str] | None]:
-        # `api.fetchUser()` on a name an object literal is bound to: that
-        # literal's member (issue #2763). Caller-specific, as a parameter or
-        # other local of the receiver's name shadows the module's or an
-        # import's `api` (#2763 review), so ahead of the cache.
-        parts = self._js_object_member_call(call)
-        if parts is None:
-            return False, None
-        head, rest, key = parts
-        local = self._js_local_receiver(call, head)
-        if local is None:
-            result = self._js_module_object_member(call, head, rest, key)
-        elif (
-            local.object_literal
-            and not rest
-            and not self._js_shared_binding(call, head, local)
-            and not self._js_inner_binding(call, head, local)
-        ):
-            result = self._js_local_object_member(call, head, key)
-        else:
-            result = None
-        if result is None:
-            return False, None
-        self.last_bound_member = result[1]
-        return True, result
-
-    def _js_shared_binding(
-        self, call: _CallSite, head: str, local: js_ts_utils.JsLocalIntro
-    ) -> bool:
-        # Two literals one function binds to the name (in sibling blocks)
-        # register their members under one binding qn, whatever keys each
-        # has, so which literal a call means is not known there (#2763
-        # review).
-        intros = self.js_local_scopes.get(call.caller_qn or "", {}).get(head, ())
-        return sum(1 for i in intros if i.object_literal and i.owner == local.owner) > 1
-
-    def _js_inner_binding(
-        self, call: _CallSite, head: str, local: js_ts_utils.JsLocalIntro
-    ) -> bool:
-        # A function nested in the one whose literal the call reads that
-        # binds the name to a literal of its own, in a block the call is
-        # past (`if (flag) { const api = {...} }`): the walk up from the
-        # caller would reach that function's binding first (Greptile, PR
-        # #3118).
-        intros = self.js_local_scopes.get(call.caller_qn or "", {}).get(head, ())
-        return any(i.object_literal and i.owner > local.owner for i in intros)
-
-    def _js_local_object_member(
-        self, call: _CallSite, head: str, key: str
-    ) -> tuple[str, str] | None:
-        # `tools.build()` where `const tools = { build: () => 2 }` is written
-        # in the calling function or one enclosing it.
-        scope = call.caller_qn
-        while scope and scope != call.module_qn:
-            binding_qn = f"{scope}{cs.SEPARATOR_DOT}{head}"
-            if self.function_registry.has_object_binding(binding_qn):
-                # The nearest function binding the name decides, also when
-                # two of its blocks bind it and no member is chosen (bot
-                # review on PR #3118).
-                return self._object_member_result(binding_qn, key)
-            scope = scope.rpartition(cs.SEPARATOR_DOT)[0]
-        return None
-
-    def _js_module_object_member(
-        self, call: _CallSite, head: str, rest: str, key: str
-    ) -> tuple[str, str] | None:
-        # An object literal bound at module level, here or in the module an
-        # import names (`import { api }`, `import * as ns` + `ns.api.f()`, a
-        # CommonJS destructure, or `import api` of an `export default
-        # { ... }`): its member registers under its module without the
-        # object's name.
-        import_map = self.import_processor.import_mapping.get(call.module_qn, {})
-        base = import_map.get(head) or f"{call.module_qn}{cs.SEPARATOR_DOT}{head}"
-        binding_qn = f"{base}{cs.SEPARATOR_DOT}{rest}" if rest else base
-        if head in import_map:
-            # What the source module exports under the name, through its
-            # export table: `export { publicApi as api }` beside a private
-            # `const api` gives the importer `publicApi` (bot review on PR
-            # #3118).
-            is_member = self.import_processor.is_js_member_import(
-                call.module_qn, head
-            ) or (
-                bool(rest)
-                and self.import_processor.binds_js_whole_module(call.module_qn, head)
-            )
-            followed = self.import_processor.follow_js_reexports(
-                binding_qn,
-                self.type_inference.module_qn_to_file_path,
-                self.function_registry,
-                member=is_member,
-            )
-            if followed != binding_qn:
-                return self._object_member_result(followed, key)
-        return self._object_member_result(binding_qn, key)
-
     def _resolution_cache_key(self, call: _CallSite) -> _ResolutionKey | None:
         module_qn, caller_qn = call.module_qn, call.caller_qn
         # The cache is keyed by the call and its module, not its caller, so a
@@ -4618,9 +4122,7 @@ class CallResolver:
         # `this.m()`. Dart also needs the return type of the first hop.
         # The direct super lookup reads only a single member name.
         is_dart = call.language == cs.SupportedLanguage.DART
-        if (is_dart or call.language in cs.JS_TS_LANGUAGES) and self._is_method_chain(
-            call_name, call.language
-        ):
+        if (is_dart) and self._is_method_chain(call_name, call.language):
             return False, None
         if is_dart and cs.SEPARATOR_DOT in call_name:
             return True, self._resolve_dart_super_call(
@@ -5005,15 +4507,6 @@ class CallResolver:
             self._remember_cacheable(cache_key, None)
             return True, None
 
-        # Likewise for a JS/TS name the export walk followed to another
-        # binding (`export { beta as renamed } from "left-pad"`): the import
-        # names that binding, which nothing above resolved, so no same-named
-        # function is it. The guard above reads only the importer's own
-        # target, which names the barrel (bot review on PR #2994).
-        if self._js_reexport_led_nowhere(call_name, module_qn, call.language):
-            self._remember_cacheable(cache_key, None)
-            return True, None
-
         # A dotted call on an import whose target still holds a raw
         # slash-separated module path (github.com/x/y) is a call into an
         # EXTERNAL module: a first-party path was rewritten to a project qn at
@@ -5047,28 +4540,12 @@ class CallResolver:
         # method from dead-code. Bind the UNIQUE member-like candidate (parent
         # qn itself registered) or drop. Typed Dart receivers never reach this:
         # the local-type path above already bound them.
-        if (
-            language in cs.JS_TS_LANGUAGES or language == cs.SupportedLanguage.DART
-        ) and cs.SEPARATOR_DOT in call_name:
-            if language == cs.SupportedLanguage.DART and (
-                result := self._resolve_dart_external_base_arg_member(
-                    call_name, call.class_context, call.local_var_types
-                )
+        if language == cs.SupportedLanguage.DART and cs.SEPARATOR_DOT in call_name:
+            if result := self._resolve_dart_external_base_arg_member(
+                call_name, call.class_context, call.local_var_types
             ):
                 return True, result
-            result = self._resolve_js_member_call_unique(call_name, module_qn)
-            if language in cs.JS_TS_LANGUAGES:
-                # Chosen because no other visible class defines the name, not
-                # because anything says the receiver is that class (issue
-                # #2609). Only the call site's AST can say that, so the call
-                # processor confirms or drops the pick from the receiver's
-                # declaration, and picks again with the declared class in
-                # view, which an imported alias of it may alone name (issue
-                # #3276), so no pick is judged too; this caller-independent
-                # verdict is what caches.
-                self.last_verdict = (
-                    NameMatch(result[1], 1) if result else cs.EdgeResolution.HEURISTIC
-                )
+            result = self._resolve_member_call_unique(call_name, module_qn)
             self._remember_cacheable(cache_key, result)
             return True, result
 
@@ -5786,54 +5263,26 @@ class CallResolver:
             stack.extend(self.class_inheritance.get(current, ()))
         return False
 
-    def ts_type_alias(self, module_qn: str, name: str) -> Node | None:
-        """The module's top-level `type <name> = ...` declaration, if any."""
-        file_path = self.type_inference.module_qn_to_file_path.get(module_qn)
-        entry = self.type_inference.ast_cache.load(file_path) if file_path else None
-        if not entry:
-            return None
-        root, _language = entry
-        for child in root.named_children:
-            declaration = (
-                child.child_by_field_name(cs.TS_DECLARATION)
-                if child.type == cs.TS_EXPORT_STATEMENT
-                else child
-            )
-            if (
-                declaration is not None
-                and declaration.type == cs.TS_TYPE_ALIAS_DECLARATION
-                and safe_decode_text(declaration.child_by_field_name(cs.FIELD_NAME))
-                == name
-            ):
-                return declaration
-        return None
-
-    def _resolve_js_member_call_unique(
-        self, call_name: str, module_qn: str, in_view: str | None = None
+    def _resolve_member_call_unique(
+        self, call_name: str, module_qn: str
     ) -> tuple[str, str] | None:
-        """`in_view`: a class the call site's receiver is declared as, in view
-        for that call as an imported one is (issue #3276)."""
         method_name = call_name.rsplit(cs.SEPARATOR_DOT, 1)[-1]
         named = self.function_registry.find_ending_with(method_name)
         if not named:
             return None
         # Only candidates VISIBLE to the calling module count: parent module
-        # imported here or defined here (express's tryRender imports ./view, so
-        # View.render qualifies; an unrelated example's GithubView.render does
-        # not). Required even for a SINGLETON: an untyped `client.render()` in
-        # a file with no relation to the sole View.render must drop, not grow a
-        # false cross-module edge that hides real dead code. A JS require maps
-        # the MODULE (`require('./view')` -> express.lib.view), so a visible
-        # candidate's parent may equal an import or sit anywhere under one:
-        # either way its qn starts with the import's and a dot. A name like
-        # `render` has hundreds of candidates, so visibility, one comparison
-        # with every import at once, is asked first.
-        in_sight = self._js_prefixes_in_sight(module_qn, in_view)
+        # imported here or defined here. Required even for a SINGLETON: an
+        # untyped `client.render()` in a file with no relation to the sole
+        # View.render must drop, not grow a false cross-module edge that hides
+        # real dead code. A visible candidate's parent may equal an import or
+        # sit anywhere under one: either way its qn starts with the import's
+        # and a dot. A name like `render` has hundreds of candidates, so
+        # visibility, one comparison with every import at once, is asked first.
+        in_sight = self._prefixes_in_sight(module_qn)
         visible = [
             qn
             for qn in named
-            if qn.startswith(in_sight)
-            and self._is_js_member_candidate(qn, method_name, in_view)
+            if qn.startswith(in_sight) and self._is_member_candidate(qn, method_name)
         ]
         # A declaration that never runs (an interface or abstract member, issue
         # #2524) must not make its sole implementation ambiguous: the two share
@@ -5845,43 +5294,21 @@ class CallResolver:
             return self.function_registry[visible[0]], visible[0]
         return None
 
-    def _js_prefixes_in_sight(
-        self, module_qn: str, in_view: str | None
-    ) -> tuple[str, ...]:
+    def _prefixes_in_sight(self, module_qn: str) -> tuple[str, ...]:
         # What the qn of a member the module can see starts with.
         import_map = self.import_processor.import_mapping.get(module_qn) or {}
-        in_sight = {module_qn, *import_map.values()}
-        # A default import names `<module>.default`; the class the module
-        # default-exports is what it makes visible (issue #3179).
-        in_sight |= {
-            self.import_processor.follow_js_default_import(
-                value,
-                self.type_inference.module_qn_to_file_path,
-                self.function_registry,
-                member=self.import_processor.is_js_member_import(module_qn, local),
-            )
-            for local, value in import_map.items()
-        }
-        if in_view is not None:
-            in_sight.add(in_view)
-        return tuple(f"{qn}{cs.SEPARATOR_DOT}" for qn in in_sight)
+        return tuple(
+            f"{qn}{cs.SEPARATOR_DOT}" for qn in {module_qn, *import_map.values()}
+        )
 
-    def _is_js_member_candidate(
-        self, qn: str, method_name: str, in_view: str | None
-    ) -> bool:
+    def _is_member_candidate(self, qn: str, method_name: str) -> bool:
         parent_qn, sep, leaf = qn.rpartition(cs.SEPARATOR_DOT)
         if not sep or leaf != method_name:
             return False
-        # Member-like: the parent is itself a registered node (a class, a
-        # prototype constructor Function, an object scope); a free
-        # function's parent is a module, which is never in the registry.
-        if parent_qn not in self.function_registry:
-            return False
-        # Only a receiver declared with this type (or a subtype) can
-        # use a signature. An unrelated object may have the same key.
-        return not self._ts_type_signature(qn) or (
-            in_view is not None and parent_qn in self._mro(in_view)
-        )
+        # Member-like: the parent is itself a registered node (a class or an
+        # object scope); a free function's parent is a module, which is never
+        # in the registry.
+        return parent_qn in self.function_registry and not self._ts_type_signature(qn)
 
     def _ts_type_signature(self, qn: str) -> bool:
         return (
@@ -5969,34 +5396,12 @@ class CallResolver:
         # A JS/TS target is judged dot-free too: every relative specifier was
         # rewritten to a project qn at import time, so a bare package name
         # left as written (`require('http-errors')`) is external (#2402).
-        if cs.SEPARATOR_DOUBLE_COLON in target or (
-            cs.SEPARATOR_DOT not in target and language not in cs.JS_TS_LANGUAGES
-        ):
+        if cs.SEPARATOR_DOUBLE_COLON in target or (cs.SEPARATOR_DOT not in target):
             return False
         project_root = module_qn.split(cs.SEPARATOR_DOT, 1)[0]
         if target.split(cs.SEPARATOR_DOT, 1)[0] == project_root:
             return False
         return f"{project_root}{cs.SEPARATOR_DOT}{target}" not in self.function_registry
-
-    def js_member_head_is_external(self, member_name: str, module_qn: str) -> bool:
-        """Whether a dotted JS/TS name's head is imported from a package.
-
-        `<Prim.Item>` under `import * as Prim from "@radix-ui/react-accordion"`
-        (or a default, named or `require` binding of a package) names a member
-        of that package, which the project never indexes, so its last segment
-        is no licence to bind a same-named first-party symbol (issue #2535).
-        Only the import processor can tell a package from project code: a
-        bare `react` resolves to the qn `react`, which a project named
-        `react` or a repo-root `react.tsx` also spells, so the head's target
-        qn is never compared with project paths. Relative, tsconfig-alias,
-        workspace and aliased-scheme (deno `ext:`) imports are first-party
-        and keep today's resolution.
-        """
-        head, sep, _member = member_name.partition(cs.SEPARATOR_DOT)
-        if not sep:
-            return False
-        package_imports = self.import_processor.js_ts_package_imports.get(module_qn)
-        return bool(package_imports) and head in package_imports
 
     def _two_part_receiver_type(
         self, call_name: str, local_var_types: dict[str, str] | None
@@ -6351,87 +5756,6 @@ class CallResolver:
             or call_name.startswith(f"{cs.KEYWORD_SUPER}()")
         )
 
-    def _followed_js_reexport(
-        self,
-        call_name: str,
-        import_map: dict[str, str],
-        language: cs.SupportedLanguage | None,
-        module_qn: str,
-    ) -> str | None:
-        # `import { plus } from "./lib"` maps `plus` to `lib.plus`, where a
-        # barrel registers nothing: its `export { add as plus } from` names
-        # the definition, possibly through further barrels. Without this the
-        # call fell to the name-only fallback, which found no `plus` at all,
-        # or only guessed the right `add` (issue #2464). None when the name
-        # leads nowhere else.
-        if language not in cs.JS_TS_LANGUAGES or call_name not in import_map:
-            return None
-        # `const fn = require("./lib")` maps `fn` to the module `pkg.lib`,
-        # which spells the same as `pkg/index.js`'s export `lib`: walked, the
-        # whole-module import reached that unrelated export (bot review on
-        # PR #2994).
-        if self.import_processor.binds_js_whole_module(module_qn, call_name):
-            return None
-        imported_qn = import_map[call_name]
-        followed = self.import_processor.follow_js_reexports(
-            imported_qn,
-            self.type_inference.module_qn_to_file_path,
-            self.function_registry,
-            member=self.import_processor.is_js_member_import(module_qn, call_name),
-        )
-        return None if followed == imported_qn else followed
-
-    def _followed_js_namespace_member(
-        self,
-        call_name: str,
-        import_map: dict[str, str],
-        language: cs.SupportedLanguage | None,
-        local_var_types: dict[str, str] | None,
-        module_qn: str,
-    ) -> str | None:
-        # `math.add()` with `math` imported from a barrel that re-exports it
-        # as a namespace (`export * as math from "./math"`): the member is
-        # followed from the namespace's module (issue #3249), through each
-        # nested namespace of `math.util.add()` too. None when the name leads
-        # nowhere else.
-        if language not in cs.JS_TS_LANGUAGES or call_name in import_map:
-            return None
-        head, dot, member = call_name.partition(cs.SEPARATOR_DOT)
-        if not dot or head not in import_map:
-            return None
-        # A local of the same name (`const math = new Local()`) shadows the
-        # import, and the typed-receiver path answers for it.
-        if local_var_types and head in local_var_types:
-            return None
-        imported_qn = f"{import_map[head]}{cs.SEPARATOR_DOT}{member}"
-        is_member = self.import_processor.is_js_member_import(
-            module_qn, head
-        ) or self.import_processor.binds_js_whole_module(module_qn, head)
-        followed = self.import_processor.follow_js_reexports(
-            imported_qn,
-            self.type_inference.module_qn_to_file_path,
-            self.function_registry,
-            member=is_member,
-        )
-        return None if followed == imported_qn else followed
-
-    def _js_reexport_led_nowhere(
-        self, call_name: str, module_qn: str, language: cs.SupportedLanguage | None
-    ) -> bool:
-        # Asked once every precise lookup has failed, so a followed name is
-        # one whose end resolved to nothing. An end behind a non-standard
-        # scheme (`ext:`) is first-party code the walk cannot read, and keeps
-        # the name-only fallback, as a direct import of it does.
-        import_map = self.import_processor.import_mapping.get(module_qn)
-        if not import_map:
-            return False
-        followed = self._followed_js_reexport(
-            call_name, import_map, language, module_qn
-        )
-        return followed is not None and not (
-            self.import_processor.names_js_aliased_scheme(followed)
-        )
-
     def _try_resolve_via_imports(
         self,
         call_name: str,
@@ -6465,39 +5789,13 @@ class CallResolver:
                 return None
             import_map = {}
 
-        # The export walk goes first: a module may publish a name for another
-        # of its bindings (`export { beta as renamed }`, `module.exports = {
-        # renamed: beta }`) beside a local of that name, and the import gets
-        # the published one (bot review on PR #2994). The chain's end
-        # resolves as a direct import of it would, so a CommonJS whole-module
-        # export there is still reached; when it resolves to nothing (an
-        # external package), the module's own `renamed` is still not what
-        # the import names, so the direct import of it is skipped.
-        if followed := self._followed_js_reexport(
-            call_name, import_map, language, module_qn
-        ):
-            if result := self._try_resolve_direct_import(
-                call_name, {call_name: followed}, language, module_qn
-            ):
-                return result
-        elif result := self._try_resolve_direct_import(
+        if result := self._try_resolve_direct_import(
             call_name, import_map, language, module_qn, caller_qn, call_point
         ):
             return result
 
-        if (
-            followed := self._followed_js_namespace_member(
-                call_name, import_map, language, local_var_types, module_qn
-            )
-        ) and (
-            result := self._try_resolve_direct_import(
-                call_name, {call_name: followed}, language, module_qn
-            )
-        ):
-            return result
-
         if result := self._try_resolve_qualified_call(
-            call_name, import_map, module_qn, local_var_types, language, call_point
+            call_name, import_map, module_qn, local_var_types, language
         ):
             return result
 
@@ -6994,35 +6292,6 @@ class CallResolver:
             yield from self.import_processor.julia_member_qn_candidates(
                 imported_qn, call_name
             )
-        # A whole-module require alias (`const f = require('./m'); f(x)`)
-        # maps to the MODULE qn; when that module's entire export is one
-        # function (`module.exports = function ... `), the call is a call to
-        # that function (issue #991, fastify's error-serializer).
-        # `module.exports = Base` makes the whole module that binding.
-        if language is None or language in cs.JS_TS_LANGUAGES:
-            direct = self.import_processor.follow_js_whole_export(
-                imported_qn,
-                self.type_inference.module_qn_to_file_path,
-                self.function_registry,
-            )
-            if direct is not None:
-                yield direct
-        # An ES-module default import maps to `<module>.default`, which no
-        # definition is registered under; the module's `export default` names
-        # the definition the call reaches (issue #2724).
-        if imported_qn.endswith(cs.IMPORT_DEFAULT_SUFFIX):
-            default = self.import_processor.esm_default_exports.get(
-                self._js_module_key(imported_qn[: -len(cs.IMPORT_DEFAULT_SUFFIX)])
-            )
-            if default is not None:
-                yield default
-
-    def _js_module_key(self, module_qn: str) -> str:
-        # `require("./worker")` and `import run from "./worker"` name the
-        # directory, while the module both export maps key on is
-        # `worker/index.ts`; `worker.ts` wins when both exist, as on disk.
-        found = js_ts_module_qn(module_qn, self.type_inference.module_qn_to_file_path)
-        return found or module_qn
 
     def _python_module_imports(self, module_qn: str) -> Mapping[str, str] | None:
         import_mapping = getattr(self.import_processor, "import_mapping", None)
@@ -8748,7 +8017,6 @@ class CallResolver:
         module_qn: str,
         local_var_types: dict[str, str] | None,
         language: cs.SupportedLanguage | None = None,
-        call_point: int | None = None,
     ) -> tuple[str, str] | None:
         if language == cs.SupportedLanguage.CSHARP:
             result, decided = self._resolve_csharp_qualified_call(
@@ -8777,7 +8045,6 @@ class CallResolver:
                 module_qn,
                 local_var_types,
                 language,
-                call_point,
             ):
                 return result
 
@@ -10241,10 +9508,6 @@ class CallResolver:
         receiverless: bool = False,
     ) -> tuple[str, str] | None:
         search_name = _trie_search_name(call_name)
-        if search_name == call_name and self._unbound_js_name(
-            call_name, module_qn, language
-        ):
-            return None
         possible_matches = self._callable_matches(
             self._trie_candidates(call_name, module_qn, call_point),
             call_name,
@@ -10288,18 +9551,6 @@ class CallResolver:
         )
         self.last_verdict = NameMatch(best_candidate_qn, len(possible_matches))
         return self.function_registry[best_candidate_qn], best_candidate_qn
-
-    def _unbound_js_name(
-        self, name: str, module_qn: str, language: cs.SupportedLanguage | None
-    ) -> bool:
-        # A bare JS/TS name needs a binding. Its own scope, module and
-        # imports have already had their turn. A namesake elsewhere cannot
-        # turn a global, parameter or loop variable into a first-party call.
-        return (
-            language or self._module_language(module_qn)
-        ) in cs.JS_TS_LANGUAGES and name not in (
-            self.import_processor.import_mapping.get(module_qn, {})
-        )
 
     def _drop_unreachable_bare_names(
         self,
@@ -10578,7 +9829,6 @@ class CallResolver:
         module_qn: str,
         local_var_types: dict[str, str] | None,
         language: cs.SupportedLanguage | None = None,
-        call_point: int | None = None,
     ) -> tuple[str, str] | None:
         object_name, method_name = parts
         call_name = f"{object_name}{separator}{method_name}"
@@ -10622,7 +9872,6 @@ class CallResolver:
             import_map,
             module_qn,
             language,
-            call_point,
         ):
             return result
 
@@ -10687,18 +9936,6 @@ class CallResolver:
         if (language or self._module_language(module_qn)) in (
             cs.SupportedLanguage.PYTHON,
             cs.SupportedLanguage.LUA,
-        ):
-            return False
-        # A JS/TS dotted call binds to a same-module free function ONLY through
-        # a module-ish receiver (`exports.render()`, `this.render()` in the
-        # CommonJS/prototype pattern). An ordinary identifier receiver
-        # (`view.render()`) is an instance call: binding it to the free
-        # function is a false edge that also kills the real prototype method
-        # (express's View.render); let it fall to the unique-member gate.
-        if (
-            language in cs.JS_TS_LANGUAGES
-            and separator == cs.SEPARATOR_DOT
-            and object_name not in cs.JS_MODULE_RECEIVERS
         ):
             return False
         # Rust has no such receiver: `Type::f()` names an associated item of
@@ -10884,12 +10121,6 @@ class CallResolver:
         )
         for method_qn in method_qns:
             if method_qn in self.function_registry:
-                if language in cs.JS_TS_LANGUAGES and self._js_needs_instance_lookup(
-                    class_qn, method_name
-                ):
-                    # The receiver is an instance of the class, and its
-                    # prototype chain never holds a static member (#3672).
-                    return self._js_instance_member(class_qn, method_name)
                 logger.debug(
                     ls.CALL_TYPE_INFERRED,
                     call_name=call_name,
@@ -10907,85 +10138,8 @@ class CallResolver:
                 obj=object_name,
                 var_type=var_type,
             )
-            if language in cs.JS_TS_LANGUAGES and self._js_needs_instance_lookup(
-                inherited[1].rpartition(cs.SEPARATOR_DOT)[0], method_name
-            ):
-                return self._js_instance_member(class_qn, method_name)
             return inherited
         return None
-
-    def _js_needs_instance_lookup(self, class_qn: str, method: str) -> bool:
-        # Even beside a real instance field, the only registered method
-        # may be static. Only the runtime lookup can tell what the field hides.
-        member_qn = f"{class_qn}{cs.SEPARATOR_DOT}{method}"
-        return self.function_registry.is_static(member_qn) or (
-            self.type_inference.js_member_sides(class_qn, method, runtime=True)
-            == (False, True)
-        )
-
-    def _js_instance_variant(self, member_qn: str) -> tuple[str, str] | None:
-        for variant in self.function_registry.variants(member_qn):
-            if not self.function_registry.is_static(variant):
-                return self.function_registry[variant], variant
-        return None
-
-    def _js_instance_member(self, class_qn: str, method: str) -> tuple[str, str] | None:
-        """`(label, qn)` of the `method` an instance of the class runs: the
-        nearest class along its chain declaring `method` for its instances.
-        A static member lives on the class object, which an instance never
-        reaches, so it hides nothing. An instance field hides every base's
-        method and names none to bind."""
-        queue: deque[str] = deque([class_qn])
-        seen = {class_qn}
-        while queue:
-            owner = self._follow_reexports(queue.popleft())
-            member_qn = f"{owner}{cs.SEPARATOR_DOT}{method}"
-            registered = member_qn in self.function_registry
-            if self._js_declares_for_instances(owner, method, registered):
-                return self._js_instance_variant(member_qn) if registered else None
-            for base in self.class_inheritance.get(owner, []):
-                if base not in seen:
-                    seen.add(base)
-                    queue.append(base)
-        return None
-
-    def _js_declares_for_instances(
-        self, class_qn: str, method: str, registered: bool
-    ) -> bool:
-        # As a method, accessor, field or signature in the body; or, with no
-        # declaration there, through a registration from outside it (a
-        # prototype write, a merged interface). With no class body to read,
-        # the registered member is the declaration.
-        sides = self.type_inference.js_member_sides(class_qn, method, runtime=True)
-        if sides is None:
-            return registered
-        instance, static = sides
-        return instance or (registered and not static)
-
-    def _try_resolve_js_default_class_member(
-        self,
-        target: str,
-        method_name: str,
-        module_qn: str,
-        object_name: str,
-        call_point: int | None,
-        is_js_member: bool,
-    ) -> tuple[str, str] | None:
-        if not target.endswith(
-            (cs.IMPORT_DEFAULT_SUFFIX, cs.IMPORT_EXPORT_ASSIGNMENT_SUFFIX)
-        ) or self._js_receiver_is_shadowed(module_qn, object_name, call_point):
-            return None
-        # Both import Box = require("./box") and a default import can
-        # name an exported class. Box.make() reads its static side.
-        exported = self.import_processor.follow_js_default_import(
-            target,
-            self.type_inference.module_qn_to_file_path,
-            self.function_registry,
-            member=is_js_member,
-        )
-        if self.function_registry.get(exported) != cs.NodeLabel.CLASS:
-            return None
-        return self._js_static_member_target(exported, method_name)
 
     def _try_resolve_via_import(
         self,
@@ -10995,7 +10149,6 @@ class CallResolver:
         import_map: dict[str, str],
         module_qn: str,
         language: cs.SupportedLanguage | None = None,
-        call_point: int | None = None,
     ) -> tuple[str, str] | None:
         if object_name not in import_map:
             return None
@@ -11009,13 +10162,6 @@ class CallResolver:
         target = import_map[object_name]
         if language == cs.SupportedLanguage.PYTHON:
             return self._python_imported_call(target, method_name, call_name)
-        is_js_member = self.import_processor.is_js_member_import(module_qn, object_name)
-        if language in cs.JS_TS_LANGUAGES and (
-            member := self._try_resolve_js_default_class_member(
-                target, method_name, module_qn, object_name, call_point, is_js_member
-            )
-        ):
-            return member
         if (
             language == cs.SupportedLanguage.RUST
             and cs.SEPARATOR_DOUBLE_COLON not in target
@@ -11041,10 +10187,6 @@ class CallResolver:
                 method_qn=method_qn,
             )
             return self.function_registry[method_qn], method_qn
-        if result := self._try_resolve_js_namespace_member(
-            target, method_name, language, member_import=is_js_member
-        ):
-            return result
         return self._try_resolve_package_member(class_qn, method_name)
 
     def _python_imported_call(
@@ -11073,33 +10215,6 @@ class CallResolver:
             method_qn=method_qn,
         )
         return self.function_registry[method_qn], method_qn
-
-    def _try_resolve_js_namespace_member(
-        self,
-        module_qn: str,
-        member: str,
-        language: cs.SupportedLanguage | None,
-        *,
-        member_import: bool = False,
-    ) -> tuple[str, str] | None:
-        # `import * as ns from "./lib/index.js"; ns.f()` names the barrel,
-        # where nothing is registered: `f` is what its `export *` or
-        # `export { g as f }` passes on, possibly through further barrels.
-        # Named imports already followed them (#2464); a namespace member
-        # did not, and bound nothing (issue #2933).
-        if language not in cs.JS_TS_LANGUAGES:
-            return None
-        module_paths = self.type_inference.module_qn_to_file_path
-        followed = self.import_processor.follow_js_reexports(
-            f"{module_qn}{cs.SEPARATOR_DOT}{member}",
-            module_paths,
-            self.function_registry,
-            member=member_import
-            or js_ts_module_qn(module_qn, module_paths) is not None,
-        )
-        if followed not in self.function_registry:
-            return None
-        return self.function_registry[followed], followed
 
     def _lua_export_key(self, module_qn: str, member: str) -> str:
         table = self.import_processor.lua_returned_tables.get(module_qn)
@@ -11499,10 +10614,6 @@ class CallResolver:
             if class_qn := self._resolve_class_qn_from_type(
                 var_type, import_map, module_qn
             ):
-                if language in cs.JS_TS_LANGUAGES and len(parts) == 2:
-                    # The typed lookup answered for this instance already,
-                    # nothing when a field hides the method (issue #3672).
-                    return self._js_instance_member(class_qn, method_name)
                 if typed := self._typed_local_method(
                     class_qn, method_name, call_name, class_name, var_type
                 ):
@@ -12020,26 +11131,6 @@ class CallResolver:
             return True, None
         return True, (kind, target)
 
-    def resolve_builtin_call(self, call_name: str) -> tuple[str, str] | None:
-        if call_name in cs.JS_BUILTIN_PATTERNS:
-            return (cs.NodeLabel.FUNCTION, f"{cs.BUILTIN_PREFIX}.{call_name}")
-
-        for suffix, method in cs.JS_FUNCTION_PROTOTYPE_SUFFIXES.items():
-            if call_name.endswith(suffix):
-                return (
-                    cs.NodeLabel.FUNCTION,
-                    f"{cs.BUILTIN_PREFIX}{cs.SEPARATOR_DOT}Function{cs.SEPARATOR_PROTOTYPE}{method}",
-                )
-
-        if cs.SEPARATOR_PROTOTYPE in call_name and (
-            call_name.endswith(cs.JS_SUFFIX_CALL)
-            or call_name.endswith(cs.JS_SUFFIX_APPLY)
-        ):
-            base_call = call_name.rsplit(cs.SEPARATOR_DOT, 1)[0]
-            return (cs.NodeLabel.FUNCTION, base_call)
-
-        return None
-
     def cpp_member_operator(
         self, call_name: str, operand_type_qn: str
     ) -> tuple[str, str] | None:
@@ -12194,23 +11285,6 @@ class CallResolver:
 
         return None
 
-    @staticmethod
-    def _join_js_new_namespace_part(
-        parts: list[str], language: cs.SupportedLanguage | None
-    ) -> list[str]:
-        # The dot in `new ns.Box<T>()` is part of the constructor. Keep
-        # the entire expression for construction_at to check against the
-        # source tree, just like the parenthesized form.
-        if (
-            language in cs.JS_TS_LANGUAGES
-            and len(parts) > 1
-            and parts[0].split(maxsplit=1)[:1] == [cs.JS_NEW_KEYWORD]
-            and cs.CHAR_PAREN_OPEN not in parts[0]
-            and cs.CHAR_PAREN_OPEN in parts[1]
-        ):
-            return [cs.SEPARATOR_DOT.join(parts[:2]), *parts[2:]]
-        return parts
-
     def _chain_base_type(
         self,
         object_expr: str,
@@ -12226,7 +11300,6 @@ class CallResolver:
         parts = _split_receiver_chain(object_expr)
         if parts is None:
             return None
-        parts = self._join_js_new_namespace_part(parts, language)
         base = parts[0]
         if not base:
             return None
@@ -12263,18 +11336,6 @@ class CallResolver:
             # IMPORT, not a local, so the local lookup below would end the
             # chain before the construction hop is seen (issue #2033). Fold
             # the prefix into the next hop and type that hop instead.
-            return folded
-        if (
-            folded := self._fold_js_call_hop(
-                parts,
-                module_qn,
-                local_var_types,
-                class_context,
-                caller_qn,
-                language,
-                call_point,
-            )
-        ) is not None:
             return folded
         return _chain_local_type(parts, local_var_types, language)
 
@@ -12409,9 +11470,7 @@ class CallResolver:
         language: cs.SupportedLanguage | None,
         caller_qn: str | None,
     ) -> str | None:
-        # What `receiver.method()` hands the next hop. A receiver that is a
-        # JS/TS class itself (`C.self()` from a static `return this`) reaches
-        # only its static members, its ancestors' included.
+        # What `receiver.method()` hands the next hop.
         if (
             language == cs.SupportedLanguage.RUST
             and method in cs.RS_RESULT_UNWRAP_METHODS
@@ -12419,11 +11478,6 @@ class CallResolver:
             outer, _, inner = receiver_type.partition(cs.CHAR_ANGLE_OPEN)
             if outer in cs.RS_RESULT_WRAPPERS and inner.endswith(cs.CHAR_ANGLE_CLOSE):
                 return inner[:-1]
-        if (class_value := _class_value_of(receiver_type)) is not None:
-            found = self._js_static_member(class_value, method)
-            if found is None:
-                return None
-            return self._hop_return_type(found[0], language, True, class_value)
         class_qn = self._chain_class_qn(
             receiver_type, module_qn, _rust_caller(language, caller_qn)
         )
@@ -12432,296 +11486,21 @@ class CallResolver:
             return python._get_method_return_type_from_ast(
                 f"{class_qn}{cs.SEPARATOR_DOT}{method}"
             )
-        return self._hop_return_type(
-            f"{class_qn}{cs.SEPARATOR_DOT}{method}", language, False, class_qn
-        )
+        return self._hop_return_type(f"{class_qn}{cs.SEPARATOR_DOT}{method}", language)
 
     def _hop_return_type(
-        self,
-        callable_qn: str,
-        language: cs.SupportedLanguage | None,
-        static: bool = False,
-        receiver: str | None = None,
+        self, callable_qn: str, language: cs.SupportedLanguage | None
     ) -> str | None:
         # The type a call to `callable_qn` hands the next hop. Most languages
-        # record it as they ingest; a JS/TS return is read off the callee's
-        # declaration on demand (issue #2468), and a `this` return names the
-        # class it is called through (`receiver`). A hop's receiver is an
-        # instance, so it reaches the instance member unless told otherwise.
+        # record it as they ingest.
         if language == cs.SupportedLanguage.RUST:
             return self.type_inference.rust_callable_return_type(callable_qn)
-        recorded = self.type_inference.method_return_types.get(callable_qn)
-        if recorded is None and language in cs.JS_TS_LANGUAGES:
-            if receiver and not static and callable_qn not in self.function_registry:
-                method = callable_qn.rpartition(cs.SEPARATOR_DOT)[2]
-                if inherited := self._resolve_inherited_method(receiver, method):
-                    callable_qn = inherited[1]
-            return _bind_receiver(self._js_return_class(callable_qn, static), receiver)
-        return recorded
-
-    def _js_static_member(self, class_qn: str, method: str) -> tuple[str, int] | None:
-        """`(member qn, line)` of the static `method` the class reaches: its
-        own, else the nearest ancestor's. The walk stops at the first class
-        declaring a static of that name, field or accessor included, which
-        hides every parent's; one with no method body answers nothing.
-        Instance members are a different namespace and never answer."""
-        for owner in self._mro(class_qn):
-            declared, line = self.type_inference.js_static_member(owner, method)
-            if declared:
-                return (
-                    (f"{owner}{cs.SEPARATOR_DOT}{method}", line)
-                    if line is not None
-                    else None
-                )
-        return None
-
-    def _js_chained_instance_target(
-        self, class_qn: str, method_qn: str
-    ) -> tuple[str, str] | None:
-        # A call result typed as an instance must select the instance twin
-        # before the receiver's type is lost at the end of the chain.
-        registry = self.function_registry
-        if registry.is_static(method_qn):
-            method = method_qn.rpartition(cs.SEPARATOR_DOT)[2]
-            return self._js_instance_member(class_qn, method)
-        return registry[method_qn], method_qn
-
-    def js_is_static_member(self, member_qn: str) -> bool:
-        """Whether a registered JS/TS class member is a static one.
-
-        A field that holds an arrow registers without its `static` keyword,
-        so the class body answers for it.
-        """
-        if self.function_registry.is_static(member_qn):
-            return True
-        owner, _, method = qn_markers.strip_dup_marker(member_qn).rpartition(
-            cs.SEPARATOR_DOT
-        )
-        if not self.type_inference.js_static_member(owner, method)[0]:
-            return False
-        target = self._js_static_member_target(owner, method)
-        return target is not None and target[1] == member_qn
-
-    def _js_static_member_target(
-        self, class_qn: str, method: str
-    ) -> tuple[str, str] | None:
-        # A static and an instance member of one name register as `m` and
-        # `m@<line>`, the first in the source taking the plain name; the
-        # static one's line says which it is.
-        found = self._js_static_member(class_qn, method)
-        if found is None:
-            return None
-        member_qn, line = found
-        variants = self.function_registry.variants(member_qn)
-        # Both members may be on the same line. A unique static modifier
-        # identifies the method even then (#3682).
-        static = [qn for qn in variants if self.function_registry.is_static(qn)]
-        if len(static) == 1:
-            return self.function_registry[static[0]], static[0]
-        marked = {
-            marker: variant
-            for variant in variants
-            if (marker := qn_markers.marker_line(variant)) is not None
-        }
-        if line in marked:
-            variant = marked[line]
-        elif member_qn in self.function_registry and all(
-            marker > line for marker in marked
-        ):
-            variant = member_qn
-        else:
-            return None
-        return self.function_registry[variant], variant
+        return self.type_inference.method_return_types.get(callable_qn)
 
     def _callee_return_type(
         self, callee_qn: str, language: cs.SupportedLanguage | None
     ) -> str | None:
-        # Read right after the callee resolved. A JS/TS callee bound only by
-        # name is a guess, and typing the rest of the chain from its return
-        # would build every later hop on that guess.
-        if (
-            language in cs.JS_TS_LANGUAGES
-            and self.last_resolution != cs.EdgeResolution.EXACT
-        ):
-            return None
         return self._hop_return_type(callee_qn, language)
-
-    def _js_return_class(
-        self, callable_qn: str, static: bool, *, awaited: bool = False
-    ) -> str | None:
-        # Only a class registered under the qn the declaring module resolved
-        # counts: a name that module could not place is not looked up again
-        # from the caller, where a same-named class may answer.
-        key = (callable_qn, static, awaited)
-        if key in self._js_return_class_cache:
-            return self._js_return_class_cache[key]
-        returned = self.js_returned_class(
-            self.type_inference.js_callable_return_type(
-                callable_qn, static, awaited=awaited
-            )
-        )
-        self._js_return_class_cache[key] = returned
-        return returned
-
-    def js_returned_class(self, returned: str | None) -> str | None:
-        """What a callable's return names: a registered class, or the marker
-        of the receiver it was called through."""
-        if returned in _JS_RECEIVER_MARKERS:
-            return returned
-        if not returned or cs.SEPARATOR_DOT not in returned:
-            return None
-        class_qn = self._follow_reexports(returned)
-        is_class = self.function_registry.get(class_qn) == NodeType.CLASS
-        return class_qn if is_class else None
-
-    def _fold_js_call_hop(
-        self,
-        parts: list[str],
-        module_qn: str,
-        local_var_types: dict[str, str] | None,
-        class_context: str | None,
-        caller_qn: str | None,
-        language: cs.SupportedLanguage | None,
-        call_point: int | None,
-    ) -> tuple[str, list[str]] | None:
-        # `TBox.create().with(1)`, `this.with(1).bump()`: the base is no typed
-        # local, but its first hop binds the way that call written alone
-        # does. Its return types the rest of the chain (issue #2468).
-        if language not in cs.JS_TS_LANGUAGES or len(parts) < 2:
-            return None
-        base, hop = parts[0], parts[1]
-        if (
-            cs.CHAR_PAREN_OPEN in base
-            or cs.CHAR_PAREN_OPEN not in hop
-            or (local_var_types and base in local_var_types)
-        ):
-            return None
-        # What `this` / `super` name is settled before anything resolves: an
-        # object literal's or a plain function's own `this` is no class, so
-        # neither the resolver nor the class-anchored fallback below may
-        # answer for it with the class around it.
-        is_this = base in _JS_THIS_RECEIVERS
-        this_static = (
-            self._js_this_names_class(module_qn, call_point) if is_this else False
-        )
-        if this_static is None:
-            return None
-        method = hop.split(cs.CHAR_PAREN_OPEN, 1)[0]
-        # `D.make()` names a class, so it reaches the static `make` D has or
-        # inherits along its `extends` chain, and a `this` that `make`
-        # returns is D. `this` / `super` stand for the enclosing class; any
-        # other base is a value, reaching an instance member.
-        named = (
-            None
-            if is_this
-            else self._named_class(base, module_qn, language, call_point)
-        )
-        callee_qn = self._first_hop_callee(
-            base,
-            method,
-            named,
-            _CallSite(
-                f"{base}{cs.SEPARATOR_DOT}{method}",
-                module_qn,
-                local_var_types,
-                class_context,
-                caller_qn,
-                language,
-                call_point,
-                False,
-                cs.CallReceiver.OTHER,
-            ),
-        )
-        if callee_qn is None:
-            return None
-        receiver = class_context if is_this else named
-        static = this_static or named is not None
-        # The selected variant can carry a line marker. The declaration
-        # lookup reads the source name and selects its side separately.
-        returned = self._hop_return_type(
-            qn_markers.strip_dup_marker(callee_qn), language, static, receiver
-        )
-        return (returned, parts[1:]) if returned else None
-
-    def _first_hop_callee(
-        self, base: str, method: str, named: str | None, call: _CallSite
-    ) -> str | None:
-        if named is not None:
-            found = self._js_static_member(named, method)
-            return found[0] if found else None
-        return self._exact_first_hop(base, method, call)
-
-    def _named_class(
-        self,
-        name: str,
-        module_qn: str,
-        language: cs.SupportedLanguage,
-        call_point: int | None,
-    ) -> str | None:
-        # The class a base name is at the call: declared in this module or
-        # imported, and not rebound by a parameter or local around the call.
-        # A same-named class elsewhere in the project is never it.
-        root = self._cached_module_root(module_qn)
-        site = (
-            root.named_descendant_for_byte_range(call_point, call_point)
-            if root is not None and call_point is not None
-            else None
-        )
-        if site is None or safe_decode_text(site) != name:
-            return None
-        class_qn = self.type_inference.js_type_inference.visible_class(
-            site, name, module_qn, language
-        )
-        if class_qn is None:
-            return None
-        class_qn = self._follow_reexports(class_qn)
-        return (
-            class_qn if self.function_registry.get(class_qn) == NodeType.CLASS else None
-        )
-
-    def _exact_first_hop(self, base: str, method: str, call: _CallSite) -> str | None:
-        # The callee of the chain's first hop, bound exactly or not at all: a
-        # callee bound only by name is a guess, and typing the rest of the
-        # chain from its return would build every later hop on that guess.
-        chain_verdict = self.last_verdict
-        resolved = self.resolve_function_call(
-            call.call_name,
-            call.module_qn,
-            call.local_var_types,
-            call.class_context,
-            call.caller_qn,
-            call.language,
-            call.call_point,
-        )
-        hop_exact = self.last_resolution == cs.EdgeResolution.EXACT
-        # The hop's verdict is read here and goes no further. `this.make` in
-        # an arrow misses by name, which is a heuristic verdict, and the
-        # class-anchored hop below types it exactly; left behind, that miss
-        # labelled the exact `this.make().done()` heuristic (issue #3276).
-        self.last_verdict = chain_verdict
-        if resolved is not None:
-            return resolved[1] if hop_exact else None
-        # `this.m()` in an arrow: name resolution climbs from the arrow to its
-        # method, not the class, so the call processor anchors such a call on
-        # the enclosing class instead (#971). The hop is typed the same way.
-        if base != cs.TS_THIS or not call.class_context:
-            return None
-        own_qn = f"{call.class_context}{cs.SEPARATOR_DOT}{method}"
-        if own_qn in self.function_registry:
-            return own_qn
-        inherited = self._resolve_inherited_method(call.class_context, method)
-        return inherited[1] if inherited else None
-
-    def _js_this_names_class(
-        self, module_qn: str, call_point: int | None
-    ) -> bool | None:
-        # `this` / `super` at the call: the class inside a static member, an
-        # instance inside an instance member, and neither (None) inside a
-        # plain function or an object literal's method.
-        root = self._cached_module_root(module_qn)
-        if root is None or call_point is None:
-            return None
-        return js_ts_utils.this_names_class_at(root, call_point)
 
     def _dart_member_return_type(
         self, class_qn: str, member: str, module_qn: str
@@ -13295,38 +12074,6 @@ class CallResolver:
             or type_name
         )
 
-    def _infer_js_construction_base_type(
-        self,
-        base: str,
-        module_qn: str,
-        language: cs.SupportedLanguage | None,
-        call_point: int | None,
-    ) -> str | None:
-        # `new Box().bump()`, `(new Box()).bump()`: the base is neither a
-        # local, an import nor a factory with a recorded return, so the chain
-        # stayed untyped and the call bound nothing beside INSTANTIATES Box
-        # (issue #2465). It types the way `const b = new Box()` types `b`, so
-        # both spellings of one construction reach the same class. The
-        # receiver starts where the call does; without that site in the
-        # file's tree, a `Box` the caller binds itself cannot be ruled out.
-        if language not in cs.JS_TS_LANGUAGES or call_point is None:
-            return None
-        root = self._cached_module_root(module_qn)
-        if root is None:
-            return None
-        construction = js_ts_utils.construction_at(root, call_point, base)
-        if construction is None:
-            return None
-        var_type = (
-            self.type_inference.js_type_inference._infer_js_variable_type_from_value(
-                construction, module_qn, language
-            )
-        )
-        if not var_type:
-            return None
-        import_map = self.import_processor.import_mapping.get(module_qn, {})
-        return self._resolve_class_qn_from_type(var_type, import_map, module_qn) or None
-
     def _infer_call_base_type(
         self,
         base: str,
@@ -13346,12 +12093,6 @@ class CallResolver:
         # cut at `<` or `(`, whichever comes first, since template args can carry
         # their own parens. A JS/TS construction (`new Box()`) has no callee to
         # resolve: it is the instance it builds.
-        if (
-            constructed := self._infer_js_construction_base_type(
-                base, module_qn, language, call_point
-            )
-        ) is not None:
-            return constructed
         callee = self._extract_factory_callee(base, language)
         if callee is None:
             return None
@@ -13631,8 +12372,6 @@ class CallResolver:
                 obj_expr=object_expr,
                 obj_type=object_type,
             )
-            if language in cs.JS_TS_LANGUAGES:
-                return self._js_chained_instance_target(full_object_type, method_qn)
             return self.function_registry[method_qn], method_qn
 
         if inherited_method := self._resolve_inherited_method(
@@ -13645,10 +12384,6 @@ class CallResolver:
                 obj_expr=object_expr,
                 obj_type=object_type,
             )
-            if language in cs.JS_TS_LANGUAGES:
-                return self._js_chained_instance_target(
-                    full_object_type, inherited_method[1]
-                )
             return inherited_method
 
         if language == cs.SupportedLanguage.DART and (
@@ -13680,14 +12415,10 @@ class CallResolver:
 
         object_expr = call_name[: match.start()]
 
-        object_type = None
-        if language not in cs.JS_TS_LANGUAGES:
-            # Python reads `Box(k)` as a construction, which JS/TS, whose
-            # classes nothing calls without `new`, does not.
-            python = self.type_inference.python_type_inference
-            object_type = python._infer_expression_return_type(
-                object_expr, module_qn, local_var_types
-            )
+        python = self.type_inference.python_type_inference
+        object_type = python._infer_expression_return_type(
+            object_expr, module_qn, local_var_types
+        )
         object_type = object_type or self._infer_chained_object_type(
             object_expr,
             module_qn,
@@ -13698,9 +12429,6 @@ class CallResolver:
             call_point,
             receiver,
         )
-        if object_type and (class_value := _class_value_of(object_type)):
-            # The class itself, not an instance: only a static member binds.
-            return self._js_static_member_target(class_value, final_method)
         if object_type:
             return self._resolve_chained_member(
                 object_type,
@@ -13720,7 +12448,7 @@ class CallResolver:
         # must NOT rebind to an unrelated same-named method; drop instead. C shares
         # the field_expression call shape but has no method dispatch, so it always
         # lands here = its exact prior behaviour. Rust deliberately drops.
-        if not object_type and language in (
+        if language in (
             cs.SupportedLanguage.CPP,
             cs.SupportedLanguage.C,
         ):
@@ -14289,8 +13017,11 @@ class CallResolver:
             return self._rust_written_type(
                 class_name, module_qn
             ) or self._rust_reachable_type(class_name, module_qn)
+        if self._module_language(module_qn) != cs.SupportedLanguage.PYTHON:
+            # A typedef of a C++ file is no name of a Python module's.
+            class_name = self._dealias_type(class_name)
         return resolve_class_name(
-            self._dealias_type(class_name),
+            class_name,
             module_qn,
             self.import_processor,
             self.function_registry,

@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import random
-import time
 import tracemalloc
 from pathlib import Path
 from typing import NamedTuple
@@ -17,12 +16,13 @@ import pytest
 
 from codebase_rag import constants as cs
 from codebase_rag.function_registry import FunctionRegistryTrie
-from codebase_rag.parsers.js_ts.reexports import (
+from codebase_rag.parsers.js_exports import (
     JsExport,
     JsNamespaceExport,
     follow_js_reexports,
     js_ts_module_qn,
 )
+from codebase_rag.tests.time_bounds import cpu_time
 from codebase_rag.types_defs import NodeType
 
 _NAMES = ("X", "Y", cs.TS_EXPORT_DEFAULT)
@@ -76,13 +76,12 @@ def test_a_barrel_of_missing_files_is_walked_once() -> None:
     # was looked up as a namespace of the barrel, which asked every other.
     missing = [f"p.src.m{i}" for i in range(8)]
     barrel = _stars(*missing, "p.src.real")
-    started = time.process_time()
     imports = {"p.src": barrel}
-    assert _follow("p.src.Found", imports, ("p.src.real.Found",)) == (
-        "p.src.real.Found"
-    )
-    assert _follow("p.src.Other", imports, ("p.src.real.Found",)) == "p.src.Other"
-    assert time.process_time() - started < 2
+    with cpu_time() as spent:
+        found = _follow("p.src.Found", imports, ("p.src.real.Found",))
+        other = _follow("p.src.Other", imports, ("p.src.real.Found",))
+        assert spent() < 2
+    assert (found, other) == ("p.src.real.Found", "p.src.Other")
 
 
 def test_a_starred_name_that_is_no_file_is_no_namespace() -> None:

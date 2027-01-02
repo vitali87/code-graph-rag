@@ -30,7 +30,7 @@ INDEX_ENGINE_ASSIGN = "="
 # Rust, its entry changes here and the setting's default stays `auto`.
 INDEX_ENGINE_DEFAULTS: dict[frozenset[SupportedLanguage], IndexEngine] = {
     frozenset({SupportedLanguage.PYTHON}): IndexEngine.PYTHON,
-    JS_TS_LANGUAGES: IndexEngine.PYTHON,
+    JS_TS_LANGUAGES: IndexEngine.RUST,
     frozenset({SupportedLanguage.RUST}): IndexEngine.PYTHON,
     frozenset({SupportedLanguage.GO}): IndexEngine.RUST,
     frozenset({SupportedLanguage.SCALA}): IndexEngine.PYTHON,
@@ -48,7 +48,9 @@ INDEX_ENGINE_DEFAULTS: dict[frozenset[SupportedLanguage], IndexEngine] = {
 
 # The languages Python no longer indexes: their analysis was ported to the
 # Rust engine and deleted, so they run there whatever the setting asks.
-RUST_ONLY_LANGUAGES: frozenset[SupportedLanguage] = frozenset({SupportedLanguage.GO})
+RUST_ONLY_LANGUAGES: frozenset[SupportedLanguage] = JS_TS_LANGUAGES | {
+    SupportedLanguage.GO
+}
 
 
 # The tier `GraphUpdater._route` sends a file to, which is how it is indexed:

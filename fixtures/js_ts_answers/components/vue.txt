@@ -1,0 +1,103 @@
+definition	demo.Card.vue.Card	{"label":"Class"}
+definition	demo.Home.vue.Shown	{"label":"Class"}
+definition	demo.Home.vue.Shown.label	{"label":"Method"}
+definition	demo.Home.vue.save	{"label":"Function"}
+definition	demo.Wide.vue.Shown	{"label":"Class"}
+definition	demo.Wide.vue.Shown.label	{"label":"Method"}
+definition	demo.Wide.vue.save	{"label":"Function"}
+definition	demo.app.A	{"label":"Class"}
+definition	demo.app.B	{"label":"Class"}
+definition	demo.helper.Base	{"label":"Class"}
+definition	demo.helper.format	{"label":"Function"}
+imports	demo.Home.vue	{"Base":"demo.helper.Base","Card":"demo.Card.vue.default","format":"demo.helper.format"}
+imports	demo.Wide.vue	{"Base":"demo.helper.Base","Card":"demo.Card.vue.default","format":"demo.helper.format"}
+imports	demo.app	{"Card":"demo.Card.vue.default","Shown":"demo.Home.vue.Shown"}
+inherits	demo.Home.vue.Shown	["demo.helper.Base"]
+inherits	demo.Wide.vue.Shown	["demo.helper.Base"]
+inherits	demo.app.A	["demo.Home.vue.Shown"]
+inherits	demo.app.B	["demo.Card.vue.Card"]
+js_default_export	demo.Card.vue	{"binding":"demo.Card.vue.Card"}
+js_export	demo.Card.vue	{"binding":"demo.Card.vue.Card","kind":"local","name":"default"}
+js_export	demo.Home.vue	{"binding":"demo.Home.vue.Shown","kind":"local","name":"Shown"}
+js_export	demo.Wide.vue	{"binding":"demo.Wide.vue.Shown","kind":"local","name":"Shown"}
+js_export	demo.helper	{"binding":"demo.helper.Base","kind":"local","name":"Base"}
+js_export	demo.helper	{"binding":"demo.helper.format","kind":"local","name":"format"}
+module	demo.Card.vue	{"language":"tsx","path":"Card.vue"}
+module	demo.Home.vue	{"language":"tsx","path":"Home.vue"}
+module	demo.Wide.vue	{"language":"tsx","path":"Wide.vue"}
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.helper	{"language":"typescript","path":"helper.ts"}
+simple_name	A	["demo.app.A"]
+simple_name	B	["demo.app.B"]
+simple_name	Base	["demo.helper.Base"]
+simple_name	Card	["demo.Card.vue.Card"]
+simple_name	Shown	["demo.Home.vue.Shown","demo.Wide.vue.Shown"]
+simple_name	format	["demo.helper.format"]
+simple_name	label	["demo.Home.vue.Shown.label","demo.Wide.vue.Shown.label"]
+simple_name	save	["demo.Home.vue.save","demo.Wide.vue.save"]
+E	CALLS	Function	"demo.Home.vue.save"	Function	"demo.helper.format"	{"arg_count":1,"col":19,"end_col":30,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Function	"demo.Wide.vue.save"	Function	"demo.helper.format"	{"arg_count":1,"col":19,"end_col":30,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Method	"demo.Home.vue.Shown.label"	Function	"demo.helper.format"	{"arg_count":1,"col":60,"end_col":69,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	CALLS	Method	"demo.Wide.vue.Shown.label"	Function	"demo.helper.format"	{"arg_count":1,"col":60,"end_col":69,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	CALLS	Module	"demo.Home.vue"	Function	"demo.Home.vue.save"	{"arg_count":0,"col":16,"end_col":22,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Module	"demo.Home.vue"	Function	"demo.helper.format"	{"arg_count":1,"col":32,"end_col":45,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Module	"demo.Home.vue"	Function	"demo.helper.format"	{"arg_count":1,"col":54,"end_col":67,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Module	"demo.Wide.vue"	Function	"demo.Wide.vue.save"	{"arg_count":0,"col":16,"end_col":22,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Module	"demo.Wide.vue"	Function	"demo.helper.format"	{"arg_count":1,"col":32,"end_col":45,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Module	"demo.Wide.vue"	Function	"demo.helper.format"	{"arg_count":1,"col":54,"end_col":67,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Card.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Home.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.Wide.vue"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.helper"	{}
+E	DEFINES	Module	"demo.Card.vue"	Class	"demo.Card.vue.Card"	{}
+E	DEFINES	Module	"demo.Home.vue"	Class	"demo.Home.vue.Shown"	{}
+E	DEFINES	Module	"demo.Home.vue"	Function	"demo.Home.vue.save"	{}
+E	DEFINES	Module	"demo.Wide.vue"	Class	"demo.Wide.vue.Shown"	{}
+E	DEFINES	Module	"demo.Wide.vue"	Function	"demo.Wide.vue.save"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.A"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.B"	{}
+E	DEFINES	Module	"demo.helper"	Class	"demo.helper.Base"	{}
+E	DEFINES	Module	"demo.helper"	Function	"demo.helper.format"	{}
+E	DEFINES_CONSTANT	Module	"demo.Home.vue"	Constant	"demo.Home.vue.save"	{}
+E	DEFINES_CONSTANT	Module	"demo.Wide.vue"	Constant	"demo.Wide.vue.save"	{}
+E	DEFINES_METHOD	Class	"demo.Home.vue.Shown"	Method	"demo.Home.vue.Shown.label"	{}
+E	DEFINES_METHOD	Class	"demo.Wide.vue.Shown"	Method	"demo.Wide.vue.Shown.label"	{}
+E	HAS_PARAMETER	Function	"demo.helper.format"	Parameter	"demo.helper.format.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.Home.vue.Shown.label"	Parameter	"demo.Home.vue.Shown.label.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.Wide.vue.Shown.label"	Parameter	"demo.Wide.vue.Shown.label.0"	{"index":0}
+E	IMPORTS	Module	"demo.Home.vue"	Module	"demo.Card.vue"	{"alias":"Card","col":0,"end_col":29,"end_line":6,"imported_name":"default","line":6}
+E	IMPORTS	Module	"demo.Home.vue"	Module	"demo.helper"	{"alias":"Base","col":0,"end_col":39,"end_line":7,"imported_name":"Base","line":7}
+E	IMPORTS	Module	"demo.Home.vue"	Module	"demo.helper"	{"alias":"format","col":0,"end_col":39,"end_line":7,"imported_name":"format","line":7}
+E	IMPORTS	Module	"demo.Wide.vue"	Module	"demo.Card.vue"	{"alias":"Card","col":0,"end_col":29,"end_line":6,"imported_name":"default","line":6}
+E	IMPORTS	Module	"demo.Wide.vue"	Module	"demo.helper"	{"alias":"Base","col":0,"end_col":39,"end_line":7,"imported_name":"Base","line":7}
+E	IMPORTS	Module	"demo.Wide.vue"	Module	"demo.helper"	{"alias":"format","col":0,"end_col":39,"end_line":7,"imported_name":"format","line":7}
+E	IMPORTS	Module	"demo.app"	Module	"demo.Card.vue"	{"alias":"Card","col":0,"end_col":26,"end_line":2,"imported_name":"default","line":2}
+E	IMPORTS	Module	"demo.app"	Module	"demo.Home.vue"	{"alias":"Shown","col":0,"end_col":35,"end_line":1,"imported_name":"Shown","line":1}
+E	INHERITS	Class	"demo.Home.vue.Shown"	Class	"demo.helper.Base"	{"base_index":0,"col":27,"end_col":31,"end_line":9,"line":9}
+E	INHERITS	Class	"demo.Wide.vue.Shown"	Class	"demo.helper.Base"	{"base_index":0,"col":27,"end_col":31,"end_line":9,"line":9}
+E	INHERITS	Class	"demo.app.A"	Class	"demo.Home.vue.Shown"	{"base_index":0,"col":16,"end_col":21,"end_line":3,"line":3}
+E	INHERITS	Class	"demo.app.B"	Class	"demo.Card.vue.Card"	{"base_index":0,"col":16,"end_col":20,"end_line":4,"line":4}
+E	REFERENCES	Module	"demo.Home.vue"	Module	"demo.Card.vue"	{"col":3,"end_col":7,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Module	"demo.Wide.vue"	Module	"demo.Card.vue"	{"col":3,"end_col":7,"end_line":3,"line":3,"resolution":"exact"}
+N	Class	"demo.Card.vue.Card"	{"absolute_path":"<root>/Card.vue","anchor_hash":"ah1:e1da95ba2ee04fad847b07b5aba38a1510505dcbc1c4cfe6aca41450544872bb","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export","default"],"name":"Card","path":"Card.vue","start_col":15,"start_line":2}
+N	Class	"demo.Home.vue.Shown"	{"absolute_path":"<root>/Home.vue","anchor_hash":"ah1:38bdebdb7f72c37dbca8c232cbdfa846b983726097f5abda0f47bf4e4a2cb53a","decorators":[],"docstring":"Shown.","end_line":9,"is_exported":true,"modifiers":["export"],"name":"Shown","path":"Home.vue","start_col":7,"start_line":9}
+N	Class	"demo.Wide.vue.Shown"	{"absolute_path":"<root>/Wide.vue","anchor_hash":"ah1:38bdebdb7f72c37dbca8c232cbdfa846b983726097f5abda0f47bf4e4a2cb53a","decorators":[],"docstring":"Shown.","end_line":9,"is_exported":true,"modifiers":["export"],"name":"Shown","path":"Wide.vue","start_col":7,"start_line":9}
+N	Class	"demo.app.A"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:e0f491531447b3e0ec5b6333ec6389b33d6fc0e17c4e8371ea1514d6b67a899f","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"A","path":"app.ts","start_col":0,"start_line":3}
+N	Class	"demo.app.B"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:d4378fcf52d16742c5c1d5bcac61be3fe7f337e2b826be0a5fcd63356bfe7b4d","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"B","path":"app.ts","start_col":0,"start_line":4}
+N	Class	"demo.helper.Base"	{"absolute_path":"<root>/helper.ts","anchor_hash":"ah1:58efe855b7ad35164b11c14586ab2f6cecb62f5fc027d89e69525f4b06cd5211","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Base","path":"helper.ts","start_col":7,"start_line":1}
+N	Constant	"demo.Home.vue.save"	{"absolute_path":"<root>/Home.vue","name":"save","path":"Home.vue","start_col":6,"start_line":10,"value":"() => format(\"a\")"}
+N	Constant	"demo.Wide.vue.save"	{"absolute_path":"<root>/Wide.vue","name":"save","path":"Wide.vue","start_col":6,"start_line":10,"value":"() => format(\"a\")"}
+N	Function	"demo.Home.vue.save"	{"absolute_path":"<root>/Home.vue","anchor_hash":"ah1:de2c3f89db3a1187bb2430e7852447221a9ca9280d0e7bf5c34a9158aa01b64d","ast_branch_fingerprints":[],"ast_fingerprint":"1b59f20731ba0a97","ast_fingerprint_nodes":4,"decorators":[],"end_line":10,"is_exported":false,"modifiers":[],"name":"save","name_start_col":13,"name_start_line":10,"param_types":[],"path":"Home.vue","positional_params":[],"start_col":13,"start_line":10}
+N	Function	"demo.Wide.vue.save"	{"absolute_path":"<root>/Wide.vue","anchor_hash":"ah1:de2c3f89db3a1187bb2430e7852447221a9ca9280d0e7bf5c34a9158aa01b64d","ast_branch_fingerprints":[],"ast_fingerprint":"1b59f20731ba0a97","ast_fingerprint_nodes":4,"decorators":[],"end_line":10,"is_exported":false,"modifiers":[],"name":"save","name_start_col":13,"name_start_line":10,"param_types":[],"path":"Wide.vue","positional_params":[],"start_col":13,"start_line":10}
+N	Function	"demo.helper.format"	{"absolute_path":"<root>/helper.ts","anchor_hash":"ah1:ac23791794587180408f363a46ac04ae48e06a24eeea0d2f03f9443e82c29dbc","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"format","name_start_col":16,"name_start_line":2,"param_types":["string"],"path":"helper.ts","positional_params":["x"],"start_col":7,"start_line":2}
+N	Method	"demo.Home.vue.Shown.label"	{"absolute_path":"<root>/Home.vue","anchor_hash":"ah1:e682b9c83637d5f7dd5dbe448ecba5f733606f09135c72077016881ce7fdec1e","ast_branch_fingerprints":["d052dc4b72dfda46"],"ast_fingerprint":"6e9103cb604aba62","ast_fingerprint_nodes":7,"decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"label","name_start_col":34,"name_start_line":9,"param_types":["string"],"path":"Home.vue","positional_params":["x"],"start_col":34,"start_line":9}
+N	Method	"demo.Wide.vue.Shown.label"	{"absolute_path":"<root>/Wide.vue","anchor_hash":"ah1:e682b9c83637d5f7dd5dbe448ecba5f733606f09135c72077016881ce7fdec1e","ast_branch_fingerprints":["d052dc4b72dfda46"],"ast_fingerprint":"6e9103cb604aba62","ast_fingerprint_nodes":7,"decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"label","name_start_col":34,"name_start_line":9,"param_types":["string"],"path":"Wide.vue","positional_params":["x"],"start_col":34,"start_line":9}
+N	Module	"demo.Card.vue"	{"absolute_path":"<root>/Card.vue","flow_covered":true,"interface_fingerprint":"fe289bb27746cdb64a228ceb82d17b484077e02950a9397d3ef45e269e653827","name":"Card.vue","path":"Card.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.Home.vue"	{"absolute_path":"<root>/Home.vue","flow_covered":true,"interface_fingerprint":"44dd23a4e17094b82eed28f8976a7054f63e7b1f28a6e7f6ffbd92c4505a4fc9","name":"Home.vue","path":"Home.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.Wide.vue"	{"absolute_path":"<root>/Wide.vue","flow_covered":true,"interface_fingerprint":"44dd23a4e17094b82eed28f8976a7054f63e7b1f28a6e7f6ffbd92c4505a4fc9","name":"Wide.vue","path":"Wide.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"d3a252d3d22d98c707045c4c65f17463d9b1cbc9c5e34722fa46c9d5c105002e","name":"app.ts","path":"app.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.helper"	{"absolute_path":"<root>/helper.ts","flow_covered":true,"interface_fingerprint":"0e7cb7e0ec677a61f687b72bac5c4d78a8f9a32f1960414dcd4405fb65d3fb32","name":"helper.ts","path":"helper.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.Home.vue.Shown.label.0"	{"absolute_path":"<root>/Home.vue","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"Home.vue","start_col":40,"start_line":9,"type_name":"string"}
+N	Parameter	"demo.Wide.vue.Shown.label.0"	{"absolute_path":"<root>/Wide.vue","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"Wide.vue","start_col":40,"start_line":9,"type_name":"string"}
+N	Parameter	"demo.helper.format.0"	{"absolute_path":"<root>/helper.ts","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"helper.ts","start_col":23,"start_line":2,"type_name":"string"}

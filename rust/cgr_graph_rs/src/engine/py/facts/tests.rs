@@ -27,6 +27,7 @@ const ALL: Groups = Groups {
     fields: true,
     variants: true,
     constants: Some(LIMIT),
+    no_local_methods: false,
 };
 /// How many type parameters a generated function declares, and how many times
 /// its return annotation names the last, in quotes and not.

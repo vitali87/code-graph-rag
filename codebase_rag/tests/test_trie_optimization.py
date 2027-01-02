@@ -198,3 +198,36 @@ class TestTrieOptimization:
         registry["new.function.test"] = NodeType.FUNCTION
         assert "new.function.test" in registry
         assert registry["new.function.test"] == NodeType.FUNCTION
+
+    def test_a_definition_is_found_by_its_name_after_a_search_for_it(
+        self, tmp_path: Path
+    ) -> None:
+        """A search by the name alone, as that for the base of `Kept`, is
+        remembered. The class that took a second qualified name afterwards
+        (`run@5`) was added to the names without it, and no call saw it."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "a.py").write_text(
+            """from two import run as back
+class Kept(run):
+    def go(self):
+        def run(self): ...
+        class run(Base): ...
+""",
+            encoding="utf-8",
+        )
+        parsers, queries = load_parsers()
+        updater = GraphUpdater(
+            ingestor=MagicMock(),
+            repo_path=repo,
+            parsers=parsers,
+            queries=queries,
+            project_name="proj",
+            state_dir=tmp_path / "state",
+        )
+
+        updater.run(force=True)
+
+        inner = "proj.a.Kept.go.run"
+        found = updater.function_registry.find_ending_with("run")
+        assert found == [inner, f"{inner}@5"]

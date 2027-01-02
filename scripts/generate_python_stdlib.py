@@ -214,11 +214,22 @@ def dump() -> Library:
     modules = _library_modules()
     bound: list[str] = []
     paths: dict[str, type] = {}
+    # Each class as it was when it was first met: `tkinter.tix` gives
+    # `tkinter.Widget` one more base when it is imported, which a program that
+    # does not import it never sees. By identity: `typing._UnionGenericAlias`
+    # calls itself equal to `typing.Union`.
+    met: dict[int, ClassEntry] = {}
     for name in sorted(modules):
         if _is_bound_elsewhere(name):
             bound.append(name)
-        if (module := _imported(name)) is not None:
-            paths |= _classes_of(name, module)
+        if (module := _imported(name)) is None:
+            continue
+        here = _classes_of(name, module)
+        paths |= here
+        for cls in here.values():
+            for base in cls.__mro__:
+                if id(base) not in met:
+                    met[id(base)] = _entry(base)
     # A module no file holds (`os.path`) is there once its package is.
     modules.update(
         name
@@ -233,7 +244,7 @@ def dump() -> Library:
         if path != (own := _class_id(cls)):
             aliases[path] = own
         for base in cls.__mro__:
-            classes.setdefault(_class_id(base), _entry(base))
+            classes.setdefault(_class_id(base), met.get(id(base)) or _entry(base))
     return Library(
         release=".".join(map(str, sys.version_info[:3])),
         modules=sorted(modules),

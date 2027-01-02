@@ -1,5 +1,10 @@
 """Shared time bounds sized for loaded coverage runs (issue #3674)."""
 
+import gc
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+
 # Thread hand-off allowance (`Event.wait`, `Lock.acquire`, `Future.result`):
 # large enough to ride out scheduler stalls under a full `-n auto --cov` run
 # while still failing a real deadlock.
@@ -23,3 +28,22 @@ def cpu_ceiling(nominal_seconds: float) -> float:
     if _coverage_active():
         return nominal_seconds * _COVERAGE_CPU_MULTIPLIER
     return nominal_seconds
+
+
+@contextmanager
+def cpu_time() -> Generator[Callable[[], float]]:
+    """Yield a clock of the processor time this thread spends inside.
+
+    Late in a run a test process holds millions of objects, and threads that
+    libraries started for earlier tests. Neither is the timed code's: the
+    clock leaves other threads out, and the garbage collector is off inside,
+    as one full collection of such a process takes seconds on a slow machine.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    start = time.thread_time()
+    try:
+        yield lambda: time.thread_time() - start
+    finally:
+        if was_enabled:
+            gc.enable()

@@ -1,12 +1,10 @@
-"""The Rust engine's fold with the TypeScript compiler's answers on imports
-and base classes, held to Python's (docs/reports/PHASE4_JSTS.md, section 2,
+"""What the TypeScript compiler answers on imports and base classes stands
+before what the engine's fold finds (docs/reports/PHASE4_JSTS.md, section 2,
 "The compiler's facts").
 
-No compiler runs here: the frontend is stood in for by facts written out, or
-invented from a seed over the corpora the fold's own tests read. Whatever a
-compiler says, true or not, both engines must make the same of it: the same
-import tables, class parents, export tables, IMPORTS entries and `index.txt`
-(`test_js_ts_engine_definition_props._assert_same`)."""
+No compiler runs here: the frontend is stood in for by facts written out.
+Whole graphs of such facts, and of ones invented from a seed (`_invented`),
+are held by the recorded answers (`js_ts_recorded.py`)."""
 
 import random
 from collections.abc import Iterator, Mapping
@@ -23,23 +21,11 @@ from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.frontends import FRONTENDS
 from codebase_rag.parsers.frontends.protocol import ResolvedCallSite, SemanticFacts
-from codebase_rag.parsers.ts_frontend.bindings import TsBindings
 from codebase_rag.tests.conftest import get_relationships, run_updater
-from codebase_rag.tests.test_js_ts_engine_definition_props import (
-    FOLD_CORNERS,
-    Read,
-    _assert_same,
-    _corpus_files,
-    _repo,
-)
-from codebase_rag.types_defs import JsTsCompilerLinks
+from codebase_rag.tests.js_ts_calls_harness import Compiled, Folded, written_repo
 from evals.cgr_graph import _StatefulIngestor
 
 _PROJECT = "demo"
-_SEEDS = (3, 11, 42)
-# At least how many imports and bases of the corpus are answered for.
-_IMPORTS = 1000
-_ANSWERED = 150
 _DECLARATIONS = frozenset(
     {
         "class_declaration",
@@ -107,35 +93,33 @@ def _answering(monkeypatch: pytest.MonkeyPatch, facts: SemanticFacts) -> None:
 
 
 def _read(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    files: Mapping[str, str | bytes],
-    facts: SemanticFacts,
-) -> Read:
-    """`files` indexed with `facts` for the compiler's answers."""
-    _answering(monkeypatch, facts)
-    return Read(_repo(tmp_path / "repo", files), tmp_path)
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compiled: Compiled
+) -> Folded:
+    """The repository indexed with what the compiler is said to answer."""
+    _answering(monkeypatch, compiled.facts())
+    return Folded(written_repo(tmp_path / "repo", compiled.files), tmp_path)
 
 
-def _parents(read: Read, name: str) -> list[str]:
-    return list(read.index.parents[f"{_PROJECT}.{name}"])
+def _parents(read: Folded, name: str) -> list[str]:
+    inherited = read.updater.factory.definition_processor.class_inheritance
+    return inherited[f"{_PROJECT}.{name}"]
 
 
-def _bound(read: Read, module: str) -> Mapping[str, str]:
-    imports = next(
-        folded.file.imports
-        for folded in read.index.files
-        if folded.module_qn == f"{_PROJECT}.{module}"
-    )
-    assert imports is not None
-    return imports.mapping
+def _bound(read: Folded, module: str) -> dict[str, str]:
+    imports = read.updater.factory.import_processor
+    return dict(imports.import_mapping[f"{_PROJECT}.{module}"])
 
 
-class TestAnImport:
-    def test_names_the_module_the_compiler_resolved(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        files = {
+def _imported(
+    files: Mapping[str, str], imports: Mapping[tuple[str, str, bool], str | None]
+) -> Compiled:
+    return Compiled(files, lambda: _facts(files, imports))
+
+
+# What a compiler says of the modules some imports name.
+IMPORTS: dict[str, Compiled] = {
+    "the_module_it_resolved": _imported(
+        {
             "app.ts": (
                 "import { run } from './device';\n"
                 "import { save } from 'store/core';\n"
@@ -148,22 +132,49 @@ class TestAnImport:
             "device.web.ts": "export function run() {}\nexport function stop() {}\n",
             "local.ts": "export function local() {}\n",
             "kit/index.ts": "export function make() {}\n",
-        }
-        facts = _facts(
-            files,
-            {
-                # `moduleSuffixes` picks `device.web.ts`, which no rule of the
-                # engine's own resolution knows.
-                ("app.ts", "./device", False): "device.web.ts",
-                ("app.ts", "store/core", False): None,
-                # No file of the project: a relative one is read as written.
-                ("app.ts", "./none", False): None,
-                ("app.ts", "kit", True): "kit/index.ts",
-                ("app.ts", "kit", False): None,
-            },
-        )
+        },
+        {
+            # `moduleSuffixes` picks `device.web.ts`, which no rule of the
+            # engine's own resolution knows.
+            ("app.ts", "./device", False): "device.web.ts",
+            ("app.ts", "store/core", False): None,
+            # No file of the project: a relative one is read as written.
+            ("app.ts", "./none", False): None,
+            ("app.ts", "kit", True): "kit/index.ts",
+            ("app.ts", "kit", False): None,
+        },
+    ),
+    "a_file_that_is_not_there": _imported(
+        {
+            "app.ts": (
+                "import { a } from './soon';\n"
+                "import { b } from './folder.js';\n"
+                "import { c } from 'pkg';\n"
+            ),
+            "folder/index.ts": "export function b() {}\n",
+        },
+        {
+            ("app.ts", "./soon", False): "types/soon.d.ts",
+            ("app.ts", "./folder.js", False): "folder/index.ts",
+            ("app.ts", "pkg", False): "types/pkg.d.ts",
+        },
+    ),
+    "two_files_of_one_stem": _imported(
+        {
+            "app.js": "import { run } from './lib.mjs';\nrun();\n",
+            "lib.js": "exports.run = function run() {};\n",
+            "lib.mjs": "export function run() {}\n",
+        },
+        {("app.js", "./lib.mjs", False): "lib.mjs"},
+    ),
+}
 
-        read = _read(tmp_path, monkeypatch, files, facts)
+
+class TestAnImport:
+    def test_names_the_module_the_compiler_resolved(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        read = _read(tmp_path, monkeypatch, IMPORTS["the_module_it_resolved"])
 
         assert _bound(read, "app") == {
             "run": "demo.device.web.run",
@@ -173,31 +184,13 @@ class TestAnImport:
             "kit": "demo.kit.index",
             "stop": "demo.device.web.stop",
         }
-        exported = next(f for f in read.index.files if f.module_qn == "demo.app")
+        exported = next(f for f in read.parts.files if f.module_qn == "demo.app")
         assert exported.exports["stop"].target == "demo.device.web.stop"
-        _assert_same(read)
 
     def test_still_waits_for_a_file_that_is_not_there(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        files = {
-            "app.ts": (
-                "import { a } from './soon';\n"
-                "import { b } from './folder.js';\n"
-                "import { c } from 'pkg';\n"
-            ),
-            "folder/index.ts": "export function b() {}\n",
-        }
-        facts = _facts(
-            files,
-            {
-                ("app.ts", "./soon", False): "types/soon.d.ts",
-                ("app.ts", "./folder.js", False): "folder/index.ts",
-                ("app.ts", "pkg", False): "types/pkg.d.ts",
-            },
-        )
-
-        read = _read(tmp_path, monkeypatch, files, facts)
+        read = _read(tmp_path, monkeypatch, IMPORTS["a_file_that_is_not_there"])
 
         imports = read.updater.factory.import_processor
         assert _bound(read, "app") == {
@@ -207,7 +200,6 @@ class TestAnImport:
         }
         # The disk says which file the import waits for, not the compiler.
         assert imports.unresolved_specifiers["demo.app"] == {"./soon"}
-        _assert_same(read)
 
     def test_is_named_alike_by_a_clean_index_and_a_sync(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -215,14 +207,9 @@ class TestAnImport:
         # Two files share a stem, so one's module takes a longer name, which a
         # run learns once every module is named. A sync in the same process
         # read it from the graph, and named the import otherwise.
-        files = {
-            "app.js": "import { run } from './lib.mjs';\nrun();\n",
-            "lib.js": "exports.run = function run() {};\n",
-            "lib.mjs": "export function run() {}\n",
-        }
-        facts = _facts(files, {("app.js", "./lib.mjs", False): "lib.mjs"})
-        _answering(monkeypatch, facts)
-        repo = _repo(tmp_path / _PROJECT, files)
+        files, facts = IMPORTS["two_files_of_one_stem"]
+        _answering(monkeypatch, facts())
+        repo = written_repo(tmp_path / _PROJECT, files)
 
         parsers, queries = load_parsers()
         updater = GraphUpdater(
@@ -247,52 +234,58 @@ class TestAnImport:
         assert dict(mapping["demo.app"]) == clean
 
 
+_BASES_FILES = {
+    "a.ts": "export class Base {}\nexport class Event {}\n",
+    "b.ts": "export class Base {}\n",
+    "late.ts": "export class Late {}\n",
+    "barrel.ts": _BARREL,
+    "c.ts": (
+        "import { Emitter } from './barrel';\n"
+        "import { Late } from './barrel';\n"
+        "class Guess extends Base {}\n"
+        "class Told extends Base {}\n"
+        "class Mixed extends Base {}\n"
+        "class Dom extends Event {}\n"
+        "class Bus extends Emitter {}\n"
+        "class Own extends Late {}\n"
+        "class Lost extends Base {}\n"
+        "class Late2 extends Late {}\n"
+    ),
+}
+
+
+def _base(class_name: str, base: str) -> _Point:
+    return _at(_BASES_FILES, "c.ts", f"class {class_name} extends {base}", base)
+
+
+def _bases_told() -> SemanticFacts:
+    in_a = _at(_BASES_FILES, "a.ts", "class Base", "class")
+    in_b = _at(_BASES_FILES, "b.ts", "class Base", "class")
+    itself = _at(_BASES_FILES, "c.ts", "class Own", "class")
+    return _facts(
+        _BASES_FILES,
+        bases={
+            _base("Told", "Base"): (in_b,),
+            # An intersection of mixins: the last one stands.
+            _base("Mixed", "Base"): (in_b, in_a, in_b),
+            _base("Dom", "Event"): (),
+            _base("Bus", "Emitter"): (),
+            # Its own declaration is no base of a class.
+            _base("Own", "Late"): (itself,),
+            # A place that holds no definition of the graph.
+            _base("Lost", "Base"): (_Point("a.ts", 9, 9),),
+        },
+    )
+
+
+BASES = Compiled(_BASES_FILES, _bases_told)
+
+
 class TestABase:
-    FILES = {
-        "a.ts": "export class Base {}\nexport class Event {}\n",
-        "b.ts": "export class Base {}\n",
-        "late.ts": "export class Late {}\n",
-        "barrel.ts": _BARREL,
-        "c.ts": (
-            "import { Emitter } from './barrel';\n"
-            "import { Late } from './barrel';\n"
-            "class Guess extends Base {}\n"
-            "class Told extends Base {}\n"
-            "class Mixed extends Base {}\n"
-            "class Dom extends Event {}\n"
-            "class Bus extends Emitter {}\n"
-            "class Own extends Late {}\n"
-            "class Lost extends Base {}\n"
-            "class Late2 extends Late {}\n"
-        ),
-    }
-
-    def _point(self, class_name: str, base: str) -> _Point:
-        return _at(self.FILES, "c.ts", f"class {class_name} extends {base}", base)
-
-    def _facts(self) -> SemanticFacts:
-        in_a = _at(self.FILES, "a.ts", "class Base", "class")
-        in_b = _at(self.FILES, "b.ts", "class Base", "class")
-        itself = _at(self.FILES, "c.ts", "class Own", "class")
-        return _facts(
-            self.FILES,
-            bases={
-                self._point("Told", "Base"): (in_b,),
-                # An intersection of mixins: the last one stands.
-                self._point("Mixed", "Base"): (in_b, in_a, in_b),
-                self._point("Dom", "Event"): (),
-                self._point("Bus", "Emitter"): (),
-                # Its own declaration is no base of a class.
-                self._point("Own", "Late"): (itself,),
-                # A place that holds no definition of the graph.
-                self._point("Lost", "Base"): (_Point("a.ts", 9, 9),),
-            },
-        )
-
     def test_is_the_definition_the_compiler_names(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        read = _read(tmp_path, monkeypatch, self.FILES, self._facts())
+        read = _read(tmp_path, monkeypatch, BASES)
 
         assert _parents(read, "c.Guess") == ["demo.a.Base"]
         assert _parents(read, "c.Told") == ["demo.b.Base"]
@@ -300,7 +293,6 @@ class TestABase:
         assert _parents(read, "c.Own") == ["demo.late.Late"]
         assert _parents(read, "c.Lost") == ["demo.a.Base"]
         assert _parents(read, "c.Late2") == ["demo.late.Late"]
-        _assert_same(read)
 
     def test_outside_the_project_keeps_no_name_of_the_projects(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -308,19 +300,18 @@ class TestABase:
         """The DOM's `Event` beside a class of the project named so, which the
         class pass had taken it for, and a library's class a barrel passes
         on, which it had named after the barrel."""
-        read = _read(tmp_path, monkeypatch, self.FILES, self._facts())
+        read = _read(tmp_path, monkeypatch, BASES)
 
         assert _parents(read, "c.Dom") == ["builtin.Event"]
         assert _parents(read, "c.Bus") == ["events.Emitter"]
-        _assert_same(read)
 
     def test_outside_the_project_is_an_external_module(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         sink = MagicMock()
-        _answering(monkeypatch, self._facts())
+        _answering(monkeypatch, BASES.facts())
 
-        run_updater(_repo(tmp_path / _PROJECT, self.FILES), sink)
+        run_updater(written_repo(tmp_path / _PROJECT, BASES.files), sink)
 
         ends = {
             call.args[0][2]: (str(call.args[2][0]), call.args[2][2])
@@ -388,52 +379,14 @@ def _invented(
     return _facts(files, imports, answered)
 
 
-class TestWhateverTheCompilerSays:
-    @pytest.mark.parametrize("corner", sorted(FOLD_CORNERS))
-    def test_on_each_corner_of_the_fold(
-        self, corner: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        files = FOLD_CORNERS[corner]
-        parsers, _queries = load_parsers()
-        texts = {path: text for path, text in files.items() if isinstance(text, str)}
-
-        facts = _invented(texts, parsers, _SEEDS[0])
-
-        assert _assert_same(_read(tmp_path, monkeypatch, files, facts)) > 0
-
-    @pytest.mark.parametrize("seed", _SEEDS)
-    def test_on_the_sources_the_tests_write(
-        self, seed: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        files = dict(_corpus_files(random.Random(seed)))
-        parsers, _queries = load_parsers()
-        facts = _invented(files, parsers, seed)
-        kept: list[JsTsCompilerLinks] = []
-        links = TsBindings.links
-
-        def keeping(bindings: TsBindings) -> JsTsCompilerLinks | None:
-            found = links(bindings)
-            if found is not None:
-                kept.append(found)
-            return found
-
-        monkeypatch.setattr(TsBindings, "links", keeping)
-
-        assert _assert_same(_read(tmp_path, monkeypatch, files, facts)) > len(files)
-
-        assert kept
-        assert len(kept[0].imports) > _IMPORTS
-        assert len(kept[0].bases) > _ANSWERED
-
-
 def test_a_copy_of_the_import_state_copies_no_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # What names a module of a file the run did not list is a method of the
     # whole run: copied, it took the graph and every parser along, or failed.
     files = {"a.ts": "import { b } from './b';\n", "b.ts": "export const b = 1;\n"}
-    facts = _facts(files, {("a.ts", "./b", False): "b.ts"})
-    imports = _read(tmp_path, monkeypatch, files, facts).import_processor
+    told = _imported(files, {("a.ts", "./b", False): "b.ts"})
+    imports = _read(tmp_path, monkeypatch, told).updater.factory.import_processor
 
     detached = imports.detached_copy()
 
@@ -445,8 +398,8 @@ def test_a_copy_of_the_import_state_copies_no_run(
 
 
 def test_without_the_compiler_the_fold_is_asked_nothing_more(tmp_path: Path) -> None:
-    repo = _repo(tmp_path / "repo", {"a.ts": "export class A {}\n"})
+    repo = written_repo(tmp_path / "repo", {"a.ts": "export class A {}\n"})
 
-    read = Read(repo, tmp_path)
+    imports = Folded(repo, tmp_path).updater.factory.import_processor
 
-    assert read.import_processor.ts_bindings.links() is None
+    assert imports.ts_bindings.links() is None

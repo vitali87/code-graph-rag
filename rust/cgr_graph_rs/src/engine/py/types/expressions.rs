@@ -416,7 +416,7 @@ impl<'f> Infer<'f> {
 
     /// `_class_and_def_twins`: the definitions of one name when a class and a
     /// def share it.
-    fn class_and_def_twins(&self, qualified_name: &str) -> Option<Vec<&'f str>> {
+    pub fn class_and_def_twins(&self, qualified_name: &str) -> Option<Vec<&'f str>> {
         let variants = self.view.variants(qualified_name);
         let has = |label| variants.iter().any(|variant| self.view.is(variant, label));
         (has(Label::Class) && has(Label::Function)).then_some(variants)
@@ -425,7 +425,11 @@ impl<'f> Infer<'f> {
     /// `_live_binding_type`: the one type `name()` has under every binding a
     /// caller may see: the last that is made on every way through the module,
     /// and those after it.
-    fn live_binding_type(&self, qualified_name: &str, twins: &[&str]) -> Answered<Option<String>> {
+    pub fn live_binding_type(
+        &self,
+        qualified_name: &str,
+        twins: &[&str],
+    ) -> Answered<Option<String>> {
         let (module_qn, name) = parted(qualified_name);
         let definitions = self.module_definitions(module_qn, name);
         let certain = definitions

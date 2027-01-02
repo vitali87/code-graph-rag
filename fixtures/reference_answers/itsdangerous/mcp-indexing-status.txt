@@ -1,0 +1,22 @@
+> tools/call indexing_status {}
+isError: false
+--- text
+{
+  "state": "idle",
+  "operation": null,
+  "project": null,
+  "phase": null,
+  "elapsed_seconds": 0.0,
+  "files_processed": null,
+  "files_total": null,
+  "files_total_known": false,
+  "items_processed": null,
+  "items_total": null,
+  "items_total_known": false,
+  "nodes_created": 0,
+  "relationships_created": 0,
+  "overall_progress_known": false,
+  "updates_sent": 0,
+  "message": "No indexing run in progress.",
+  "error": null
+}

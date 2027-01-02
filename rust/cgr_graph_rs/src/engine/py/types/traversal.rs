@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::answers::Answered;
 use super::infer::Infer;
 use super::literals::literal_type;
+use super::pairs::names_unpacked_in;
 use super::scopes::{parameter_names, COMPREHENSIONS};
 use super::syntax_node::Syn;
 use super::walks::{
@@ -64,6 +65,17 @@ impl<'f> Binders<'f> {
     }
 }
 
+/// What binds the names of a function's own body, for the passes that decide
+/// what each holds.
+pub struct Own<'f, 's> {
+    pub function: Syn<'f>,
+    pub clauses: &'s [Syn<'f>],
+    pub assignments: &'s [Syn<'f>],
+    /// The names that some binding gives a value other than a literal.
+    pub rebound: &'s HashSet<String>,
+    pub module_qn: &'s str,
+}
+
 /// What the passes after the single one read of it.
 pub struct Traversed<'f> {
     pub comprehensions: Vec<Syn<'f>>,
@@ -102,21 +114,28 @@ fn binder_parts(binder: Syn<'_>) -> Option<(String, Syn<'_>)> {
 /// `_names_bound_to_non_literals`: the names some binding gives a value other
 /// than a literal, which a literal does not type: the map holds one type per
 /// name, and `x = {}` must not decide the calls made while `x` was a `Bag`.
-fn bound_to_others(scope: Syn<'_>, binders: &[Syn<'_>]) -> HashSet<String> {
+/// The literal at a place of an unpacking (`x, n = "", 0`) is one.
+fn bound_to_others<'f>(scope: Syn<'f>, binders: &[Syn<'f>]) -> HashSet<String> {
     let mut names = HashSet::new();
-    let (mut literals, mut literal_names) = (HashSet::new(), HashSet::new());
+    let mut literals = HashSet::new();
     for binder in binders {
-        let Some((name, value)) = binder_parts(*binder) else {
-            continue;
+        let bound = match binder_parts(*binder) {
+            Some((name, value)) => HashMap::from([(name, Some(value))]),
+            None => names_unpacked_in(*binder, scope),
         };
-        if literal_type(value).is_none() {
-            names.insert(name);
-        } else {
-            literals.insert(binder.id());
-            literal_names.insert(name);
+        for (name, value) in bound {
+            if value.and_then(literal_type).is_none() {
+                names.insert(name);
+            } else {
+                literals.insert((binder.id(), name));
+            }
         }
     }
-    if !literal_names.is_subset(&names) {
+    let literal_names = literals.iter().map(|(_, name)| name.as_str());
+    let literal_names: HashSet<&str> = literal_names
+        .filter(|name| !names.contains(*name))
+        .collect();
+    if !literal_names.is_empty() {
         names.extend(names_bound_by_others(scope, &literals, &literal_names));
     }
     if scope.is(py::FUNCTION_DEFINITION) {
@@ -198,8 +217,14 @@ impl<'f> Infer<'f> {
         let plain = [assignments.as_slice(), walruses.as_slice()].concat();
         self.retry_with_targets(pending, &plain, types, module_qn, &mut dropped)?;
 
-        let decisions =
-            self.decide_case_bindings(function, &clauses, &assignments, dropped, types, module_qn)?;
+        let own = Own {
+            function,
+            clauses: &clauses,
+            assignments: &assignments,
+            rebound: &rebound,
+            module_qn,
+        };
+        let decisions = self.decide_case_bindings(&own, dropped, types)?;
         // Over whatever the passes above wrote, and again after the loops,
         // which write the map without the rule of the last binding.
         decisions.apply(types);
@@ -268,18 +293,21 @@ impl<'f> Infer<'f> {
         let Some((name, value)) = walrus(node) else {
             return;
         };
-        let is_local = node
-            .scope()
-            .zip(call_head(value))
-            .is_some_and(|(own, head)| {
-                self.local_names(own, module_qn)
-                    .contains(head.text().as_ref())
-            });
-        let found = (!is_local).then(|| self.simple_type(value, module_qn));
-        match found.flatten() {
+        match self.type_in_nested(value, module_qn) {
             Some(found) => types.insert(name, found),
             None => types.remove(&name),
         };
+    }
+
+    /// `_nested_value_type`: the type of a value that a nested def's body
+    /// reads: of one that needs no local of it, and no name that body binds.
+    pub fn type_in_nested(&self, value: Syn<'f>, module_qn: &str) -> Option<String> {
+        let called = value.scope().zip(call_head(value));
+        let is_local = called.is_some_and(|(own, head)| {
+            let local = self.local_names(own, module_qn);
+            local.contains(head.text().as_ref())
+        });
+        (!is_local).then(|| self.simple_type(value, module_qn))?
     }
 
     /// `_process_assignment_complex`, `_process_walrus_complex`: a name still
@@ -344,13 +372,11 @@ impl<'f> Infer<'f> {
     /// over annotations and unpackings that run between them.
     fn decide_case_bindings(
         &self,
-        function: Syn<'f>,
-        clauses: &[Syn<'f>],
-        assignments: &[Syn<'f>],
+        own: &Own<'f, '_>,
         dropped: HashSet<String>,
         types: &mut Types,
-        module_qn: &str,
     ) -> Answered<Decisions> {
+        let (function, clauses, module_qn) = (own.function, own.clauses, own.module_qn);
         let last = match_last_bindings(function, clauses);
         let positions = match_binding_positions(clauses).into_iter();
         let mut since: HashMap<String, usize> = positions
@@ -366,17 +392,17 @@ impl<'f> Infer<'f> {
         };
         let aliases = self.match_aliases(function, clauses, &decisions.last, module_qn);
         decisions.types.extend(aliases);
-        self.type_annotated(function, assignments, types);
+        self.type_annotated(function, own.assignments, types);
         // On both sides of the unpackings: a capture whose subject only an
         // unpacking types is typed after it, and then what its body unpacks.
         let captured = self.match_captures(clauses, &decisions, types, module_qn)?;
         decisions.types.extend(captured.clone());
-        self.type_unpacked(function, assignments, types, module_qn, &decisions)?;
+        self.type_unpacked(own, types, &decisions)?;
         let again: BTreeMap<String, Option<String>> =
             self.match_captures(clauses, &decisions, types, module_qn)?;
         if again != captured {
             decisions.types.extend(again);
-            self.type_unpacked(function, assignments, types, module_qn, &decisions)?;
+            self.type_unpacked(own, types, &decisions)?;
         }
         Ok(decisions)
     }

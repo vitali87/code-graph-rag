@@ -154,7 +154,7 @@ impl Project<'_> {
 
     /// `_is_package_qn`: whether the module `module_qn` is a package's own
     /// file, a stub's (`__init__.pyi`) included.
-    fn is_package(&self, module_qn: &str) -> bool {
+    pub fn is_package(&self, module_qn: &str) -> bool {
         let Some(inner) = below(module_qn, self.name).filter(|_| module_qn != self.name) else {
             return false;
         };

@@ -1,0 +1,100 @@
+definition	demo.a.Color	{"label":"Enum"}
+definition	demo.a.D	{"label":"Class"}
+definition	demo.a.N	{"label":"Class"}
+definition	demo.a.add	{"label":"Function"}
+definition	demo.a.f	{"label":"Function"}
+definition	demo.c.View	{"label":"Function"}
+definition	demo.c.n	{"label":"Function"}
+js_export	demo.a	{"binding":"demo.a.Color","kind":"local","name":"Color"}
+js_export	demo.a	{"binding":"demo.a.KEY","kind":"local","name":"KEY"}
+js_export	demo.a	{"binding":"demo.a.MAX","kind":"local","name":"MAX"}
+js_export	demo.a	{"binding":"demo.a.MAX","kind":"local","name":"default"}
+js_export	demo.a	{"binding":"demo.a.MIN","kind":"local","name":"MIN"}
+js_export	demo.a	{"binding":"demo.a.hidden","kind":"local","name":"hidden"}
+js_export	demo.c	{"binding":"demo.c.View","kind":"local","name":"View"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.b	{"language":"javascript","path":"b.js"}
+module	demo.c	{"language":"tsx","path":"c.tsx"}
+module	demo.d.vue	{"language":"tsx","path":"d.vue"}
+simple_name	Color	["demo.a.Color"]
+simple_name	D	["demo.a.D"]
+simple_name	N	["demo.a.N"]
+simple_name	View	["demo.c.View"]
+simple_name	add	["demo.a.add"]
+simple_name	f	["demo.a.f"]
+simple_name	n	["demo.c.n"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.b"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.c"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.d.vue"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.D"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.N"	{}
+E	DEFINES	Module	"demo.a"	Enum	"demo.a.Color"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.add"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.c"	Function	"demo.c.View"	{}
+E	DEFINES	Module	"demo.c"	Function	"demo.c.n"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.API"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.FULL"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.KEY"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.LONG"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.MAX"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.MIN"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.a"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.add"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.c"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.d"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.e"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.multi"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.x"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.z"	{}
+E	DEFINES_CONSTANT	Module	"demo.b"	Constant	"demo.b.broken"	{}
+E	DEFINES_CONSTANT	Module	"demo.b"	Constant	"demo.b.p"	{}
+E	DEFINES_CONSTANT	Module	"demo.b"	Constant	"demo.b.q"	{}
+E	DEFINES_CONSTANT	Module	"demo.b"	Constant	"demo.b.r"	{}
+E	DEFINES_CONSTANT	Module	"demo.b"	Constant	"demo.b.s"	{}
+E	DEFINES_CONSTANT	Module	"demo.c"	Constant	"demo.c.View"	{}
+E	DEFINES_CONSTANT	Module	"demo.c"	Constant	"demo.c.n"	{}
+E	DEFINES_CONSTANT	Module	"demo.d.vue"	Constant	"demo.d.vue.open"	{}
+E	HAS_PARAMETER	Function	"demo.a.add"	Parameter	"demo.a.add.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.c.n"	Parameter	"demo.c.n.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.a"	CodeSmell	"demo.a.4.0.var_usage"	{}
+E	HAS_VARIANT	Enum	"demo.a.Color"	EnumVariant	"demo.a.Color.Red"	{"index":0}
+E	REFERENCES	Module	"demo.a"	Function	"demo.a.f"	{"col":22,"end_col":23,"end_line":18,"line":18,"resolution":"exact"}
+N	Class	"demo.a.D"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:e6235456c39cea9198b3193ef7e60156691386182ee8628088a09ff5f64c7ebf","decorators":[],"end_line":10,"is_exported":false,"modifiers":["namespace"],"name":"D","path":"a.ts","start_col":8,"start_line":10}
+N	Class	"demo.a.N"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:5a92502ea2df95c79a00f085807242c3edee3c3930099fd729bed5da1a28e1be","decorators":[],"end_line":7,"is_exported":false,"modifiers":["namespace"],"name":"N","path":"a.ts","start_col":0,"start_line":7}
+N	CodeSmell	"demo.a.4.0.var_usage"	{"end_line":4,"message":"var declaration; prefer let/const","name":"var_usage","path":"a.ts","snippet":"var never = 2;","start_line":4}
+N	Constant	"demo.a.API"	{"absolute_path":"<root>/a.ts","name":"API","path":"a.ts","start_col":14,"start_line":8,"type_name":"string"}
+N	Constant	"demo.a.FULL"	{"absolute_path":"<root>/a.ts","name":"FULL","path":"a.ts","start_col":6,"start_line":20,"value":"'éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé'"}
+N	Constant	"demo.a.KEY"	{"absolute_path":"<root>/a.ts","name":"KEY","path":"a.ts","start_col":21,"start_line":9,"type_name":"Box<string>"}
+N	Constant	"demo.a.LONG"	{"absolute_path":"<root>/a.ts","name":"LONG","path":"a.ts","start_col":6,"start_line":19}
+N	Constant	"demo.a.MAX"	{"absolute_path":"<root>/a.ts","docstring":"The cap.","name":"MAX","path":"a.ts","start_col":13,"start_line":2,"type_name":"Limit","value":"3"}
+N	Constant	"demo.a.MIN"	{"absolute_path":"<root>/a.ts","docstring":"Again.","name":"MIN","path":"a.ts","start_col":6,"start_line":15,"type_name":"Limit","value":"2"}
+N	Constant	"demo.a.a"	{"absolute_path":"<root>/a.ts","name":"a","path":"a.ts","start_col":8,"start_line":11}
+N	Constant	"demo.a.add"	{"absolute_path":"<root>/a.ts","name":"add","path":"a.ts","start_col":6,"start_line":12,"value":"(x: number) => x"}
+N	Constant	"demo.a.c"	{"absolute_path":"<root>/a.ts","name":"c","path":"a.ts","start_col":15,"start_line":11}
+N	Constant	"demo.a.d"	{"absolute_path":"<root>/a.ts","name":"d","path":"a.ts","start_col":25,"start_line":11}
+N	Constant	"demo.a.e"	{"absolute_path":"<root>/a.ts","name":"e","path":"a.ts","start_col":32,"start_line":11}
+N	Constant	"demo.a.multi"	{"absolute_path":"<root>/a.ts","name":"multi","path":"a.ts","start_col":6,"start_line":21,"value":"`a\n  b` as const"}
+N	Constant	"demo.a.x"	{"absolute_path":"<root>/a.ts","name":"x","path":"a.ts","start_col":6,"start_line":24,"type_name":"T"}
+N	Constant	"demo.a.z"	{"absolute_path":"<root>/a.ts","name":"z","path":"a.ts","start_col":6,"start_line":18,"type_name":"() => void","value":"f"}
+N	Constant	"demo.b.broken"	{"absolute_path":"<root>/b.js","name":"broken","path":"b.js","start_col":6,"start_line":8}
+N	Constant	"demo.b.p"	{"absolute_path":"<root>/b.js","docstring":"Both.","name":"p","path":"b.js","start_col":7,"start_line":3}
+N	Constant	"demo.b.q"	{"absolute_path":"<root>/b.js","docstring":"Both.","name":"q","path":"b.js","start_col":12,"start_line":3}
+N	Constant	"demo.b.r"	{"absolute_path":"<root>/b.js","docstring":"Both.","name":"r","path":"b.js","start_col":27,"start_line":3,"value":"1"}
+N	Constant	"demo.b.s"	{"absolute_path":"<root>/b.js","name":"s","path":"b.js","start_col":15,"start_line":5}
+N	Constant	"demo.c.View"	{"absolute_path":"<root>/c.tsx","name":"View","path":"c.tsx","start_col":13,"start_line":1,"value":"() => <b>{MAX}</b>"}
+N	Constant	"demo.c.n"	{"absolute_path":"<root>/c.tsx","name":"n","path":"c.tsx","start_col":6,"start_line":2,"value":"<T,>(v: T) => v"}
+N	Constant	"demo.d.vue.open"	{"absolute_path":"<root>/d.vue","docstring":"Shown.","name":"open","path":"d.vue","start_col":6,"start_line":3,"type_name":"Ref<boolean>","value":"ref(false)"}
+N	Enum	"demo.a.Color"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:80df64b7cfd594e6f6ccb75902bce2b38bed4c13ba932230a7a99a0dccca3fc7","decorators":[],"end_line":16,"is_exported":true,"modifiers":["export"],"name":"Color","path":"a.ts","start_col":7,"start_line":16}
+N	EnumVariant	"demo.a.Color.Red"	{"absolute_path":"<root>/a.ts","index":0,"name":"Red","path":"a.ts","start_col":26,"start_line":16}
+N	Function	"demo.a.add"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:2dc29ad9ef9b7aa2d41ec604697deef9f26a9e7f4d24e0cc98fa98cf15397abf","ast_branch_fingerprints":[],"ast_fingerprint":"c69ff498870d363e","ast_fingerprint_nodes":1,"decorators":[],"end_line":12,"is_exported":false,"modifiers":[],"name":"add","name_start_col":12,"name_start_line":12,"param_types":["number"],"path":"a.ts","positional_params":["x"],"start_col":12,"start_line":12}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:151c97e1dce04086e43cb5526da439eab3fa29d830e6eb47264a9de86fd3bf25","ast_branch_fingerprints":["3618361e373a0b69"],"ast_fingerprint":"fc627a0ab49713e3","ast_fingerprint_nodes":7,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":6,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":6}
+N	Function	"demo.c.View"	{"absolute_path":"<root>/c.tsx","anchor_hash":"ah1:15d846767713eafe5556abd4d930fd985cda60d9050609ceed2b22681d44973c","ast_branch_fingerprints":[],"ast_fingerprint":"b8e64f5dd24fbbca","ast_fingerprint_nodes":11,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"View","name_start_col":20,"name_start_line":1,"param_types":[],"path":"c.tsx","positional_params":[],"start_col":20,"start_line":1}
+N	Function	"demo.c.n"	{"absolute_path":"<root>/c.tsx","anchor_hash":"ah1:cc04cabfc12d98d7e7b3e6ed1b63b8c9446af25d99017576da2fca8b82346093","ast_branch_fingerprints":[],"ast_fingerprint":"c69ff498870d363e","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"n","name_start_col":10,"name_start_line":2,"param_types":["T"],"path":"c.tsx","positional_params":["v"],"start_col":10,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","docstring":"The cap.","flow_covered":true,"interface_fingerprint":"d92e24de87c39ba84a344b423899f725f5bdb6a90a233545e89913e48b83e4a9","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.b"	{"absolute_path":"<root>/b.js","docstring":"Both.","flow_covered":true,"interface_fingerprint":"c759dd9b1eacbb8cf256da7a0186cbc24089bb7d2cf31d43d748685964008b8a","name":"b.js","path":"b.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.c"	{"absolute_path":"<root>/c.tsx","flow_covered":true,"interface_fingerprint":"08c9b78896d46fa4c7433e7084e7bb7d44d7146364651e49126281dba80204b8","name":"c.tsx","path":"c.tsx","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.d.vue"	{"absolute_path":"<root>/d.vue","flow_covered":true,"interface_fingerprint":"001b8b0478465e8219d0d294f28ba22b3de0a6e006946a75c8d88b3342332e03","name":"d.vue","path":"d.vue","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.add.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"a.ts","start_col":13,"start_line":12,"type_name":"number"}
+N	Parameter	"demo.c.n.0"	{"absolute_path":"<root>/c.tsx","has_default":false,"index":0,"is_variadic":false,"name":"v","path":"c.tsx","start_col":15,"start_line":2,"type_name":"T"}

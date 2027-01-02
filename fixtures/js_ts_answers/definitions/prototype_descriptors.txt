@@ -1,0 +1,29 @@
+definition	demo.p.A	{"label":"Function"}
+definition	demo.p.B	{"label":"Function"}
+definition	demo.p.Base	{"label":"Function"}
+definition	demo.p.Child	{"label":"Function"}
+definition	demo.p.Other	{"label":"Function"}
+inherits	demo.p.A	["demo.p.Base"]
+inherits	demo.p.B	["demo.p.A"]
+inherits	demo.p.Child	["demo.p.Base"]
+module	demo.p	{"language":"javascript","path":"p.js"}
+simple_name	A	["demo.p.A"]
+simple_name	B	["demo.p.B"]
+simple_name	Base	["demo.p.Base"]
+simple_name	Child	["demo.p.Child"]
+simple_name	Other	["demo.p.Other"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.p"	{}
+E	DEFINES	Module	"demo.p"	Function	"demo.p.A"	{}
+E	DEFINES	Module	"demo.p"	Function	"demo.p.B"	{}
+E	DEFINES	Module	"demo.p"	Function	"demo.p.Base"	{}
+E	DEFINES	Module	"demo.p"	Function	"demo.p.Child"	{}
+E	DEFINES	Module	"demo.p"	Function	"demo.p.Other"	{}
+E	INHERITS	Function	"demo.p.A"	Function	"demo.p.Base"	{"base_index":0,"col":28,"end_col":32,"end_line":7,"line":7}
+E	INHERITS	Function	"demo.p.B"	Function	"demo.p.A"	{"base_index":0,"col":28,"end_col":29,"end_line":8,"line":8}
+E	INHERITS	Function	"demo.p.Child"	Function	"demo.p.Base"	{"base_index":0,"col":32,"end_col":36,"end_line":4,"line":4}
+N	Function	"demo.p.A"	{"absolute_path":"<root>/p.js","anchor_hash":"ah1:e514a36d582782e41472ad9edd060306fba83889646509f8877fc6bebaadf751","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"A","name_start_col":9,"name_start_line":5,"param_types":[],"path":"p.js","positional_params":[],"start_col":0,"start_line":5}
+N	Function	"demo.p.B"	{"absolute_path":"<root>/p.js","anchor_hash":"ah1:582b97e1de2cdd33ba0f843f59d43357fbf7fe5ffc983d3bcd4bcd6ec9989d61","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"B","name_start_col":9,"name_start_line":6,"param_types":[],"path":"p.js","positional_params":[],"start_col":0,"start_line":6}
+N	Function	"demo.p.Base"	{"absolute_path":"<root>/p.js","anchor_hash":"ah1:102506c70d38d0b836315333966068379aa70448de6f456e1ecd451694d4741b","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Base","name_start_col":9,"name_start_line":1,"param_types":[],"path":"p.js","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.p.Child"	{"absolute_path":"<root>/p.js","anchor_hash":"ah1:91ccf41fec8c8984c21890fd9db57ded60d4bbc6d02f47bef9ed5e45455c7fd8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Child","name_start_col":9,"name_start_line":3,"param_types":[],"path":"p.js","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.p.Other"	{"absolute_path":"<root>/p.js","anchor_hash":"ah1:fd9ce6b16f18b8f47659fc9232f77e799e4ef2c66a46cb637de92ff46948bfa5","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Other","name_start_col":9,"name_start_line":2,"param_types":[],"path":"p.js","positional_params":[],"start_col":0,"start_line":2}
+N	Module	"demo.p"	{"absolute_path":"<root>/p.js","flow_covered":true,"interface_fingerprint":"ed551e8558454b1b6a0a2b65c5259a4a98929e54a31cccf054cf9b41dfde5b40","name":"p.js","path":"p.js","unresolved_references":[],"unresolved_specifiers":[]}

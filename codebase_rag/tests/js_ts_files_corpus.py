@@ -1,5 +1,5 @@
-"""JS/TS files that refer to functions in every way
-`test_js_ts_engine_files.py` compares: as a value stored, chosen, returned,
+"""JS/TS files that refer to functions in every way the recorded answers
+(`js_ts_recorded.py`) hold: as a value stored, chosen, returned,
 passed on, bound, held by a table or by a class's field, or as the default of
 a parameter, and as what JSX or a component's template renders.
 

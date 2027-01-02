@@ -2,16 +2,11 @@
 //! and the imports pass's, with the captures they yield as Python reads
 //! them (`sorted_captures`).
 //!
-//! Each text is the constant of the same name in
-//! `codebase_rag/constants/ast_js.py` (`TEXTS`, which
-//! `codebase_rag/tests/test_js_ts_engine_definition_props.py` holds equal
-//! to the constants), compiled once per grammar. Python zips a query's
-//! capture lists by position, so a capture list must be the very nodes, in
-//! the very order, Python's holds. py-tree-sitter's `captures` keeps the
-//! captures of the matches that pass the query's predicates (`#eq?`,
-//! `#any-of?`), each node once under each name (it gathers them as a dict's
-//! keys): one matched twice is held once. The lists are then sorted by start
-//! and end byte, ties left in the order first met.
+//! Each text is compiled once per grammar. The passes zip a query's capture
+//! lists by position, as Python's did, so a list holds the captures as
+//! py-tree-sitter's `captures` gives them: those of the matches that pass the
+//! query's predicates (`#eq?`, `#any-of?`), each node once under each name,
+//! sorted by start and end byte, ties left in the order first met.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -20,8 +15,7 @@ use tree_sitter::{Node, Query, QueryCursor, StreamingIterator};
 
 use super::Grammar;
 
-/// The queries, by the name of the constant that holds each in
-/// `constants/ast_js.py`.
+/// The queries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pass {
     PrototypeInheritance,
@@ -189,29 +183,6 @@ const CALL_STATEMENT: &str = "(expression_statement [(call_expression) (await_ex
 /// read.
 const IMPORTS: &str = "(import_statement) @import (lexical_declaration) @import \
 (variable_declaration) @import (export_statement) @import";
-
-/// Each query's text by the name of the constant that holds it in
-/// `codebase_rag/constants/ast_js.py`; the imports query is the parser
-/// loader's, which the Python suite builds to compare.
-pub const TEXTS: &[(&str, &str)] = &[
-    ("JS_PROTOTYPE_INHERITANCE_QUERY", PROTOTYPE_INHERITANCE),
-    ("JS_PROTOTYPE_METHOD_QUERY", PROTOTYPE_METHOD),
-    ("JS_OBJECT_METHOD_QUERY", OBJECT_METHOD),
-    ("JS_OBJECT_ARROW_QUERY", OBJECT_ARROW),
-    ("JS_ASSIGNMENT_ARROW_QUERY", ASSIGNMENT_ARROW),
-    ("JS_ASSIGNMENT_FUNCTION_QUERY", ASSIGNMENT_FUNCTION),
-    ("JS_COMMONJS_DESTRUCTURE_QUERY", COMMONJS_DESTRUCTURE),
-    (
-        "JS_COMMONJS_EXPORTS_FUNCTION_QUERY",
-        COMMONJS_EXPORTS_FUNCTION,
-    ),
-    ("JS_COMMONJS_DIRECT_EXPORT_QUERY", COMMONJS_DIRECT_EXPORT),
-    ("JS_COMMONJS_MODULE_EXPORTS_QUERY", COMMONJS_MODULE_EXPORTS),
-    ("JS_ES6_EXPORT_CONST_QUERY", ES6_EXPORT_CONST),
-    ("JS_ES6_EXPORT_FUNCTION_QUERY", ES6_EXPORT_FUNCTION),
-    ("JS_CALL_STATEMENT_QUERY", CALL_STATEMENT),
-    ("imports", IMPORTS),
-];
 
 /// Each grammar's compiled queries; None for one that does not compile,
 /// which Python's `except` turns into no captures.

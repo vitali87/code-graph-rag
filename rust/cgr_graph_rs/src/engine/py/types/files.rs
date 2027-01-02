@@ -13,10 +13,11 @@ use tree_sitter::{Node, Tree};
 use super::arena::Arena;
 use super::definitions::Definitions;
 use super::syntax_node::Syn;
+use crate::engine::checkout_read::read_checkout_head;
 use crate::engine::held_trees::HeldTrees;
 use crate::engine::js_ts::ancestry::Ancestry;
 use crate::engine::py::{grammar_source, python_parser, Claim, Interpreter};
-use crate::engine::read::{joined, read_head, Sources};
+use crate::engine::read::{joined, Sources};
 use crate::trees::scopes::ScopeFacts;
 
 /// What the grammar read of a file, and its tree.
@@ -50,7 +51,12 @@ impl<'a> Store<'a> {
         self.kept.get(&claim.path, || {
             let read = match self.sources.get(&claim.path) {
                 Some(held) => held.as_ref().as_ref().to_vec(),
-                None => read_head(&joined(self.root, &claim.path), usize::MAX)?,
+                None => read_checkout_head(
+                    self.root,
+                    &joined(self.root, &claim.path),
+                    true,
+                    usize::MAX,
+                )?,
             };
             let bytes = grammar_source(claim, &read, self.interpreter)?.into_owned();
             let tree = python_parser()?.parse(&bytes, None)?;
@@ -131,5 +137,14 @@ impl<'f> Files<'f> {
         });
         self.opened.borrow_mut().insert(claim.path.clone(), file);
         file
+    }
+
+    /// `text` as a file of its own, which has no path; None when its parse
+    /// does not finish.
+    pub fn parsed(&self, text: &str) -> Option<&'f File<'f>> {
+        let bytes = text.as_bytes().to_vec();
+        let tree = python_parser()?.parse(&bytes, None)?;
+        let source = self.sources.keep(Arc::new(Source { bytes, tree }));
+        Some(self.files.keep(File::new(source, "")))
     }
 }

@@ -1,0 +1,61 @@
+definition	demo.a.Base	{"label":"Class"}
+definition	demo.a.Base.make	{"label":"Method"}
+definition	demo.a.Base.open	{"label":"Method"}
+definition	demo.a.Held	{"label":"Interface"}
+definition	demo.a.Held.go	{"label":"Method"}
+definition	demo.a.Kind	{"label":"Enum"}
+definition	demo.a.Low	{"label":"Class"}
+definition	demo.a.Low.own	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.held	{"label":"Function"}
+definition	demo.a.kind	{"label":"Function"}
+inherits	demo.a.Low	["demo.a.Base"]
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	Base	["demo.a.Base"]
+simple_name	Held	["demo.a.Held"]
+simple_name	Kind	["demo.a.Kind"]
+simple_name	Low	["demo.a.Low"]
+simple_name	f	["demo.a.f"]
+simple_name	go	["demo.a.Held.go"]
+simple_name	held	["demo.a.held"]
+simple_name	kind	["demo.a.kind"]
+simple_name	make	["demo.a.Base.make"]
+simple_name	open	["demo.a.Base.open"]
+simple_name	own	["demo.a.Low.own"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.a.held"	{"arg_count":0,"col":52,"end_col":58,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.a.held"	{"arg_count":0,"col":65,"end_col":71,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Function	"demo.a.kind"	{"arg_count":0,"col":83,"end_col":89,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Base.make"	{"arg_count":0,"candidates":1,"col":19,"end_col":25,"end_line":7,"heuristic_kind":"unique_name","kwarg_names":[],"line":7,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Base.open"	{"arg_count":0,"col":26,"end_col":32,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Low.own"	{"arg_count":0,"col":38,"end_col":43,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Base"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Low"	{}
+E	DEFINES	Module	"demo.a"	Enum	"demo.a.Kind"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.held"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.kind"	{}
+E	DEFINES	Module	"demo.a"	Interface	"demo.a.Held"	{}
+E	DEFINES_METHOD	Class	"demo.a.Base"	Method	"demo.a.Base.make"	{}
+E	DEFINES_METHOD	Class	"demo.a.Base"	Method	"demo.a.Base.open"	{}
+E	DEFINES_METHOD	Class	"demo.a.Low"	Method	"demo.a.Low.own"	{}
+E	DEFINES_METHOD	Interface	"demo.a.Held"	Method	"demo.a.Held.go"	{}
+E	HAS_VARIANT	Enum	"demo.a.Kind"	EnumVariant	"demo.a.Kind.A"	{"index":0}
+E	INHERITS	Class	"demo.a.Low"	Class	"demo.a.Base"	{"base_index":0,"col":18,"end_col":22,"end_line":2,"line":2}
+E	INSTANTIATES	Method	"demo.a.Base.make"	Class	"demo.a.Base"	{"arg_count":0,"col":36,"end_col":46,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+E	RETURNS	Function	"demo.a.held"	Interface	"demo.a.Held"	{"col":17,"end_col":21,"end_line":6,"line":6}
+E	RETURNS	Function	"demo.a.kind"	Enum	"demo.a.Kind"	{"col":17,"end_col":21,"end_line":3,"line":3}
+E	RETURNS	Method	"demo.a.Held.go"	Interface	"demo.a.Held"	{"col":23,"end_col":27,"end_line":5,"line":5}
+N	Class	"demo.a.Base"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:82c448eae44281d95ae07c9136e338f10302391ac030b37fadaeb867bdee685c","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Base","path":"a.ts","start_col":0,"start_line":1}
+N	Class	"demo.a.Low"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:03cda2c7339cafeedf383d4158e501dafda046398b8e0f263a30ae93a2bfacdb","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Low","path":"a.ts","start_col":0,"start_line":2}
+N	Enum	"demo.a.Kind"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:26fdddc09a235f25800f67af9cf6cf18435775ee583d128bbb996b21ddb59e52","decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"Kind","path":"a.ts","start_col":0,"start_line":4}
+N	EnumVariant	"demo.a.Kind.A"	{"absolute_path":"<root>/a.ts","index":0,"name":"A","path":"a.ts","start_col":12,"start_line":4}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:3a2cbb99ded467685880a6b2b6cf26360a3b6a1063ff77c39e019b5a2d3d1129","ast_branch_fingerprints":["40babc8f6d7ee23e","c34ed834c525b0b1","d8ba28885c0630ce"],"ast_fingerprint":"c9e5059dbd4b7e83","ast_fingerprint_nodes":49,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":7,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":7}
+N	Function	"demo.a.held"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:ffbcb3827ae7a948700293d6bfc6f335f7fecb9ec9ae969c8e9cbd233188dc7c","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"held","name_start_col":9,"name_start_line":6,"param_types":[],"path":"a.ts","positional_params":[],"return_type":"Held","start_col":0,"start_line":6}
+N	Function	"demo.a.kind"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:813088790ee5c0cc016415a7cbf0d240417c2efde393f7f1937d5dd1883d81ee","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"kind","name_start_col":9,"name_start_line":3,"param_types":[],"path":"a.ts","positional_params":[],"return_type":"Kind","start_col":0,"start_line":3}
+N	Interface	"demo.a.Held"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:a782e12d88f6a9b90bf1c89921f117e4f999791bfde45bc6e02fbc9910c16a3e","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"Held","path":"a.ts","start_col":0,"start_line":5}
+N	Method	"demo.a.Base.make"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:141b2cb52211ae1ca8723e7456bcb7efc16706fb940adccfd2f31efd8f53d0f6","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["static"],"name":"make","name_start_col":20,"name_start_line":1,"param_types":[],"path":"a.ts","positional_params":[],"start_col":13,"start_line":1}
+N	Method	"demo.a.Base.open"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:fb6f488cced9543df546aa4c015aee638647595a687f19b96e2aee564a9b49f7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"open","name_start_col":50,"name_start_line":1,"param_types":[],"path":"a.ts","positional_params":[],"start_col":50,"start_line":1}
+N	Method	"demo.a.Held.go"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:0aa624ca32f9a806b0283ed29e3678ab05e03cb818c0b311ea68f1912f6cda62","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"go","name_start_col":17,"name_start_line":5,"param_types":[],"path":"a.ts","return_type":"Held","start_col":17,"start_line":5}
+N	Method	"demo.a.Low.own"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:a98cef55b1c8de4cac7560163fa6e1091e6df702347e5ef4349c90eca3c7bb08","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["static"],"name":"own","name_start_col":32,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"start_col":25,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"e0cb09ab960ca446952d1d9d49319c44573733931d8d406e02b49ccbdc12a8af","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}

@@ -1,0 +1,49 @@
+definition	demo.app.all	{"label":"Function"}
+definition	demo.app.all.anonymous_4_16	{"label":"Function"}
+definition	demo.app.all.inner	{"label":"Function"}
+definition	demo.app.log	{"label":"Function"}
+imports	demo.app	{"fs":"fs"}
+module	demo.app	{"language":"javascript","path":"app.js"}
+simple_name	all	["demo.app.all"]
+simple_name	anonymous_4_16	["demo.app.all.anonymous_4_16"]
+simple_name	inner	["demo.app.all.inner"]
+simple_name	log	["demo.app.log"]
+E	CALLS	Function	"demo.app.all"	Function	"demo.app.all.inner"	{"arg_count":1,"col":2,"end_col":12,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Function	"demo.app.all"	Function	"demo.app.log"	{"arg_count":1,"col":28,"end_col":36,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.app.all.inner"	Function	"demo.app.log"	{"arg_count":1,"col":26,"end_col":36,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Module	"demo.app"	Function	"demo.app.all"	{"arg_count":1,"col":0,"end_col":7,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	DEFINES	Function	"demo.app.all"	Function	"demo.app.all.anonymous_4_16"	{}
+E	DEFINES	Function	"demo.app.all"	Function	"demo.app.all.inner"	{}
+E	DEFINES	Module	"demo.app"	Function	"demo.app.all"	{}
+E	DEFINES	Module	"demo.app"	Function	"demo.app.log"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.fs"	{}
+E	FLOWS_TO	Function	"demo.app.all"	Function	"demo.app.all.inner"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Function	"demo.app.all"	Function	"demo.app.log"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Resource	"resource::ENV::KEY"	Resource	"resource::FILE::<dynamic>"	{"kind":"resource","scope":"demo.app.all"}
+E	FLOWS_TO	Resource	"resource::ENV::KEY"	Resource	"resource::STDOUT::<dynamic>"	{"kind":"resource","scope":"demo.app.all","through":["demo.app.all.inner","demo.app.log"]}
+E	HAS_PARAMETER	Function	"demo.app.all"	Parameter	"demo.app.all.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.app.all.anonymous_4_16"	Parameter	"demo.app.all.anonymous_4_16.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.app.all.inner"	Parameter	"demo.app.all.inner.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.app.log"	Parameter	"demo.app.log.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.app"	CodeSmell	"demo.app.2.22.console_log"	{}
+E	IMPORTS	Module	"demo.app"	ExternalModule	"fs"	{"alias":"fs","col":0,"end_col":25,"end_line":1,"line":1}
+E	READS_FROM	Function	"demo.app.all"	Resource	"resource::ENV::KEY"	{}
+E	REFERENCES	Function	"demo.app.all"	Function	"demo.app.all.anonymous_4_16"	{"col":16,"end_col":68,"end_line":5,"line":5,"resolution":"exact"}
+E	WRITES_TO	Function	"demo.app.all"	Resource	"resource::FILE::<dynamic>"	{}
+E	WRITES_TO	Function	"demo.app.log"	Resource	"resource::STDOUT::<dynamic>"	{}
+N	CodeSmell	"demo.app.2.22.console_log"	{"end_line":2,"message":"Leftover console.log","name":"console_log","path":"app.js","snippet":"console.log(value)","start_line":2}
+N	Constant	"demo.app.fs"	{"absolute_path":"<root>/app.js","name":"fs","path":"app.js","start_col":6,"start_line":1,"value":"require('fs')"}
+N	ExternalModule	"fs"	{"name":"fs","path":"fs"}
+N	Function	"demo.app.all"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:aa7e7e10f06c7883f8cf676ce471db1ce492e988e2a0e59c001089d4c1cadf5e","ast_branch_fingerprints":["21368ffc9a95da5d","2ec25c093bfba60d","5ea98da1446a9e6f","eab40287c36e4099","ef97c797b1c71973"],"ast_fingerprint":"bc2fffe9b73d9603","ast_fingerprint_nodes":50,"decorators":[],"end_line":8,"is_exported":false,"modifiers":[],"name":"all","name_start_col":9,"name_start_line":3,"param_types":[""],"path":"app.js","positional_params":["names"],"start_col":0,"start_line":3}
+N	Function	"demo.app.all.anonymous_4_16"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:eca03ba5f29cdc3099d650fbc1e47f993838d773e487e77dd267151b134da834","ast_branch_fingerprints":["21368ffc9a95da5d","5ea98da1446a9e6f"],"ast_fingerprint":"c053e162ee6e2d35","ast_fingerprint_nodes":14,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"anonymous_4_16","name_start_col":16,"name_start_line":5,"param_types":[""],"path":"app.js","positional_params":["name"],"start_col":16,"start_line":5}
+N	Function	"demo.app.all.inner"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:1d27aea03dfd6cb140eb6b787c502b00177d891ffce7f51514ccc57ffa12f380","ast_branch_fingerprints":["21368ffc9a95da5d"],"ast_fingerprint":"f714de4c590cb47c","ast_fingerprint_nodes":6,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"inner","name_start_col":11,"name_start_line":6,"param_types":[""],"path":"app.js","positional_params":["value"],"start_col":2,"start_line":6}
+N	Function	"demo.app.log"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:c12ea4f33c001f3e2ebf09bcfc0d4e4286f02f58f3d7b83ad9bd76e94e89c627","ast_branch_fingerprints":["7c5c13caccc68ab8"],"ast_fingerprint":"b917c650abf972a4","ast_fingerprint_nodes":8,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"log","name_start_col":9,"name_start_line":2,"param_types":[""],"path":"app.js","positional_params":["value"],"start_col":0,"start_line":2}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.js","flow_covered":true,"interface_fingerprint":"7d8aebd3240c572c0cd1b2987fed99e96784ce0ffa2dc24cfde7aa1e84f6a23f","name":"app.js","path":"app.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.app.all.0"	{"absolute_path":"<root>/app.js","has_default":false,"index":0,"is_variadic":false,"name":"names","path":"app.js","start_col":13,"start_line":3}
+N	Parameter	"demo.app.all.anonymous_4_16.0"	{"absolute_path":"<root>/app.js","has_default":false,"index":0,"is_variadic":false,"name":"name","path":"app.js","start_col":17,"start_line":5}
+N	Parameter	"demo.app.all.inner.0"	{"absolute_path":"<root>/app.js","has_default":false,"index":0,"is_variadic":false,"name":"value","path":"app.js","start_col":17,"start_line":6}
+N	Parameter	"demo.app.log.0"	{"absolute_path":"<root>/app.js","has_default":false,"index":0,"is_variadic":false,"name":"value","path":"app.js","start_col":13,"start_line":2}
+N	Resource	"resource::ENV::KEY"	{"kind":"ENV","name":"KEY"}
+N	Resource	"resource::FILE::<dynamic>"	{"kind":"FILE","name":"<dynamic>"}
+N	Resource	"resource::STDOUT::<dynamic>"	{"kind":"STDOUT","name":"<dynamic>"}

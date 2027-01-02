@@ -1,0 +1,34 @@
+definition	demo.util.x	{"label":"Class"}
+definition	demo.util.x.C	{"label":"Class"}
+definition	demo.util.x.I	{"label":"Class"}
+definition	demo.util.x.f	{"label":"Method"}
+definition	demo.util.x.f@1	{"label":"Function"}
+inherits	demo.util.x.C	["demo.util.x.I"]
+js_export	demo.util.x	{"binding":"demo.util.x.C","kind":"local","name":"C"}
+js_export	demo.util.x	{"binding":"demo.util.x.I","kind":"local","name":"I"}
+js_export	demo.util.x	{"binding":"demo.util.x.f","kind":"local","name":"f"}
+module	demo.util	{"language":"python","path":"util.py"}
+module	demo.util.x	{"language":"typescript","path":"util/x.ts"}
+py_runtime	demo.util	{"paths":[[["x",null]]]}
+simple_name	C	["demo.util.x.C"]
+simple_name	I	["demo.util.x.I"]
+simple_name	f	["demo.util.x.f","demo.util.x.f@1"]
+simple_name	f@1	["demo.util.x.f@1"]
+simple_name	x	["demo.util.x"]
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.x"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.util"	{}
+E	DEFINES	Module	"demo.util"	Class	"demo.util.x"	{}
+E	DEFINES	Module	"demo.util"	Class	"demo.util.x.I"	{}
+E	DEFINES	Module	"demo.util.x"	Class	"demo.util.x.C"	{}
+E	DEFINES	Module	"demo.util.x"	Function	"demo.util.x.f@1"	{}
+E	DEFINES	Module	"demo.util.x"	Interface	"demo.util.x.I"	{}
+E	DEFINES_METHOD	Class	"demo.util.x"	Method	"demo.util.x.f"	{}
+E	INHERITS	Class	"demo.util.x.C"	Class	"demo.util.x.I"	{"base_index":0,"col":23,"end_col":24,"end_line":3,"line":3}
+N	Class	"demo.util.x"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:a1adf32c59564fcbd35d8092338d3166cd6f33684b2fe028b0a4361841c2ffba","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"x","path":"util.py","start_col":0,"start_line":1}
+N	Class	"demo.util.x.C"	{"absolute_path":"<root>/util/x.ts","anchor_hash":"ah1:15d596d31a883ab192ea87cc5b0ee534b32f40b1891dcd0cb3f17f32c0e56c2c","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"C","path":"util/x.ts","start_col":7,"start_line":3}
+N	Class	"demo.util.x.I"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:02f5095b49629831589035d9bafdd8f3c5ca449fe5bd2cd518f2579325e4d5ac","decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"I","path":"util.py","start_col":4,"start_line":4}
+N	Function	"demo.util.x.f@1"	{"absolute_path":"<root>/util/x.ts","anchor_hash":"ah1:2fa31645325779db5312d13c1261c705a6c3d334f7f51e19b82d38592441755f","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"f","name_start_col":16,"name_start_line":1,"param_types":[],"path":"util/x.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Interface	"demo.util.x.I"	{"absolute_path":"<root>/util/x.ts","anchor_hash":"ah1:59607c867c0cec537e1c8777f8d0e75ce5695bce6634a471b4a06d65326bb9ba","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"I","path":"util/x.ts","start_col":7,"start_line":2}
+N	Method	"demo.util.x.f"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:3935c9bd7cacad9b808bf9fab9a2cea3ef21dfa1e36d98c322e04b2e7db98a0e","ast_branch_fingerprints":[],"ast_fingerprint":"4054af3fea37c81f","ast_fingerprint_nodes":3,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"f","name_start_col":8,"name_start_line":2,"param_types":[""],"path":"util.py","positional_params":["self"],"start_col":4,"start_line":2}
+N	Module	"demo.util"	{"absolute_path":"<root>/util.py","flow_covered":true,"interface_fingerprint":"971e13b1e69485a27b75ee54d66f35a2c91b92d4aa74653b95721075dfb9427c","name":"util.py","path":"util.py","unresolved_references":[]}
+N	Module	"demo.util.x"	{"absolute_path":"<root>/util/x.ts","flow_covered":true,"interface_fingerprint":"57cff8488a99344c9503766dc47a8be6be22e81aa878317b419811e30c0b6257","name":"x.ts","path":"util/x.ts","unresolved_references":[],"unresolved_specifiers":[]}

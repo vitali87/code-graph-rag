@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Fuzz target: the types of a Python function's variables
-//! (`engine::py::types`) and what its names mean (`engine::py::visible`) on any
-//! bytes, in two modules that import each other and in a test file, beside a
-//! small library and a `conftest.py`.
+//! (`engine::py::types`), what its names mean (`engine::py::visible`) and what
+//! its calls lead to (`engine::py::calls`) on any bytes, in two modules that
+//! import each other and in a test file, beside a small library and a
+//! `conftest.py`.
 //!
 //! What a function's variables hold is read from the annotations around it
 //! and from what the functions it calls return, in whichever file those are,
@@ -11,8 +12,10 @@
 //! each file as a whole, has an answer, which holds no empty name or type and
 //! is the same on one thread and on four, whoever asks first. So has every
 //! name of a file, asked about where it stands and from any function: one that
-//! may be several definitions names each once, all of them the project's. The input is up
-//! to 2,048 bytes of source for each file, raw or a run of the fragments that
+//! may be several definitions names each once, all of them the project's. And
+//! so has every call, by any name, member or call the function writes, where
+//! each module's calls are answered in their own order. The input is up to
+//! 2,048 bytes of source for each file, raw or a run of the fragments that
 //! name, hand on and narrow the library's classes.
 #![no_main]
 
@@ -24,6 +27,7 @@ use cgr_graph_rs::engine::ignore::IgnoreRules;
 use cgr_graph_rs::engine::js_ts::facts::Groups;
 use cgr_graph_rs::engine::js_ts::resolve::files::Files;
 use cgr_graph_rs::engine::merge::{NamingInputs, NamingRules};
+use cgr_graph_rs::engine::py::calls::{self, Call, Calls, ForeignBases, Receiver};
 use cgr_graph_rs::engine::py::linked::{Linked, Run};
 use cgr_graph_rs::engine::py::literal::Names;
 use cgr_graph_rs::engine::py::resolve::{Layout, Project};
@@ -36,11 +40,14 @@ use cgr_graph_rs::engine::Engine;
 use cgr_graph_rs_fuzz::{require, rules, Input};
 use libfuzzer_sys::fuzz_target;
 
-/// How many names of a file are asked about.
+/// How many names of a file are asked about, and how many calls of a function.
 const NAMES: usize = 64;
+const CALLS: usize = 16;
 const MAX_SOURCE_BYTES: usize = 2048;
 const MAX_FRAGMENTS: usize = 128;
 const PYTHON: &str = "python";
+/// What a member of a builtin of JavaScript's is named under.
+const BUILTIN: &str = "builtin.";
 const FUZZED: [&str; 3] = ["a.py", "b.py", "test_a.py"];
 const LIBRARY: &str = "class\tenum.Enum\tobject\tname value\n";
 const SHAPES: &str = r#"
@@ -401,6 +408,52 @@ fn names(scratch: &Scratch, path: &str, input: &mut Input<'_>) -> Vec<Asked> {
     asked.collect()
 }
 
+/// Up to `CALLS` calls of each of `callers` of the file at `path`, by what is
+/// written in it, which may not be where a call stands at all.
+fn calls(
+    scratch: &Scratch,
+    path: &str,
+    (callers, types): (&[Caller], &[Option<Types>]),
+    input: &mut Input<'_>,
+) -> Vec<Calls> {
+    const NAMED: [&str; 3] = ["identifier", "attribute", "call"];
+    let source = fs::read(scratch.0.join(path)).expect("the file written");
+    let mut parser = python_parser().expect("the grammar");
+    let tree = parser.parse(&source, None).expect("no limit is set");
+    let module_qn = format!("proj.{}", path.trim_end_matches(".py"));
+    let of_caller = |(caller, types): (&Caller, &Option<Types>)| {
+        let (start, end, kind, class) = caller.clone();
+        let node = tree.root_node().descendant_for_byte_range(start, end)?;
+        let name = node.child_by_field_name("name");
+        let text = |bytes: Range<usize>| String::from_utf8_lossy(&source[bytes]).into_owned();
+        let owner = class.clone().unwrap_or_else(|| module_qn.clone());
+        let qualified = name.map(|name| format!("{owner}.{}", text(name.byte_range())));
+        let mut found = Vec::new();
+        let mut pending = vec![node];
+        while let Some(node) = pending.pop().filter(|_| found.len() < CALLS) {
+            if NAMED.contains(&node.kind()) {
+                found.push(Call {
+                    name: text(node.byte_range()),
+                    point: (!input.bool()).then_some(node.start_byte()),
+                    constructs: input.below(8) == 7,
+                    receiver: *input.pick(&[Receiver::Nobody, Receiver::Own, Receiver::Other]),
+                    bound_only: input.below(8) == 7,
+                });
+            }
+            let mut cursor = node.walk();
+            pending.extend(node.children(&mut cursor));
+        }
+        Some(Calls {
+            caller: Some(qualified.unwrap_or_else(|| module_qn.clone())),
+            class,
+            node: Some((start, end, kind)),
+            types: types.clone().unwrap_or_default(),
+            calls: found,
+        })
+    };
+    callers.iter().zip(types).filter_map(of_caller).collect()
+}
+
 fuzz_target!(|data: &[u8]| {
     let mut input = Input::new(data);
     let scratch = Scratch::new();
@@ -427,6 +480,8 @@ fuzz_target!(|data: &[u8]| {
         engine.python_local_types(&View::new(&linked, &library, &Stub), asked)
     };
     let one = answer(&serial, &asked);
+    let typed = one.clone();
+    let callers = asked.clone();
     let pooled = Engine::always_pooled(4).expect("a pool");
     require!(
         one == answer(&pooled, &asked),
@@ -473,5 +528,40 @@ fuzz_target!(|data: &[u8]| {
             })
         }),
         "a name that may be nothing, one definition twice or none of the project's"
+    );
+
+    let mut asked: Vec<(String, Vec<Calls>)> = Vec::new();
+    for ((path, (module_qn, callers)), types) in paths.iter().zip(&callers).zip(&typed) {
+        let made = calls(&scratch, path, (callers, types), &mut input);
+        asked.push((module_qn.clone(), made));
+    }
+    type Answers = Vec<Vec<Option<Vec<calls::Answer>>>>;
+    let answer = |engine: &Engine, asked: &[(String, Vec<Calls>)]| -> Answers {
+        let view = View::new(&linked, &library, &Stub);
+        engine.python_callees(&view, &ForeignBases::new(), asked)
+    };
+    let one = answer(&serial, &asked);
+    require!(
+        one == answer(&pooled, &asked),
+        "one thread and four disagree on what a call leads to"
+    );
+    asked.reverse();
+    let mut other = answer(&serial, &asked);
+    other.reverse();
+    require!(
+        one == other,
+        "what a call leads to depends on which module asks first"
+    );
+    require!(
+        one.iter().flatten().all(|found| {
+            let is_known = |(hit, _): &calls::Answer| {
+                let name = hit.as_ref().map(|(_, name)| name);
+                name.is_none_or(|name| registry.contains(name) || name.starts_with(BUILTIN))
+            };
+            found
+                .as_ref()
+                .is_some_and(|calls| calls.iter().all(is_known))
+        }),
+        "a caller without an answer, or a call that leads to none of the project's"
     );
 });

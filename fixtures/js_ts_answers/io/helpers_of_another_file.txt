@@ -1,0 +1,51 @@
+definition	demo.app.run	{"label":"Function"}
+definition	demo.help.same	{"label":"Function"}
+definition	demo.help.save	{"label":"Function"}
+definition	demo.help.token	{"label":"Function"}
+imports	demo.app	{"same":"demo.help.same","save":"demo.help.save","secret":"demo.help.token"}
+imports	demo.help	{"writeFileSync":"fs.writeFileSync"}
+js_export	demo.app	{"binding":"demo.app.run","kind":"local","name":"run"}
+js_export	demo.help	{"binding":"demo.help.same","kind":"local","name":"same"}
+js_export	demo.help	{"binding":"demo.help.save","kind":"local","name":"save"}
+js_export	demo.help	{"binding":"demo.help.token","kind":"local","name":"token"}
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.help	{"language":"typescript","path":"help.ts"}
+simple_name	run	["demo.app.run"]
+simple_name	same	["demo.help.same"]
+simple_name	save	["demo.help.save"]
+simple_name	token	["demo.help.token"]
+E	CALLS	Function	"demo.app.run"	Function	"demo.help.same"	{"arg_count":1,"col":7,"end_col":16,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.app.run"	Function	"demo.help.save"	{"arg_count":1,"col":2,"end_col":11,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.app.run"	Function	"demo.help.save"	{"arg_count":2,"col":2,"end_col":30,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.app.run"	Function	"demo.help.token"	{"arg_count":0,"col":14,"end_col":22,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.help"	{}
+E	DEFINES	Module	"demo.app"	Function	"demo.app.run"	{}
+E	DEFINES	Module	"demo.help"	Function	"demo.help.same"	{}
+E	DEFINES	Module	"demo.help"	Function	"demo.help.save"	{}
+E	DEFINES	Module	"demo.help"	Function	"demo.help.token"	{}
+E	FLOWS_TO	Function	"demo.app.run"	Function	"demo.help.same"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Function	"demo.app.run"	Function	"demo.help.save"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Function	"demo.help.token"	Function	"demo.app.run"	{"kind":"return","via":"return"}
+E	FLOWS_TO	Resource	"resource::ENV::TOKEN"	Resource	"resource::FILE::<dynamic>"	{"kind":"resource","scope":"demo.app.run","through":["demo.help.same","demo.help.save","demo.help.token"]}
+E	HAS_PARAMETER	Function	"demo.help.same"	Parameter	"demo.help.same.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.help.save"	Parameter	"demo.help.save.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.help.save"	Parameter	"demo.help.save.1"	{"index":1}
+E	IMPORTS	Module	"demo.app"	Module	"demo.help"	{"alias":"same","col":0,"end_col":53,"end_line":1,"imported_name":"same","line":1}
+E	IMPORTS	Module	"demo.app"	Module	"demo.help"	{"alias":"save","col":0,"end_col":53,"end_line":1,"imported_name":"save","line":1}
+E	IMPORTS	Module	"demo.app"	Module	"demo.help"	{"alias":"secret","col":0,"end_col":53,"end_line":1,"imported_name":"token","line":1}
+E	IMPORTS	Module	"demo.help"	ExternalModule	"fs"	{"alias":"writeFileSync","col":0,"end_col":35,"end_line":1,"imported_name":"writeFileSync","line":1}
+E	READS_FROM	Function	"demo.help.token"	Resource	"resource::ENV::TOKEN"	{}
+E	WRITES_TO	Function	"demo.help.save"	Resource	"resource::FILE::<dynamic>"	{}
+N	ExternalModule	"fs"	{"name":"fs","path":"fs"}
+N	Function	"demo.app.run"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:91148b7fedbc60255f179b06cf22c86cebd5190f80b0747ecc1cec6c5a0c1799","ast_branch_fingerprints":["20b71c617730b188","21368ffc9a95da5d","f038ad5ca1120340"],"ast_fingerprint":"fb9aa7cf31556d8a","ast_fingerprint_nodes":23,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["export"],"name":"run","name_start_col":16,"name_start_line":2,"param_types":[],"path":"app.ts","positional_params":[],"start_col":7,"start_line":2}
+N	Function	"demo.help.same"	{"absolute_path":"<root>/help.ts","anchor_hash":"ah1:724dc177dee1e75ec4d865b36a8cb1063e3e04efcec86d27c8bafbfde90d8e8d","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"same","name_start_col":16,"name_start_line":3,"param_types":[""],"path":"help.ts","positional_params":["held"],"start_col":7,"start_line":3}
+N	Function	"demo.help.save"	{"absolute_path":"<root>/help.ts","anchor_hash":"ah1:60bc4f7c5930e40b5acecdac1ee6563820dc683ab3fb3ba60b0f6ccbad1b1c61","ast_branch_fingerprints":["e04b6c2ca7d11165"],"ast_fingerprint":"8364428455ebf8fe","ast_fingerprint_nodes":7,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"save","name_start_col":16,"name_start_line":2,"param_types":["",""],"path":"help.ts","positional_params":["held","at?"],"start_col":7,"start_line":2}
+N	Function	"demo.help.token"	{"absolute_path":"<root>/help.ts","anchor_hash":"ah1:1a65317b62c56b2e613b9e12fd0ec0d64432234fc13c8d20eb10de4dbdcc3a39","ast_branch_fingerprints":["b0afc1302cc6b17d"],"ast_fingerprint":"67c1428966066e6e","ast_fingerprint_nodes":8,"decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"token","name_start_col":16,"name_start_line":4,"param_types":[],"path":"help.ts","positional_params":[],"start_col":7,"start_line":4}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"af5caecc5da345bbc994550f9b5e42940e7b38219ebdf6cc3777aec5905ffc25","name":"app.ts","path":"app.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.help"	{"absolute_path":"<root>/help.ts","flow_covered":true,"interface_fingerprint":"b4949e165717eee9c3e81b6b2f907f3ed5b3605a2697feaa6fa2286ca0db5d3b","name":"help.ts","path":"help.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.help.same.0"	{"absolute_path":"<root>/help.ts","has_default":false,"index":0,"is_variadic":false,"name":"held","path":"help.ts","start_col":21,"start_line":3}
+N	Parameter	"demo.help.save.0"	{"absolute_path":"<root>/help.ts","has_default":false,"index":0,"is_variadic":false,"name":"held","path":"help.ts","start_col":21,"start_line":2}
+N	Parameter	"demo.help.save.1"	{"absolute_path":"<root>/help.ts","has_default":true,"index":1,"is_variadic":false,"name":"at","path":"help.ts","start_col":27,"start_line":2}
+N	Resource	"resource::ENV::TOKEN"	{"kind":"ENV","name":"TOKEN"}
+N	Resource	"resource::FILE::<dynamic>"	{"kind":"FILE","name":"<dynamic>"}

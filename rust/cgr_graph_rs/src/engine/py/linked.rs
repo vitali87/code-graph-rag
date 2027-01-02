@@ -7,14 +7,37 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::fold::{Base, PythonIndex};
-use super::props::NON_METHOD_MEMBERS;
+use super::props::{MEMBER_ALIASES, NON_METHOD_MEMBERS};
 use super::reexports::Tables;
 use super::resolve::Layout;
 use super::{Claim, PythonFile};
 use crate::engine::base_search::Others;
-use crate::engine::go::props::Value;
-use crate::engine::merge::ProjectIndex;
+use crate::engine::go::props::{NodeRow, Value, DECORATORS};
+use crate::engine::merge::registry::container_of;
+use crate::engine::merge::{Label, ProjectIndex};
 use crate::engine::read::Sources;
+
+/// What a method that never runs itself is decorated with
+/// (`cs.ABSTRACT_DECORATORS`).
+const ABSTRACT_DECORATORS: [&str; 2] = ["abstractmethod", "abstractproperty"];
+
+/// The strings of a row's list `key`.
+fn strings<'r>(row: &'r NodeRow, key: &str) -> &'r [String] {
+    let found = row.properties.iter().find(|(held, _)| *held == key);
+    match found {
+        Some((_, Value::List(strings))) => strings,
+        _ => &[],
+    }
+}
+
+/// `_is_abstract_decorator`, of one decorator as it is written.
+fn is_abstract(decorator: &str) -> bool {
+    let called = decorator.trim_start_matches(|character| "@#[]() ".contains(character));
+    let name = called.split('(').next().unwrap_or_default();
+    let name = name.rsplit('.').next().unwrap_or_default();
+    let name = name.trim_end_matches(|character| ")] ".contains(character));
+    ABSTRACT_DECORATORS.contains(&name)
+}
 
 /// What the run that made the fold knows besides it.
 pub struct Run {
@@ -50,6 +73,11 @@ pub struct Linked {
     /// The names a class's body binds to something else than a method, by the
     /// class (`set_non_method_members`).
     pub non_methods: HashMap<String, HashSet<String>>,
+    /// The methods each other name in a class's body stands for, by that
+    /// name's own qualified name (`add_member_alias`).
+    pub member_aliases: HashMap<String, Vec<String>>,
+    /// The methods that only say what a class below has (`mark_abstract`).
+    pub abstract_methods: HashSet<String>,
 }
 
 impl Linked {
@@ -66,15 +94,25 @@ impl Linked {
             notebook: is_notebook(&file.path),
         };
         let mut non_methods = HashMap::new();
+        let mut member_aliases: HashMap<String, Vec<String>> = HashMap::new();
+        let mut abstract_methods = HashSet::new();
         for row in fold.files.iter().flat_map(|file| &file.rows) {
-            let mut properties = row.properties.iter();
-            if let Some((_, Value::List(members))) =
-                properties.find(|(key, _)| *key == NON_METHOD_MEMBERS)
-            {
-                non_methods.insert(
-                    row.qualified_name.clone(),
-                    members.iter().cloned().collect(),
-                );
+            let name = &row.qualified_name;
+            let members = strings(row, NON_METHOD_MEMBERS);
+            if !members.is_empty() {
+                non_methods.insert(name.clone(), members.iter().cloned().collect());
+            }
+            for alias in strings(row, MEMBER_ALIASES) {
+                let alias = format!("{}.{alias}", container_of(name));
+                let targets = member_aliases.entry(alias).or_default();
+                if !targets.contains(name) {
+                    targets.push(name.clone());
+                }
+            }
+            let is_method = row.label == Label::Method.name();
+            let mut decorators = strings(row, DECORATORS).iter();
+            if is_method && decorators.any(|decorator| is_abstract(decorator)) {
+                abstract_methods.insert(name.clone());
             }
         }
         let linked = Linked {
@@ -91,6 +129,8 @@ impl Linked {
             bases: fold.bases,
             claims: fold.files.iter().map(claim).collect(),
             non_methods,
+            member_aliases,
+            abstract_methods,
         };
         (linked, fold.files)
     }

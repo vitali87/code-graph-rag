@@ -1,0 +1,61 @@
+definition	demo.src.core.scale.scale	{"label":"Function"}
+definition	demo.src.core.scale.shift	{"label":"Function"}
+definition	demo.src.use.use	{"label":"Function"}
+imports	demo.src.api.index	{"*demo.src.core.index":"demo.src.core.index","nudge":"demo.src.core.index.nudge","resize":"demo.src.core.index.scale"}
+imports	demo.src.core.index	{"*demo.src.core.scale":"demo.src.core.scale","nudge":"demo.src.core.scale.default"}
+imports	demo.src.index	{"bump":"demo.src.api.index.nudge","grow":"demo.src.api.index.resize"}
+imports	demo.src.use	{"bump":"demo.src.index.bump","grow":"demo.src.index.grow","resize":"demo.src.api.index.resize","scale":"demo.src.api.index.scale"}
+js_default_export	demo.src.core.scale	{"binding":"demo.src.core.scale.shift"}
+js_export	demo.src.api.index	{"binding":"demo.src.core.index.nudge","kind":"reexport","name":"nudge"}
+js_export	demo.src.api.index	{"binding":"demo.src.core.index.scale","kind":"reexport","name":"resize"}
+js_export	demo.src.core.index	{"binding":"demo.src.core.scale.default","kind":"reexport","name":"nudge"}
+js_export	demo.src.core.scale	{"binding":"demo.src.core.scale.scale","kind":"local","name":"scale"}
+js_export	demo.src.core.scale	{"binding":"demo.src.core.scale.shift","kind":"local","name":"default"}
+js_export	demo.src.index	{"binding":"demo.src.api.index.nudge","kind":"reexport","name":"bump"}
+js_export	demo.src.index	{"binding":"demo.src.api.index.resize","kind":"reexport","name":"grow"}
+js_export	demo.src.use	{"binding":"demo.src.use.use","kind":"local","name":"use"}
+js_star_export	demo.src.api.index	["demo.src.core.index"]
+js_star_export	demo.src.core.index	["demo.src.core.scale"]
+module	demo.src.api.index	{"language":"typescript","path":"src/api/index.ts"}
+module	demo.src.core.index	{"language":"typescript","path":"src/core/index.ts"}
+module	demo.src.core.scale	{"language":"typescript","path":"src/core/scale.ts"}
+module	demo.src.index	{"language":"typescript","path":"src/index.ts"}
+module	demo.src.use	{"language":"typescript","path":"src/use.ts"}
+simple_name	scale	["demo.src.core.scale.scale"]
+simple_name	shift	["demo.src.core.scale.shift"]
+simple_name	use	["demo.src.use.use"]
+E	CALLS	Function	"demo.src.use.use"	Function	"demo.src.core.scale.scale"	{"arg_count":1,"col":29,"end_col":37,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.src.use.use"	Function	"demo.src.core.scale.scale"	{"arg_count":1,"col":40,"end_col":49,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.src.use.use"	Function	"demo.src.core.scale.scale"	{"arg_count":1,"col":9,"end_col":16,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.src.use.use"	Function	"demo.src.core.scale.shift"	{"arg_count":1,"col":19,"end_col":26,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.use"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/api"	Module	"demo.src.api.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/core"	Module	"demo.src.core.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/core"	Module	"demo.src.core.scale"	{}
+E	DEFINES	Module	"demo.src.core.scale"	Function	"demo.src.core.scale.scale"	{}
+E	DEFINES	Module	"demo.src.core.scale"	Function	"demo.src.core.scale.shift"	{}
+E	DEFINES	Module	"demo.src.use"	Function	"demo.src.use.use"	{}
+E	HAS_PARAMETER	Function	"demo.src.core.scale.scale"	Parameter	"demo.src.core.scale.scale.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.core.scale.shift"	Parameter	"demo.src.core.scale.shift.0"	{"index":0}
+E	IMPORTS	Module	"demo.src.api.index"	Module	"demo.src.core.index"	{"alias":"nudge","col":0,"end_col":49,"end_line":1,"imported_name":"nudge","line":1}
+E	IMPORTS	Module	"demo.src.api.index"	Module	"demo.src.core.index"	{"alias":"resize","col":0,"end_col":49,"end_line":1,"imported_name":"scale","line":1}
+E	IMPORTS	Module	"demo.src.api.index"	Module	"demo.src.core.index"	{"col":0,"end_col":24,"end_line":2,"imported_name":"*","line":2}
+E	IMPORTS	Module	"demo.src.core.index"	Module	"demo.src.core.scale"	{"alias":"nudge","col":0,"end_col":43,"end_line":2,"imported_name":"default","line":2}
+E	IMPORTS	Module	"demo.src.core.index"	Module	"demo.src.core.scale"	{"col":0,"end_col":24,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.src.index"	Module	"demo.src.api.index"	{"alias":"bump","col":0,"end_col":38,"end_line":2,"imported_name":"nudge","line":2}
+E	IMPORTS	Module	"demo.src.index"	Module	"demo.src.api.index"	{"alias":"grow","col":0,"end_col":39,"end_line":1,"imported_name":"resize","line":1}
+E	IMPORTS	Module	"demo.src.use"	Module	"demo.src.api.index"	{"alias":"resize","col":0,"end_col":38,"end_line":2,"imported_name":"resize","line":2}
+E	IMPORTS	Module	"demo.src.use"	Module	"demo.src.api.index"	{"alias":"scale","col":0,"end_col":38,"end_line":2,"imported_name":"scale","line":2}
+E	IMPORTS	Module	"demo.src.use"	Module	"demo.src.index"	{"alias":"bump","col":0,"end_col":31,"end_line":1,"imported_name":"bump","line":1}
+E	IMPORTS	Module	"demo.src.use"	Module	"demo.src.index"	{"alias":"grow","col":0,"end_col":31,"end_line":1,"imported_name":"grow","line":1}
+N	Function	"demo.src.core.scale.scale"	{"absolute_path":"<root>/src/core/scale.ts","anchor_hash":"ah1:f63450eb60d452e4575cd9c7a44e2be50b4e0cabfb972526e4b290ede5feba6d","ast_branch_fingerprints":["05a7882258bdf1d3"],"ast_fingerprint":"11dbdfb6b6ea4c7f","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"scale","name_start_col":16,"name_start_line":1,"param_types":["number"],"path":"src/core/scale.ts","positional_params":["n"],"return_type":"number","start_col":7,"start_line":1}
+N	Function	"demo.src.core.scale.shift"	{"absolute_path":"<root>/src/core/scale.ts","anchor_hash":"ah1:9c49a622bf3166806b047f3c56bd5a2cde88735e863e338589fe736e2d99f1e3","ast_branch_fingerprints":["8f5ad69bbcc8e988"],"ast_fingerprint":"383b9f050268f949","ast_fingerprint_nodes":7,"decorators":[],"end_line":7,"is_exported":true,"modifiers":["export","default"],"name":"shift","name_start_col":24,"name_start_line":5,"param_types":["number"],"path":"src/core/scale.ts","positional_params":["n"],"return_type":"number","start_col":15,"start_line":5}
+N	Function	"demo.src.use.use"	{"absolute_path":"<root>/src/use.ts","anchor_hash":"ah1:cd61937de98fb66e06b89af2520d7ab657a4b0d6733311db05ca656ba1548aaf","ast_branch_fingerprints":["53ee5d6adfed9536"],"ast_fingerprint":"1f79a144a75fc8a0","ast_fingerprint_nodes":25,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["export"],"name":"use","name_start_col":16,"name_start_line":4,"param_types":[],"path":"src/use.ts","positional_params":[],"return_type":"number","start_col":7,"start_line":4}
+N	Module	"demo.src.api.index"	{"absolute_path":"<root>/src/api/index.ts","flow_covered":true,"interface_fingerprint":"acb3086a506e400f78ebf3677919bd43108fe72801dc32d72fbeb6f874820fa9","name":"index.ts","path":"src/api/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.core.index"	{"absolute_path":"<root>/src/core/index.ts","flow_covered":true,"interface_fingerprint":"4015d25a71dce5685a1d43e8bd47deece9eb6d16f87cc8486dc90bd6cf034243","name":"index.ts","path":"src/core/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.core.scale"	{"absolute_path":"<root>/src/core/scale.ts","flow_covered":true,"interface_fingerprint":"e9e535fdf487d412120133fe8546c8f7716f09741bc1aaf8efd2c2b2b57770c8","name":"scale.ts","path":"src/core/scale.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.index"	{"absolute_path":"<root>/src/index.ts","flow_covered":true,"interface_fingerprint":"63bf7cb1aefac839e595d78c3201862bca97d13624d9df2ed4beb528503cf824","name":"index.ts","path":"src/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.use"	{"absolute_path":"<root>/src/use.ts","flow_covered":true,"interface_fingerprint":"39f33c62206466b771c052f4d761d7d7416d9753b508f350eab7f7006131d286","name":"use.ts","path":"src/use.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.src.core.scale.scale.0"	{"absolute_path":"<root>/src/core/scale.ts","has_default":false,"index":0,"is_variadic":false,"name":"n","path":"src/core/scale.ts","start_col":22,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.core.scale.shift.0"	{"absolute_path":"<root>/src/core/scale.ts","has_default":false,"index":0,"is_variadic":false,"name":"n","path":"src/core/scale.ts","start_col":30,"start_line":5,"type_name":"number"}

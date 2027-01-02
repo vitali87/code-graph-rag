@@ -102,6 +102,11 @@ impl<'f> Infer<'f> {
         self.files.open(self.view.claim(module_qn)?)
     }
 
+    /// `text`, which no file holds as it is, as a module of its own.
+    pub fn parsed(&self, text: &str) -> Option<&'f File<'f>> {
+        self.files.parsed(text)
+    }
+
     /// Answer a question, which is no part of reading the fixture that led to
     /// it: one that is asked from several places has one answer.
     pub(super) fn work(&self, work: &Work<'f>) -> Answered<Answer> {

@@ -43,7 +43,6 @@ def test_python_alias_imports_and_empty_resolution(tmp_path: Path) -> None:
     ip = updater.factory.import_processor
     for method in (
         "_parse_python_imports",
-        "_parse_js_ts_imports",
         "_parse_java_imports",
         "_parse_rust_imports",
         "_parse_generic_imports",

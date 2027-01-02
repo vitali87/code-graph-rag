@@ -29,7 +29,6 @@ from codebase_rag.graph_updater import GraphUpdater, _hash_file
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import import_processor as ip
 from codebase_rag.parsers.js_configs import TsconfigIndex, load_tsconfig_index
-from codebase_rag.parsers.js_ts.module_paths import JsWorkspace
 from codebase_rag.tests.conftest import entry_denied, needs_binding_permissions
 from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tests.test_incremental_deleted_dependents import (
@@ -40,10 +39,6 @@ from codebase_rag.tests.test_incremental_deleted_dependents import (
 from codebase_rag.tests.test_ts_tsconfig_paths import _TO_THE_FILESYSTEM_ROOT, _link
 from codebase_rag.types_defs import JsonValue
 from evals.cgr_graph import _StatefulIngestor
-
-# For a test that watches or fails Python's own readers of the configs, which
-# the Rust engine, whose reads of them are its own, never calls.
-_ON_PYTHON = pytest.mark.index_engine("javascript=python,typescript=python,tsx=python")
 
 
 class _ConfigChange(NamedTuple):
@@ -476,68 +471,6 @@ def test_reingest_follows_inherited_aliases_in_their_own_package(
     assert calls() == {api, (web, "proj.packages.web.src.two.shared.helper")}
 
 
-class _Reads:
-    def __init__(self) -> None:
-        self.tsconfig_searches: list[Path] = []
-        self.workspace_walks: list[Path] = []
-        self.target: ip.ImportProcessor | None = None
-
-    def track(self, processor: ip.ImportProcessor) -> None:
-        self.target = processor
-
-    def clear(self) -> None:
-        self.tsconfig_searches.clear()
-        self.workspace_walks.clear()
-
-
-@pytest.fixture
-def counted_reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
-    reads = _Reads()
-    active: list[ip.ImportProcessor] = []
-    read_configs = ip.load_tsconfig_index
-    discover_workspace = ip.discover_js_workspace
-    orig_tsconfig_rules = ip.ImportProcessor.tsconfig_rules.fget
-    orig_workspace_packages = ip.ImportProcessor.js_workspace_packages.fget
-    assert orig_tsconfig_rules is not None
-    assert orig_workspace_packages is not None
-
-    def counted_read(repo_path: Path) -> TsconfigIndex:
-        if reads.target is None or (active and active[-1] is reads.target):
-            reads.tsconfig_searches.append(repo_path)
-        return read_configs(repo_path)
-
-    def counted_discover(repo_path: Path) -> JsWorkspace:
-        if reads.target is None or (active and active[-1] is reads.target):
-            reads.workspace_walks.append(repo_path)
-        return discover_workspace(repo_path)
-
-    def wrapped_tsconfig_rules(self: ip.ImportProcessor) -> TsconfigIndex:
-        active.append(self)
-        try:
-            return orig_tsconfig_rules(self)
-        finally:
-            active.pop()
-
-    def wrapped_workspace_packages(self: ip.ImportProcessor) -> list[tuple[str, Path]]:
-        active.append(self)
-        try:
-            return orig_workspace_packages(self)
-        finally:
-            active.pop()
-
-    monkeypatch.setattr(ip, "load_tsconfig_index", counted_read)
-    monkeypatch.setattr(ip, "discover_js_workspace", counted_discover)
-    monkeypatch.setattr(
-        ip.ImportProcessor, "tsconfig_rules", property(wrapped_tsconfig_rules)
-    )
-    monkeypatch.setattr(
-        ip.ImportProcessor,
-        "js_workspace_packages",
-        property(wrapped_workspace_packages),
-    )
-    return reads
-
-
 # Edits no resolution rule is read from: a source file nothing imports, a
 # JSON file no config names, and a deeply nested config outside the search.
 _UNRELATED_EDITS = {
@@ -547,9 +480,7 @@ _UNRELATED_EDITS = {
 }
 
 
-def _indexed_project(
-    temp_repo: Path, counted_reads: _Reads | None = None
-) -> tuple[Path, GraphUpdater]:
+def _indexed_project(temp_repo: Path) -> tuple[Path, GraphUpdater]:
     root = temp_repo / "proj"
     _materialise(
         root,
@@ -563,8 +494,6 @@ def _indexed_project(
         },
     )
     updater = _updater(_StatefulIngestor(), root)
-    if counted_reads is not None:
-        counted_reads.track(updater.factory.import_processor)
     updater.run(force=True)
     return root, updater
 
@@ -580,27 +509,6 @@ def _reparsed_by(
         return set(updater._reparsed_file_keys)
     report = updater.reingest([rel])
     return {*report.reparsed, *report.affected}
-
-
-@_ON_PYTHON
-@pytest.mark.parametrize("mode", ["run", "reingest"])
-@pytest.mark.parametrize(
-    "edit", list(_UNRELATED_EDITS.values()), ids=list(_UNRELATED_EDITS)
-)
-def test_a_sync_with_no_config_change_reads_no_config_and_reparses_no_extra_file(
-    temp_repo: Path, counted_reads: _Reads, edit: tuple[str, str], mode: str
-) -> None:
-    root, updater = _indexed_project(temp_repo, counted_reads)
-    # The index read both, so none read below is one the sync skipped.
-    assert counted_reads.tsconfig_searches
-    assert counted_reads.workspace_walks
-    counted_reads.clear()
-
-    reparsed = _reparsed_by(updater, root, edit, mode)
-
-    assert counted_reads.tsconfig_searches == []
-    assert counted_reads.workspace_walks == []
-    assert reparsed == {edit[0]}
 
 
 @pytest.mark.parametrize("mode", ["run", "reingest"])
@@ -1061,6 +969,34 @@ def _unreadable(
     return reader
 
 
+def _unreadable_checkout(target: Path) -> Callable[..., bytes]:
+    # Wraps `graph_updater.read_checkout_bytes`, raising for `target` alone.
+    from codebase_rag import graph_updater as gu
+
+    real_read = gu.read_checkout_bytes
+    target_identity = os.path.realpath(target)
+
+    def reader(
+        read_root: Path,
+        path: Path | str,
+        *,
+        allow_in_root_symlinks: bool = False,
+        max_bytes: int | None = None,
+    ) -> bytes:
+        candidate = Path(path)
+        full = candidate if candidate.is_absolute() else read_root / candidate
+        if os.path.realpath(full) == target_identity:
+            raise PermissionError(f"{target.name} is unreadable for now")
+        return real_read(
+            read_root,
+            path,
+            allow_in_root_symlinks=allow_in_root_symlinks,
+            max_bytes=max_bytes,
+        )
+
+    return reader
+
+
 def _unreadable_for_the_engine(patch: pytest.MonkeyPatch, target: Path) -> None:
     # The same for what Rust reads, which no patch of `Path` reaches, the rules
     # and the engine's sources: the file loses its permissions meanwhile. Root
@@ -1092,6 +1028,8 @@ def test_a_config_reingest_leaves_a_waiter_it_cannot_read_for_the_next_sync(
     # unreadable aborted the whole re-ingest in the flow planning; it is left
     # as it was and read by the next sync, and the edit applies (#3983
     # review).
+    from codebase_rag import graph_updater as gu
+
     root = temp_repo / "proj"
     files = {**_ALIASED, "src/other.ts": _run(1)}
     _materialise(root, {**files, "tsconfig.json": _alias_to("one")})
@@ -1103,7 +1041,7 @@ def test_a_config_reingest_leaves_a_waiter_it_cannot_read_for_the_next_sync(
 
     with monkeypatch.context() as patch:
         patch.setattr(
-            Path, "read_bytes", _unreadable(Path.read_bytes, root / "src/other.ts")
+            gu, "read_checkout_bytes", _unreadable_checkout(root / "src/other.ts")
         )
         report = updater.reingest(["tsconfig.json"])
 
@@ -1260,9 +1198,11 @@ def test_a_config_sync_leaves_a_flow_input_it_cannot_read_for_the_next_sync(
     _write_after_cache(root, "tsconfig.json", _alias_to("two"))
     updater = held if updater_kind == "held" else _updater(store, root)
 
+    from codebase_rag import graph_updater as gu
+
     with monkeypatch.context() as patch:
         patch.setattr(
-            Path, "read_bytes", _unreadable(Path.read_bytes, root / "src/b.ts")
+            gu, "read_checkout_bytes", _unreadable_checkout(root / "src/b.ts")
         )
         _sync(lambda: updater, mode, "tsconfig.json", deleted=False)
 
@@ -1287,16 +1227,31 @@ def test_a_config_reingest_marks_a_waiter_gone_while_it_plans(
     held.run(force=True)
     _write_after_cache(root, "tsconfig.json", _alias_to("two"))
     updater = held if updater_kind == "held" else _updater(store, root)
-    read_bytes = Path.read_bytes
+    from codebase_rag import graph_updater as gu
 
-    def gone_once_read(self: Path) -> bytes:
-        if os.path.realpath(self) == os.path.realpath(other) and other.exists():
+    read_bytes = gu.read_checkout_bytes
+
+    def gone_once_read(
+        read_root: Path,
+        path: Path | str,
+        *,
+        allow_in_root_symlinks: bool = False,
+        max_bytes: int | None = None,
+    ) -> bytes:
+        candidate = Path(path)
+        full = candidate if candidate.is_absolute() else read_root / candidate
+        if os.path.realpath(full) == os.path.realpath(other) and other.exists():
             other.unlink()
             raise FileNotFoundError(f"{other.name} is gone for now")
-        return read_bytes(self)
+        return read_bytes(
+            read_root,
+            path,
+            allow_in_root_symlinks=allow_in_root_symlinks,
+            max_bytes=max_bytes,
+        )
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "read_bytes", gone_once_read)
+        patch.setattr(gu, "read_checkout_bytes", gone_once_read)
         report = updater.reingest(["tsconfig.json"])
     other.write_text(files["src/other.ts"], encoding="utf-8")
 
@@ -1340,70 +1295,6 @@ def test_a_package_json_unreadable_while_the_rules_are_read_is_read_by_the_next_
             _unreadable(Path.read_text, root / "packages/a/package.json"),
         )
         _unreadable_for_the_engine(patch, root / "packages/a/package.json")
-        _sync(lambda: updater, mode, "packages/b/package.json", deleted=False)
-
-    updater.run(force=False)
-    fresh = _fresh_snapshot(temp_repo, {**files, "packages/b/package.json": renamed})
-    assert _snapshot(store) == fresh, sorted(_snapshot(store)[1] ^ fresh[1])
-
-
-def _unreadable_once_listed(patch: pytest.MonkeyPatch, manifest: Path) -> None:
-    # Reads of `manifest` fail from the moment the workspace walk has read
-    # it: its name was read, and a read of its `exports` would come after.
-    identity = os.path.realpath(manifest)
-    discover = ip.discover_js_workspace
-    listed: list[Path] = []
-    read_text = Path.read_text
-
-    def discovered(repo_path: Path) -> JsWorkspace:
-        workspace = discover(repo_path)
-        listed.append(repo_path)
-        return workspace
-
-    def reader(self: Path, *args: str, **kwargs: str) -> str:
-        if listed and os.path.realpath(self) == identity:
-            raise PermissionError(f"{manifest.name} is unreadable for now")
-        return read_text(self, *args, **kwargs)
-
-    patch.setattr(ip, "discover_js_workspace", discovered)
-    patch.setattr(Path, "read_text", reader)
-
-
-# Package `a` names `src/one.ts` for its root in `exports`, beside the
-# conventional `src/index.ts` a manifest silent about it falls back to.
-_EXPORTING_PAIR = {
-    **_EXPORTING,
-    "packages/a/src/index.ts": _run(0),
-    "packages/a/package.json": _exports("one"),
-    "packages/b/src/index.ts": _run(2),
-}
-
-
-@_ON_PYTHON
-@pytest.mark.parametrize(
-    ("updater_kind", "mode"), _MODES, ids=[f"{u}-{m}" for u, m in _MODES]
-)
-def test_a_package_json_read_for_its_name_is_not_read_again_for_its_exports(
-    temp_repo: Path, monkeypatch: pytest.MonkeyPatch, updater_kind: str, mode: str
-) -> None:
-    # Renaming package `b` reads every package.json again. Package `a`'s was
-    # read for its name and then again for its `exports`, and the second
-    # read failing for a moment read as a manifest declaring none: `main.ts`
-    # took the conventional `src/index.ts` under a hash that called it
-    # current, with nothing marked for the next sync. The one read serves
-    # both (#3985 review).
-    root = temp_repo / "proj"
-    files = dict(_EXPORTING_PAIR)
-    _materialise(root, {**files, "packages/b/package.json": _json({"name": "@acme/b"})})
-    store = _StatefulIngestor()
-    held = _updater(store, root)
-    held.run(force=True)
-    renamed = _json({"name": "@acme/renamed"})
-    _write_after_cache(root, "packages/b/package.json", renamed)
-    updater = held if updater_kind == "held" else _updater(store, root)
-
-    with monkeypatch.context() as patch:
-        _unreadable_once_listed(patch, root / "packages/a/package.json")
         _sync(lambda: updater, mode, "packages/b/package.json", deleted=False)
 
     updater.run(force=False)

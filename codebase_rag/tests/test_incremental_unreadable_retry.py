@@ -379,17 +379,19 @@ def test_read_error_after_rust_hash_keeps_old_definitions_and_retries(
     target.write_text("def new_name():\n    return 3\n", encoding="utf-8")
     os.utime(target, (cache_mtime + 1, cache_mtime + 1))
 
-    real_read_bytes = Path.read_bytes
+    real_read_bytes = gu.read_checkout_bytes
 
-    def flaky_read_bytes(self: Path) -> bytes:
-        if self == target:
-            raise PermissionError(errno.EACCES, "transient read error", str(self))
-        return real_read_bytes(self)
+    def flaky_read_bytes(
+        read_root: Path, path: Path | str, *args: object, **kwargs: object
+    ) -> bytes:
+        if Path(path) == target:
+            raise PermissionError(errno.EACCES, "transient read error", str(path))
+        return real_read_bytes(read_root, path, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(Path, "read_bytes", flaky_read_bytes)
+    monkeypatch.setattr(gu, "read_checkout_bytes", flaky_read_bytes)
     failed_run = _updater(root, store)
     failed_run.run()
-    monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
+    monkeypatch.setattr(gu, "read_checkout_bytes", real_read_bytes)
 
     assert "pkg/b.py" not in failed_run._reparsed_file_keys
     assert ("Function", f"{project}.pkg.b.old_name") in store.nodes
@@ -427,19 +429,21 @@ def test_published_hash_matches_the_bytes_parsed_after_rust_hash(
     os.utime(target, (cache_mtime + 1, cache_mtime + 1))
 
     v3 = b"def v3():\n    return 3\n"
-    real_read_bytes = Path.read_bytes
+    real_read_bytes = gu.read_checkout_bytes
     rewritten = False
 
-    def racing_read_bytes(self: Path) -> bytes:
+    def racing_read_bytes(
+        read_root: Path, path: Path | str, *args: object, **kwargs: object
+    ) -> bytes:
         nonlocal rewritten
-        if self == target and not rewritten:
+        if Path(path) == target and not rewritten:
             rewritten = True
             target.write_bytes(v3)
-        return real_read_bytes(self)
+        return real_read_bytes(read_root, path, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(Path, "read_bytes", racing_read_bytes)
+    monkeypatch.setattr(gu, "read_checkout_bytes", racing_read_bytes)
     _updater(root, store).run()
-    monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
+    monkeypatch.setattr(gu, "read_checkout_bytes", real_read_bytes)
 
     assert ("Function", f"{project}.b.v3") in store.nodes
     assert ("Function", f"{project}.b.v2") not in store.nodes

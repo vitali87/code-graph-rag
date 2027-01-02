@@ -2019,7 +2019,7 @@ def _resolve_method_name(
 
         return dart_get_name(method_node) or None
     if language in cs.JS_TS_LANGUAGES:
-        from .js_ts.utils import arrow_binding_name, named_expression_binding
+        from .js_bindings import arrow_binding_name, named_expression_binding
 
         # Use the same bindings as the call pass, including field initializers.
         if bound := named_expression_binding(method_node) or arrow_binding_name(
@@ -2530,6 +2530,7 @@ def ingest_method(
     )
     if _named_by_its_bare_name(method_node, language):
         simple_name_lookup[method_name].add(method_qn)
+        function_registry.invalidate_name(method_name)
 
     # A container that may never register (a Rust impl on a primitive type)
     # defers so the edge is verified once every pass has run, falling back
@@ -2557,122 +2558,6 @@ def ingest_method(
         (cs.NodeLabel.METHOD, cs.KEY_QUALIFIED_NAME, method_qn),
     )
     return method_qn
-
-
-def module_function_props(
-    function_qn: str,
-    function_name: str,
-    function_node: ASTNode,
-    docstring: str | None,
-    file_path: Path | None,
-    repo_path: Path | None,
-) -> PropertyDict:
-    """Standard Function node properties for module-scoped JS/TS functions."""
-    # Lazy import: export_detection reaches back into this module through
-    # cpp.utils, so a top-level import would be circular.
-    from . import export_detection
-
-    props: PropertyDict = {
-        cs.KEY_QUALIFIED_NAME: function_qn,
-        cs.KEY_NAME: function_name,
-        cs.KEY_MODIFIERS: [],
-        cs.KEY_DECORATORS: [],
-        cs.KEY_START_LINE: function_node.start_point[0] + 1,
-        cs.KEY_START_COL: function_node.start_point[1],
-        cs.KEY_NAME_START_LINE: _member_name_start_point(function_node)[0],
-        cs.KEY_NAME_START_COL: _member_name_start_point(function_node)[1],
-        cs.KEY_END_LINE: function_node.end_point[0] + 1,
-        cs.KEY_DOCSTRING: docstring,
-        # JS/TS only (per this helper's contract), so the JS branch of the
-        # language dispatch applies regardless of which of the two it is.
-        cs.KEY_IS_EXPORTED: export_detection.is_exported(
-            function_node, function_name, cs.SupportedLanguage.JS
-        ),
-    }
-    if file_path is not None and repo_path is not None:
-        props[cs.KEY_PATH] = cached_relative_path(file_path, repo_path).as_posix()
-        props[cs.KEY_ABSOLUTE_PATH] = cached_resolve_posix(file_path)
-    # Local import: positional_params imports this module for its decoder.
-    # One reader serves both grammars, whose parameter node types differ.
-    from .positional_params import declared_positional_params
-
-    declared = declared_positional_params(function_node, cs.SupportedLanguage.JS)
-    if declared is not None:
-        props[cs.KEY_POSITIONAL_PARAMS] = declared
-    props.update(fingerprint_props(function_node))
-    props.update(anchor_hash_props(function_node))
-    return props
-
-
-def ingest_exported_function(
-    function_node: ASTNode,
-    function_name: str,
-    module_qn: str,
-    export_type: str,
-    ingestor: IngestorProtocol,
-    function_registry: FunctionRegistryTrieProtocol,
-    simple_name_lookup: SimpleNameLookup,
-    get_docstring_func: Callable[[ASTNode, cs.SupportedLanguage], str | None],
-    language: cs.SupportedLanguage,
-    is_export_inside_function_func: Callable[[ASTNode], bool],
-    file_path: Path | None,
-    repo_path: Path | None,
-) -> str | None:
-    # Returns the registered qn (None when skipped) so the caller can claim
-    # the function node's span against later registration passes.
-    if is_export_inside_function_func(function_node):
-        return None
-
-    function_qn = f"{module_qn}.{function_name}"
-    # The definition pass already ingests an exported function / const-arrow at
-    # its natural qn. Re-registering here would collide and mint a spurious
-    # `qn@line` duplicate that call resolution then binds to (mangling the callee
-    # qn). If the natural qn already exists, the node is done.
-    if function_qn in function_registry:
-        return None
-    # Same for a nested export (TS namespace / module block): the main pass
-    # already ingested it under its nested qn (e.g. lib.geo.helper), so a
-    # module-level re-ingest would mint a phantom duplicate plus a spurious
-    # Module-DEFINES edge. Walk ancestors rather than matching simple names, since
-    # a top-level export may share a name with an unrelated method in the module.
-    current = function_node.parent
-    while current is not None:
-        if current.type in (cs.TS_INTERNAL_MODULE, cs.TS_MODULE):
-            return None
-        current = current.parent
-    # No variant is reachable here while the guard above returns early on any
-    # qn already registered; the span is passed so the call stays correct if
-    # that guard moves.
-    function_qn = function_registry.register_unique_qn(
-        function_qn, function_node.start_point[0] + 1, function_node.start_point[1]
-    )
-
-    function_props = module_function_props(
-        function_qn,
-        function_name,
-        function_node,
-        get_docstring_func(function_node, language),
-        file_path,
-        repo_path,
-    )
-    function_props[cs.KEY_IS_EXPORTED] = True
-
-    logger.debug(f"  Found {export_type}: {function_name} (qn: {function_qn})")
-    ingestor.ensure_node_batch(cs.NodeLabel.FUNCTION, function_props)
-    emit_endpoints(
-        ingestor,
-        cs.NodeLabel.FUNCTION,
-        function_qn,
-        function_props.get(cs.KEY_DECORATORS),
-    )
-    function_registry[function_qn] = NodeType.FUNCTION
-    simple_name_lookup[function_name].add(function_qn)
-    ingestor.ensure_relationship_batch(
-        (cs.NodeLabel.MODULE, cs.KEY_QUALIFIED_NAME, module_qn),
-        cs.RelationshipType.DEFINES,
-        (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, function_qn),
-    )
-    return function_qn
 
 
 def is_method_node(func_node: ASTNode, lang_config: LanguageSpec) -> bool:
