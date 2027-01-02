@@ -147,17 +147,18 @@ class Outliner:
 
     def _blocks(self, node: ast.stmt) -> Outline:
         """The blocks of a compound statement, and what its header holds."""
+        header: Outline
+        blocks: list[Outline] = []
         match node:
             case ast.If(test=test) | ast.While(test=test):
                 header = self._held([test])
+                blocks += map(self._body, (node.body, node.orelse))
             case ast.For() | ast.AsyncFor():
                 header = self._held([node.target, node.iter])
+                blocks += map(self._body, (node.body, node.orelse))
             case ast.Try() | ast.TryStar():
                 header = tuple(map(self._handler, node.handlers))
-                return (
-                    header,
-                    *map(self._body, (node.body, node.orelse, node.finalbody)),
-                )
+                blocks += map(self._body, (node.body, node.orelse, node.finalbody))
             case ast.With() | ast.AsyncWith():
                 header = tuple(
                     (
@@ -166,28 +167,26 @@ class Outliner:
                     )
                     for item in node.items
                 )
-                return (header, self._body(node.body))
+                blocks.append(self._body(node.body))
             case ast.Match():
-                return (self._held([node.subject]), *map(self._case, node.cases))
+                header = self._held([node.subject])
+                blocks += map(self._case, node.cases)
             case _:
-                return (self._held(ast.iter_child_nodes(node)),)
-        return (header, self._body(node.body), self._body(node.orelse))
+                header = self._held(ast.iter_child_nodes(node))
+        return header, tuple(blocks)
 
     def _statement(self, node: ast.stmt) -> Outline:
-        kind = _kind(node)
+        written: Outline
         match node:
             case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
                 return self._scope(node)
-            case ast.Import() | ast.ImportFrom():
-                names = tuple((part.name, part.asname or None) for part in node.names)
-                source = (
-                    (node.module, node.level)
-                    if isinstance(node, ast.ImportFrom)
-                    else ()
-                )
-                return (kind, self._at(node), names, source)
+            case ast.Import(names=parts):
+                written = tuple((part.name, part.asname or None) for part in parts)
+            case ast.ImportFrom(names=parts):
+                names = ((part.name, part.asname or None) for part in parts)
+                written = (node.module, node.level, *names)
             case ast.Global(names=names) | ast.Nonlocal(names=names):
-                return (kind, self._at(node), tuple(names))
+                written = tuple(names)
             case ast.Assign(targets=targets) | ast.Delete(targets=targets):
                 written = _names(targets)
             case ast.AugAssign(target=target):
@@ -198,4 +197,4 @@ class Outliner:
                 written = _names([name])
             case _:
                 written = ()
-        return (kind, self._at(node), written, self._blocks(node))
+        return _kind(node), self._at(node), written, self._blocks(node)

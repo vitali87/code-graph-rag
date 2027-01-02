@@ -34,7 +34,8 @@ MOST_NESTED = 100
 
 # The form PEP 3131 brings every name to.
 _NAMES_NORMAL_FORM = "NFKC"
-_WORD_BEYOND_ASCII = re.compile(r"[A-Za-z0-9_]*[^\x00-\x7f][^\x00-/:-@\[-^`{-\x7f]*")
+# A run of ASCII's word characters and of anything beyond ASCII.
+_WORD = re.compile(r"[^\x00-/:-@\[-^`{-\x7f]+")
 
 
 class Held(ast.expr):
@@ -629,8 +630,10 @@ def _as_written(view: bytes) -> str | None:
     if text.isascii() or unicodedata.is_normalized(_NAMES_NORMAL_FORM, text):
         return text
     renamed = any(
-        word.isidentifier() and not unicodedata.is_normalized(_NAMES_NORMAL_FORM, word)
-        for word in _WORD_BEYOND_ASCII.findall(text)
+        not word.isascii()
+        and word.isidentifier()
+        and not unicodedata.is_normalized(_NAMES_NORMAL_FORM, word)
+        for word in _WORD.findall(text)
     )
     return None if renamed else text
 

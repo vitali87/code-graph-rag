@@ -540,7 +540,7 @@ class TestTheMeaningsArePythons:
             f"d{index:02d}.py": f"from one import run, stop\n{_DEEP[deep]}"
             for index in range(_POOLED)
         }
-        repo = written_repo(tmp_path / "repo", _LIB | files)
+        repo = written_repo(tmp_path / "repo", {**_LIB, **files})
 
         assert _assert_same(Named(repo, tmp_path)).bound >= _POOLED
 
