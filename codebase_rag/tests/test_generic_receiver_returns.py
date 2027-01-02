@@ -1,6 +1,5 @@
 """Substitute class type arguments at the call site, not on the declaration (#3151)."""
 
-import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -10,6 +9,7 @@ from codebase_rag import constants as cs
 from codebase_rag import graph_updater as gu
 from codebase_rag.parsers import receiver_scopes
 from codebase_rag.tests.test_rename_op import _index, _write
+from codebase_rag.tests.time_bounds import cpu_time
 
 SOURCES = {
     "demo.ts": """class Widget { render(): string {return "w";} }
@@ -438,6 +438,6 @@ def test_a_nested_class_has_its_own_returns(
 
 def test_a_long_base_name_is_read_once() -> None:
     header = "A" * 200_000
-    started = time.process_time()
-    assert list(receiver_scopes.applied(f"({header}, {header}<")) == []
-    assert time.process_time() - started < 5
+    with cpu_time() as spent:
+        assert list(receiver_scopes.applied(f"({header}, {header}<")) == []
+        assert spent() < 5

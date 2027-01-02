@@ -23,13 +23,10 @@ from codebase_rag import constants as cs
 from codebase_rag.function_registry import FunctionRegistryTrie
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.js_ts.commonjs_exports import (
-    commonjs_export_bindings,
-    is_commonjs_module,
-)
-from codebase_rag.parsers.js_ts.reexports import JsExport, follow_js_reexports
+from codebase_rag.parsers.js_exports import JsExport, follow_js_reexports
 from codebase_rag.parsers.utils import follow_reexports
 from codebase_rag.types_defs import NodeType, PropertyDict, PropertyValue
+from codebase_rag.utils.js_ts_ast import is_commonjs
 
 _PROJECT = "proj"
 _PREFIX = f"{_PROJECT}{cs.SEPARATOR_DOT}"
@@ -444,13 +441,8 @@ def test_opaque_and_typescript_commonjs_barrels(tmp_path: Path) -> None:
     assert "svc.Svc.go" not in _exact_calls(es_mixed, "user.use")
 
 
-_PUBLISHED_HEADER = "const { A, B, C, a, b, h, p, r, x, y, S } = require('./m');\n"
-
-
-def test_commonjs_module_and_binding_analysis_matrix() -> None:
-    parser = load_parsers()[0][cs.SupportedLanguage.TS]
-
-    cjs_cases = [
+def test_which_sources_the_edit_tools_read_as_commonjs() -> None:
+    cases = [
         ("module.exports = { Svc }\n", True),
         ("exports.Svc = Svc\n", True),
         ("Object.assign(module.exports, { Svc })\n", True),
@@ -464,49 +456,8 @@ def test_commonjs_module_and_binding_analysis_matrix() -> None:
         ("export const v = 1\nmodule.exports = {}\n", False),
         ("export { type T, U }\nmodule.exports = {}\n", False),
     ]
-    for source, expected in cjs_cases:
-        assert (
-            is_commonjs_module(parser.parse(source.encode()).root_node) is expected
-        ), source
-
-    binding_cases = [
-        ("module.exports = { A, B: x, 'C': y }\n", {"A": "A", "B": "x", "C": "y"}),
-        ("exports.X = y\n", {"X": "y"}),
-        (
-            "Object.assign(module.exports, { A, B: x }, { C })\n",
-            {"A": "A", "B": "x", "C": "C"},
-        ),
-        ("module.exports = require('./x')\n", {}),
-        ("exports.Hidden = h\nmodule.exports = { A }\n", {"A": "A"}),
-        ("module.exports = {}\nexports = module.exports\nexports.A = a\n", {"A": "a"}),
-        ("exports = {}\nexports.X = x\n", {}),
-        ("(function (S) { exports.P = S })(o)\n", {}),
-        ("(() => { { const S = 0 } exports.P = S })()\n", {"P": "S"}),
-        ("exports.A = a\nif (ok) { exports.B = b }\n", {}),
-        ("exports.A = a\ndelete exports.A\n", {}),
-        ("exports.A = a\nif (require.main === module) { a() }\n", {"A": "a"}),
-    ]
-    for source, expected in binding_cases:
-        root = parser.parse((_PUBLISHED_HEADER + source).encode()).root_node
-        found = commonjs_export_bindings(root)
-        assert {name: b.binding for name, b in found.items()} == expected, source
-
-    certainty_cases = [
-        ("const { K } = require('./k')\nexports.P = K\n", {"P": ("K", True)}),
-        ("class K {}\nexports.P = K\n", {"P": ("K", False)}),
-        (
-            "class K {}\nfunction later() { const { K } = require('./o') }\n"
-            "module.exports = { P: K }\n",
-            {},
-        ),
-        ("var K = 1\nvar K = 2\nexports.P = K\n", {}),
-        ("exports.P = undeclared\n", {}),
-    ]
-    for source, expected in certainty_cases:
-        found = commonjs_export_bindings(parser.parse(source.encode()).root_node)
-        assert {
-            name: (b.binding, b.imported) for name, b in found.items()
-        } == expected, source
+    for source, expected in cases:
+        assert is_commonjs(source, cs.SupportedLanguage.TS) is expected, source
 
 
 # --- a module reached by two star paths is walked on each ------------------

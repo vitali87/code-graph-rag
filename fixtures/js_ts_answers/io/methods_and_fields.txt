@@ -1,0 +1,66 @@
+definition	demo.store.Store	{"label":"Class"}
+definition	demo.store.Store.open	{"label":"Method"}
+definition	demo.store.Store.put	{"label":"Method"}
+definition	demo.store.Store.read	{"label":"Method"}
+definition	demo.store.Store.swap	{"label":"Method"}
+definition	demo.store.use	{"label":"Function"}
+imports	demo.store	{"writeFileSync":"fs.writeFileSync"}
+js_export	demo.store	{"binding":"demo.store.Store","kind":"local","name":"Store"}
+js_export	demo.store	{"binding":"demo.store.use","kind":"local","name":"use"}
+module	demo.store	{"language":"typescript","path":"store.ts"}
+simple_name	Store	["demo.store.Store"]
+simple_name	open	["demo.store.Store.open"]
+simple_name	put	["demo.store.Store.put"]
+simple_name	read	["demo.store.Store.read"]
+simple_name	swap	["demo.store.Store.swap"]
+simple_name	use	["demo.store.use"]
+E	CALLS	Class	"demo.store.Store"	Method	"demo.store.Store.read"	{"arg_count":0,"col":14,"end_col":20,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.store.use"	Method	"demo.store.Store.put"	{"arg_count":1,"col":8,"end_col":25,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
+E	CALLS	Function	"demo.store.use"	Method	"demo.store.Store.swap"	{"arg_count":0,"col":18,"end_col":24,"end_line":12,"kwarg_names":[],"line":12,"resolution":"exact"}
+E	CALLS	Method	"demo.store.Store.swap"	Method	"demo.store.Store.put"	{"arg_count":1,"col":41,"end_col":49,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CALLS	Method	"demo.store.Store.swap"	Method	"demo.store.Store.read"	{"arg_count":0,"col":28,"end_col":34,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CALLS	Module	"demo.store"	Method	"demo.store.Store.open"	{"arg_count":1,"col":23,"end_col":46,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.store"	{}
+E	DEFINES	Module	"demo.store"	Class	"demo.store.Store"	{}
+E	DEFINES	Module	"demo.store"	Function	"demo.store.use"	{}
+E	DEFINES_METHOD	Class	"demo.store.Store"	Method	"demo.store.Store.open"	{}
+E	DEFINES_METHOD	Class	"demo.store.Store"	Method	"demo.store.Store.put"	{}
+E	DEFINES_METHOD	Class	"demo.store.Store"	Method	"demo.store.Store.read"	{}
+E	DEFINES_METHOD	Class	"demo.store.Store"	Method	"demo.store.Store.swap"	{}
+E	FLOWS_TO	Function	"demo.store.use"	Method	"demo.store.Store.put"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Method	"demo.store.Store.read"	Method	"demo.store.Store.swap"	{"kind":"return","via":"return"}
+E	FLOWS_TO	Method	"demo.store.Store.swap"	Function	"demo.store.use"	{"kind":"return","via":"return"}
+E	FLOWS_TO	Method	"demo.store.Store.swap"	Method	"demo.store.Store.put"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Module	"demo.store"	Method	"demo.store.Store.open"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Resource	"resource::ENV::FIRST"	Resource	"resource::STDOUT::<dynamic>"	{"kind":"resource","scope":"demo.store","through":["demo.store.Store.open"]}
+E	FLOWS_TO	Resource	"resource::ENV::HELD"	Resource	"resource::FILE::store.txt"	{"kind":"resource","scope":"demo.store.Store.swap","through":["demo.store.Store.put","demo.store.Store.read"]}
+E	FLOWS_TO	Resource	"resource::ENV::HELD"	Resource	"resource::FILE::store.txt"	{"kind":"resource","scope":"demo.store.use","through":["demo.store.Store.put","demo.store.Store.read","demo.store.Store.swap"]}
+E	HAS_FIELD	Class	"demo.store.Store"	Field	"demo.store.Store.first"	{}
+E	HAS_FIELD	Class	"demo.store.Store"	Field	"demo.store.Store.held"	{}
+E	HAS_PARAMETER	Method	"demo.store.Store.open"	Parameter	"demo.store.Store.open.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.store.Store.put"	Parameter	"demo.store.Store.put.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.store"	CodeSmell	"demo.store.5.22.console_log"	{}
+E	IMPORTS	Module	"demo.store"	ExternalModule	"fs"	{"alias":"writeFileSync","col":0,"end_col":35,"end_line":1,"imported_name":"writeFileSync","line":1}
+E	INSTANTIATES	Function	"demo.store.use"	Class	"demo.store.Store"	{"arg_count":0,"col":16,"end_col":27,"end_line":11,"kwarg_names":[],"line":11,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.store.Store.open"	Class	"demo.store.Store"	{"arg_count":0,"col":48,"end_col":59,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	READS_FROM	Method	"demo.store.Store.read"	Resource	"resource::ENV::HELD"	{}
+E	READS_FROM	Module	"demo.store"	Resource	"resource::ENV::FIRST"	{}
+E	WRITES_TO	Method	"demo.store.Store.open"	Resource	"resource::STDOUT::<dynamic>"	{}
+E	WRITES_TO	Method	"demo.store.Store.put"	Resource	"resource::FILE::store.txt"	{}
+N	Class	"demo.store.Store"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:f770c03f720d51c3f42ccde94db6972c39e905285e4efd9d54f574c5b723c433","decorators":[],"end_line":9,"is_exported":true,"modifiers":["export"],"name":"Store","path":"store.ts","start_col":7,"start_line":2}
+N	CodeSmell	"demo.store.5.22.console_log"	{"end_line":5,"message":"Leftover console.log","name":"console_log","path":"store.ts","snippet":"console.log(name)","start_line":5}
+N	ExternalModule	"fs"	{"name":"fs","path":"fs"}
+N	Field	"demo.store.Store.first"	{"absolute_path":"<root>/store.ts","is_static":true,"modifiers":["static"],"name":"first","path":"store.ts","start_col":9,"start_line":4}
+N	Field	"demo.store.Store.held"	{"absolute_path":"<root>/store.ts","is_static":false,"modifiers":[],"name":"held","path":"store.ts","start_col":2,"start_line":3}
+N	Function	"demo.store.use"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:f53445930ac801db3a5deb8915cd4590d4bc60bb100e6d914fc80d3f72093b28","ast_branch_fingerprints":["4e83905f77469077","5849e05978574e08"],"ast_fingerprint":"d988f32dcec4cf9e","ast_fingerprint_nodes":21,"decorators":[],"end_line":13,"is_exported":true,"modifiers":["export"],"name":"use","name_start_col":16,"name_start_line":10,"param_types":[],"path":"store.ts","positional_params":[],"start_col":7,"start_line":10}
+N	Method	"demo.store.Store.open"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:718610adbe4200becbd13c6a007c5f9c5595a726e3740558bd8f60fdad24866d","ast_branch_fingerprints":["50ddb105df24a34e","7c5c13caccc68ab8"],"ast_fingerprint":"2253c57747095ad6","ast_fingerprint_nodes":14,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["static"],"name":"open","name_start_col":9,"name_start_line":5,"param_types":[""],"path":"store.ts","positional_params":["name"],"start_col":2,"start_line":5}
+N	Method	"demo.store.Store.put"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:43531354d3ff6937b79383ce3df07dcddbb304c3c2c67cbc6294e1ff5ade1d3e","ast_branch_fingerprints":["c917fd848710e6ff"],"ast_fingerprint":"69dc929176aa159f","ast_fingerprint_nodes":7,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"put","name_start_col":2,"name_start_line":7,"param_types":[""],"path":"store.ts","positional_params":["value"],"start_col":2,"start_line":7}
+N	Method	"demo.store.Store.read"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:eb0892d385f1ea09cd4d3166496b2f5ad75d8bd3ae8bb0b30daec5159bd7299d","ast_branch_fingerprints":["b0afc1302cc6b17d"],"ast_fingerprint":"67c1428966066e6e","ast_fingerprint_nodes":8,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"read","name_start_col":2,"name_start_line":6,"param_types":[],"path":"store.ts","positional_params":[],"start_col":2,"start_line":6}
+N	Method	"demo.store.Store.swap"	{"absolute_path":"<root>/store.ts","anchor_hash":"ah1:04add38439a26c6e09f9e0761451dff79ae2a79d92b1a1019aaacb1f3e2c0925","ast_branch_fingerprints":["41fba9991993a7b7","9ae2a8ca57f18858"],"ast_fingerprint":"144e97f3856aab4b","ast_fingerprint_nodes":21,"decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"swap","name_start_col":2,"name_start_line":8,"param_types":[],"path":"store.ts","positional_params":[],"start_col":2,"start_line":8}
+N	Module	"demo.store"	{"absolute_path":"<root>/store.ts","flow_covered":true,"interface_fingerprint":"f0648590ff66791a39e78b2ee9c97cdb9e98f2e008cbb22ba2339d09212b1bb0","name":"store.ts","path":"store.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.store.Store.open.0"	{"absolute_path":"<root>/store.ts","has_default":false,"index":0,"is_variadic":false,"name":"name","path":"store.ts","start_col":14,"start_line":5}
+N	Parameter	"demo.store.Store.put.0"	{"absolute_path":"<root>/store.ts","has_default":false,"index":0,"is_variadic":false,"name":"value","path":"store.ts","start_col":6,"start_line":7}
+N	Resource	"resource::ENV::FIRST"	{"kind":"ENV","name":"FIRST"}
+N	Resource	"resource::ENV::HELD"	{"kind":"ENV","name":"HELD"}
+N	Resource	"resource::FILE::store.txt"	{"kind":"FILE","name":"store.txt"}
+N	Resource	"resource::STDOUT::<dynamic>"	{"kind":"STDOUT","name":"<dynamic>"}

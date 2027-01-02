@@ -20,6 +20,7 @@
   {"name": "context", "cli": ["context", "itsdangerous.src.itsdangerous.signer.Signer.sign", "--budget", "1500", "--project", "itsdangerous", "--repo-path", "<root>"]},
   {"name": "mcp-tools-list", "tool": "tools/list"},
   {"name": "mcp-list-projects", "tool": "list_projects"},
+  {"name": "mcp-indexing-status", "tool": "indexing_status"},
   {"name": "mcp-callers", "tool": "callers", "arguments": {"qualified_name": "itsdangerous.src.itsdangerous.encoding.want_bytes"}},
   {"name": "mcp-callers-depth-2", "tool": "callers", "arguments": {"qualified_name": "itsdangerous.src.itsdangerous.signer.Signer.get_signature", "depth": 2, "project": "itsdangerous"}},
   {"name": "mcp-callers-short-name", "tool": "callers", "arguments": {"qualified_name": "base64_encode"}},

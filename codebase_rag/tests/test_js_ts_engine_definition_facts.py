@@ -1,37 +1,36 @@
-"""JS/TS's type facts, IMPORTS entries, parameters, fields and enum variants
-taken from the Rust engine in place of Python's.
+"""JavaScript's and TypeScript's type facts, IMPORTS entries, parameters, fields
+and enum variants, which a run takes from the engine.
 
-docs/reports/PHASE4_JSTS.md, step 4c, as #3974 does for Go: where the family
-runs on Rust, besides each definition's node and what contains it, the
-engine reads what pass 2 hands on of each JS/TS file it re-parses. Its rows
-hold, when the run's capture groups ask for them, each function's and
-method's Parameter nodes, each class's and interface's Field nodes and each
-TypeScript enum's EnumVariant nodes, with what declares each; and each file
-carries what its pass 2 queues for the passes after stage 6: each function's
-and method's type facts with the masked spans of its annotations, which the
-type pass turns into RETURNS and ACCEPTS edges, each parameter's and field's
-declared type, which the OF_TYPE pass resolves, and its IMPORTS entries with
-their sites, which the flush writes (`js_ts_engine.JsTsDefinitionRows`). The
-run keeps each file's place in its lists as pass 2 comes to it, which parses
-no JS/TS file, and puts the engine's there (`go_engine.GoFactsGate`, the gate
-Go's go through, released once for both families).
+docs/reports/PHASE4_JSTS.md, step 4c, as #3974 does for Go: besides each
+definition's node and what contains it, the engine reads what the passes after
+stage 6 need of each JS/TS file a run re-parses. Its rows hold, when the run's
+capture groups ask for them, each function's and method's Parameter nodes,
+each class's and interface's Field nodes and each TypeScript enum's
+EnumVariant nodes, with what declares each; and each file carries what is
+queued for those passes: each function's and method's type facts with the
+masked spans of its annotations, which the type pass turns into RETURNS and
+ACCEPTS edges, each parameter's and field's declared type, which the OF_TYPE
+pass resolves, and its IMPORTS entries with their sites, which the flush
+writes (`JsTsFileRows`). The run keeps each file's place in its lists as pass
+2 comes to it, which parses no JS/TS file, and puts the engine's there
+(`go_engine.GoFactsGate`, the gate Go's go through, released once for both
+families).
 
-`test_js_ts_engine_definition_props.py` holds each file's facts and members
-to what its pass 2 queued and wrote, entry for entry and key for key, on
-every corpus. These tests hold the run's lists, when the shared passes read
-them, to those of the same run on Python, entry for entry and in order,
-other languages' entries around JS/TS's included: fresh, on a sync and on a
-re-ingest, with the member groups on and off, and with Go's on the engine
-beside them. Pass 2 queues none of its own; a file edited while the run goes
-on hands on what the run read of it, and one made then binds no import; a run
-stopped before stage 6 puts them there on its way out; and the facts carry
-the graph's names.
+What the edges say is held by the recorded answers (`js_ts_recorded.py`).
+These tests hold that the entries stand at their files' places in the walk,
+around other languages' own, and that a sync and a re-ingest leave the graph a
+fresh index writes, with the member groups on and off, and with Go's beside
+them. Pass 2 queues none of its own; a file edited while the run goes on hands
+on what the run read of it, and one made then binds no import; a run stopped
+before stage 6 puts them there on its way out; and the facts carry the graph's
+names.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import ExitStack, contextmanager
+from itertools import groupby
 from pathlib import Path
 from typing import NamedTuple
 
@@ -45,28 +44,26 @@ from codebase_rag import (
     graph_updater,
     js_ts_engine,
 )
+from codebase_rag.canonical_graph import difference
 from codebase_rag.capture import CaptureSelection, resolve_capture
 from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.index_engine import parse_index_engine
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers import type_facts
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.field_nodes import PendingFieldType
 from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.parsers.parameter_nodes import PendingParameterType
-from codebase_rag.tests.js_ts_calls_harness import SELECTION
+from codebase_rag.tests.js_ts_calls_harness import JsTsRows, written_repo
 from codebase_rag.tests.test_go_engine_incremental import (
     Synced,
-    _assert_engines_agree,
-    _assert_same,
+    _assert_fresh,
 )
-from codebase_rag.tests.test_js_ts_engine_definition_props import _repo
 from codebase_rag.types_defs import (
     DeferredImportEdge,
     GoDefinitionLink,
     GoDefinitionRow,
     GoFileProps,
-    JsTsDefinitionRows,
+    JsTsFileRows,
     PendingTypeFact,
     PropertyDict,
     PropertyValue,
@@ -127,6 +124,9 @@ _MIXED_REINGESTED = {
         "module.exports = { helper, Helper };\n"
     ),
 }
+
+
+_A_PARAMETER, _ITS_TYPE = '"demo.a.a.f.0"', '"demo.b.b.ts.B"'
 
 
 class Pending(NamedTuple):
@@ -205,29 +205,30 @@ def _js_ts_only(found: Pending) -> Pending:
     )
 
 
-def _list_differences[T](name: str, python: list[T], engine: list[T]) -> list[str]:
+def _list_differences[T](name: str, wanted: list[T], held: list[T]) -> list[str]:
     differences = [
         f"{name}[{at}]: - {expected!r}\n  + {found!r}"
-        for at, (expected, found) in enumerate(zip(python, engine, strict=False))
+        for at, (expected, found) in enumerate(zip(wanted, held, strict=False))
         if expected != found
     ]
-    if len(python) != len(engine):
-        differences.append(
-            f"{name}: {len(python)} entries - on Python, {len(engine)} + on the"
-            f" engine; past the shorter: - {python[len(engine) :][:3]!r}"
-            f" + {engine[len(python) :][:3]!r}"
-        )
+    if len(wanted) != len(held):
+        differences.append(f"{name}: - {len(wanted)} entries, + {len(held)}")
     return differences
 
 
-def _assert_same_lists(python: Pending, rust: Pending) -> None:
+def _assert_same_lists(wanted: Pending, held: Pending) -> None:
     differences: list[str] = []
-    for name, python_list, rust_list in zip(Pending._fields, python, rust, strict=True):
-        differences += _list_differences(name, python_list, rust_list)
+    for name, expected, found in zip(Pending._fields, wanted, held, strict=True):
+        differences += _list_differences(name, expected, found)
     assert not differences, (
-        f"{len(differences)} differences, - JS/TS on Python, + on the engine:\n"
+        f"{len(differences)} differences, - first, + second:\n"
         + "\n".join(differences[:_SHOWN])
     )
+
+
+def _files_in_order(facts: Iterable[PendingTypeFact]) -> list[str | None]:
+    """The files whose entries a list holds, in the order it does."""
+    return [path for path, _entries in groupby(fact.path for fact in facts)]
 
 
 def _edited(repo: Path, files: Mapping[str, str]) -> None:
@@ -246,7 +247,7 @@ class Written:
     """The engine's rows each run wrote, by the sink it wrote them to."""
 
     def __init__(self) -> None:
-        self.made: list[tuple[object, list[JsTsDefinitionRows]]] = []
+        self.made: list[tuple[object, list[JsTsFileRows]]] = []
 
     def last(self, updater: GraphUpdater | None) -> list[str]:
         """The files the last of `updater`'s runs wrote the engine's rows
@@ -262,7 +263,7 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Written:
     real = js_ts_engine.write_definition_rows
 
     def recorded(
-        found: list[JsTsDefinitionRows],
+        found: list[JsTsFileRows],
         file_props: Mapping[str, GoFileProps],
         sink: object,
     ) -> None:
@@ -279,7 +280,7 @@ class TestTheRunTakesTheEnginesFacts:
         [[], ["+parameters", "+fields", "+enum_variants", "+constants"]],
         ids=["default", "members"],
     )
-    def test_the_lists_are_pythons_fresh_on_a_sync_and_on_a_re_ingest(
+    def test_they_stand_in_walk_order_fresh_on_a_sync_and_on_a_re_ingest(
         self,
         groups: list[str],
         tmp_path: Path,
@@ -288,40 +289,45 @@ class TestTheRunTakesTheEnginesFacts:
         written: Written,
     ) -> None:
         _with_capture(monkeypatch, resolve_capture(groups))
-        repo = _repo(tmp_path / "repo", _MIXED)
+        repo = written_repo(tmp_path / "repo", _MIXED)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
-            rust = Synced(repo, tmp_path / "rust", held_open, spec=SELECTION)
-            fresh = recorder.last(rust.held)
-            assert written.last(rust.held) == [
+            synced = Synced(repo, tmp_path / "synced", held_open)
+            fresh = recorder.last(synced.held)
+            assert written.last(synced.held) == ["b/b.ts", "b/side.js", "c/c.js"]
+            assert _files_in_order(fresh.type_facts) == [
+                "a/a.py",
+                "b/b.py",
                 "b/b.ts",
                 "b/side.js",
                 "c/c.js",
+                "c/c.py",
             ]
             found = _js_ts_only(fresh)
-            assert found.type_facts
             assert found.imports
             if groups:
                 assert found.parameter_types
                 assert found.field_types
-            _assert_same_lists(recorder.last(python.held), fresh)
-            _assert_engines_agree(python, rust, fresh=True)
 
             _edited(repo, _MIXED_EDIT)
-            for synced in (python, rust):
-                synced.run()
+            synced.run()
             # And the file importing it, whose interface changed.
-            assert written.last(rust.held) == ["b/b.ts", "c/c.js"]
-            _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
-            _assert_engines_agree(python, rust)
+            assert written.last(synced.held) == ["b/b.ts", "c/c.js"]
+            assert _files_in_order(recorder.last(synced.held).type_facts) == [
+                "b/b.ts",
+                "c/c.js",
+                "c/c.py",
+            ]
+            _assert_fresh(synced, tmp_path / "fresh")
 
             _edited(repo, _MIXED_REINGESTED)
-            for synced in (python, rust):
-                synced.reingest(["c/c.js"], [])
+            synced.reingest(["c/c.js"], [])
             # And the file importing it.
-            assert written.last(rust.held) == ["b/b.ts", "c/c.js"]
-            _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
-            _assert_same(python.graph, rust.graph, "graph")
+            assert written.last(synced.held) == ["b/b.ts", "c/c.js"]
+            again = Synced(repo, tmp_path / "fresh_again")
+            # A re-ingest of any language drops the type of an unchanged
+            # file's parameter that no import names.
+            lost = f"- E\tOF_TYPE\tParameter\t{_A_PARAMETER}\tClass\t{_ITS_TYPE}\t{{}}"
+            assert difference(again.graph, synced.graph) == ([lost] if groups else [])
         if groups:
             # A same-stem file of another language keeps its extension.
             for rel_type, owner in (
@@ -329,7 +335,7 @@ class TestTheRunTakesTheEnginesFacts:
                 (cs.RelationshipType.HAS_FIELD, "demo.b.b.ts.B"),
                 (cs.RelationshipType.HAS_VARIANT, "demo.b.b.ts.Kind"),
             ):
-                assert any(rel_type in line and owner in line for line in rust.graph)
+                assert any(rel_type in line and owner in line for line in synced.graph)
 
     def test_go_and_js_ts_entries_keep_their_walk_order(
         self,
@@ -342,7 +348,7 @@ class TestTheRunTakesTheEnginesFacts:
         # before them left the lists: one release puts each back in walk
         # order, around Python's entries after them.
         _with_capture(monkeypatch, _MEMBERS)
-        repo = _repo(
+        repo = written_repo(
             tmp_path / "repo",
             {
                 "m/1.ts": "export function one(a: number): string { return ''; }\n",
@@ -356,17 +362,17 @@ class TestTheRunTakesTheEnginesFacts:
             },
         )
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
-            rust = Synced(
-                repo, tmp_path / "rust", held_open, spec=f"{L.GO}=rust,{SELECTION}"
-            )
+            synced = Synced(repo, tmp_path / "synced", held_open)
 
-            found = recorder.last(rust.held)
-            paths = [fact.path for fact in found.type_facts]
-            assert paths.index("m/1.ts") < paths.index("m/2.go")
-            assert paths.index("m/2.go") < paths.index("m/3.py")
-            _assert_same_lists(recorder.last(python.held), found)
-            _assert_engines_agree(python, rust, fresh=True)
+            found = recorder.last(synced.held)
+            assert _files_in_order(found.type_facts) == [
+                "m/1.ts",
+                "m/2.go",
+                "m/3.py",
+                "m/4.js",
+                "m/5.go",
+            ]
+            _assert_fresh(synced, tmp_path / "fresh")
 
     def test_pythons_own_never_reach_the_lists(
         self,
@@ -394,14 +400,14 @@ class TestTheRunTakesTheEnginesFacts:
 
         monkeypatch.setattr(go_engine.GoFactsGate, "holding", holding)
         _with_capture(monkeypatch, _MEMBERS)
-        repo = _repo(tmp_path / "repo", _MIXED)
-        rust = Synced(repo, tmp_path / "rust", spec=SELECTION)
+        repo = written_repo(tmp_path / "repo", _MIXED)
+        synced = Synced(repo, tmp_path / "synced")
 
         assert {batch.path for batch in held} == {
             path for path in _MIXED if _is_js_ts(path)
         }
         assert not any(any(batch.queued) for batch in held)
-        assert all(_js_ts_only(recorder.last(rust.held)))
+        assert all(_js_ts_only(recorder.last(synced.held)))
 
     def test_a_file_edited_during_the_run_keeps_its_first_text_until_read_again(
         self,
@@ -414,7 +420,7 @@ class TestTheRunTakesTheEnginesFacts:
         # rows, its facts and members are those of the bytes the run hashed,
         # and the next sync reads the file again.
         _with_capture(monkeypatch, _MEMBERS)
-        repo = _repo(
+        repo = written_repo(
             tmp_path / "repo",
             {
                 "p/a.ts": "import { T } from './b';\nexport function f(a: T): T { return a; }\n",
@@ -435,24 +441,23 @@ class TestTheRunTakesTheEnginesFacts:
         with ExitStack() as held_open:
             with monkeypatch.context() as racing:
                 racing.setattr(GraphUpdater, "_hand_back_js_ts_index", edited_first)
-                rust = Synced(repo, tmp_path / "rust", held_open, spec=SELECTION)
-            assert written.last(rust.held) == ["p/a.ts", "p/b.ts"]
-            found = _js_ts_only(recorder.last(rust.held))
+                synced = Synced(repo, tmp_path / "synced", held_open)
+            assert written.last(synced.held) == ["p/a.ts", "p/b.ts"]
+            found = _js_ts_only(recorder.last(synced.held))
             assert [fact.qualified_name for fact in found.type_facts] == [
                 f"{_PROJECT}.p.a.f"
             ]
             assert [fact.parameter_qn for fact in found.parameter_types] == [
                 f"{_PROJECT}.p.a.f.0"
             ]
-            assert any(f'"{_PROJECT}.p.a.f.0"' in line for line in rust.graph)
-            assert not any(f"{_PROJECT}.p.a.g" in line for line in rust.graph)
+            assert any(f'"{_PROJECT}.p.a.f.0"' in line for line in synced.graph)
+            assert not any(f"{_PROJECT}.p.a.g" in line for line in synced.graph)
 
-            rust.run()
+            synced.run()
 
-            assert written.last(rust.held) == ["p/a.ts"]
-            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
-            _assert_same(python.graph, rust.graph, "graph")
-            assert any(f'"{_PROJECT}.p.a.g.0"' in line for line in rust.graph)
+            assert written.last(synced.held) == ["p/a.ts"]
+            _assert_fresh(synced, tmp_path / "fresh")
+            assert any(f'"{_PROJECT}.p.a.g.0"' in line for line in synced.graph)
 
     def test_a_file_made_during_the_run_takes_no_import_from_another(
         self,
@@ -465,7 +470,7 @@ class TestTheRunTakesTheEnginesFacts:
         # the run read its files: `a/util.js`, made before the fold, is the
         # next run's to see, and the importer's IMPORTS entries are those of
         # the file the rest of the run binds the name by.
-        repo = _repo(
+        repo = written_repo(
             tmp_path / "repo",
             {
                 "a/use.js": (
@@ -487,60 +492,55 @@ class TestTheRunTakesTheEnginesFacts:
 
         monkeypatch.setattr(GraphUpdater, "_hand_back_js_ts_index", made_first)
         with ExitStack() as held_open:
-            python = Synced(repo, tmp_path / "python", held_open, spec=L.PYTHON)
-            rust = Synced(repo, tmp_path / "rust", held_open, spec=SELECTION)
+            synced = Synced(repo, tmp_path / "synced", held_open)
+            monkeypatch.undo()
 
-            assert written.last(rust.held) == ["a/use.js", "a/util/index.js"]
-            found = _js_ts_only(recorder.last(rust.held))
+            assert written.last(synced.held) == ["a/use.js", "a/util/index.js"]
+            found = _js_ts_only(recorder.last(synced.held))
             assert [entry.full_name for entry in found.imports] == [
                 f"{_PROJECT}.a.util.index"
             ]
-            _assert_same_lists(recorder.last(python.held), recorder.last(rust.held))
-            _assert_same(python.graph, rust.graph, "graph")
+            _assert_fresh(synced, tmp_path / "fresh")
 
     def test_a_run_stopped_before_the_engines_queues_them_on_its_way_out(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorder: Recorder
     ) -> None:
         # Stopped between pass 2 and stage 6, the run's lists end up holding
-        # what pass 2 queues for JS/TS, where it queues it, as with JS/TS on
-        # Python.
+        # what those of a run that goes on hold when the shared passes read
+        # them.
         held: list[Pending] = []
 
         def fail(updater: GraphUpdater) -> None:
             held.append(_js_ts_only(Pending(*updater._go_pending())))
             raise RuntimeError("stage failed")
 
-        def stopped(updater: GraphUpdater) -> Pending:
-            with pytest.raises(RuntimeError, match="stage failed"):
-                updater.run(force=True)
-            return Pending(*updater._go_pending())
-
-        monkeypatch.setattr(GraphUpdater, "_run_java_frontend", fail)
-        repo = _repo(tmp_path / "repo", _MIXED)
+        repo = written_repo(tmp_path / "repo", _MIXED)
         parsers, queries = load_parsers()
         if not cs.JS_TS_LANGUAGES <= set(parsers):
             pytest.skip("the JS/TS parsers are not available")
-        found = {
-            spec: stopped(
-                GraphUpdater(
-                    ingestor=_StatefulIngestor(),
-                    repo_path=repo,
-                    parsers=parsers,
-                    queries=queries,
-                    project_name=_PROJECT,
-                    skip_embeddings=True,
-                    state_dir=tmp_path / spec.replace(",", "_") / "state",
-                    capture=_MEMBERS,
-                    index_engine=parse_index_engine(spec),
-                )
+
+        def updater(name: str) -> GraphUpdater:
+            return GraphUpdater(
+                ingestor=_StatefulIngestor(),
+                repo_path=repo,
+                parsers=parsers,
+                queries=queries,
+                project_name=_PROJECT,
+                skip_embeddings=True,
+                state_dir=tmp_path / name / "state",
+                capture=_MEMBERS,
             )
-            for spec in (L.PYTHON, SELECTION)
-        }
+
+        gone_on = updater("gone_on")
+        gone_on.run(force=True)
+        stopped = updater("stopped")
+        monkeypatch.setattr(GraphUpdater, "_run_java_frontend", fail)
+        with pytest.raises(RuntimeError, match="stage failed"):
+            stopped.run(force=True)
 
         # Until stage 6, JS/TS's are out of the lists.
-        assert held[1] == Pending([], [], [], [])
-        assert held[0].type_facts
-        _assert_same_lists(found[L.PYTHON], found[SELECTION])
+        assert held == [Pending([], [], [], [])]
+        _assert_same_lists(recorder.last(gone_on), Pending(*stopped._go_pending()))
 
 
 class _Calls:
@@ -578,7 +578,7 @@ class TestTheWriter:
         function = (cs.NodeLabel.FUNCTION, cs.KEY_QUALIFIED_NAME, "m.F")
         parameter = (cs.NodeLabel.PARAMETER, cs.KEY_QUALIFIED_NAME, "m.F.0")
         place: PropertyDict = {cs.KEY_INDEX: 0}
-        found = JsTsDefinitionRows(
+        found = JsTsRows(
             "f.js",
             [
                 GoDefinitionRow(cs.NodeLabel.MODULE, "m", {cs.KEY_QUALIFIED_NAME: "m"}),

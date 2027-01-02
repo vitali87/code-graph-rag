@@ -1,0 +1,84 @@
+definition	demo.impl.Base	{"label":"Class"}
+definition	demo.impl.Base.go	{"label":"Method"}
+definition	demo.other.Base	{"label":"Class"}
+definition	demo.other.Base.go	{"label":"Method"}
+definition	demo.user.NsSub	{"label":"Class"}
+definition	demo.user.NsSub.run	{"label":"Method"}
+definition	demo.user.Sub	{"label":"Class"}
+definition	demo.user.Sub.run	{"label":"Method"}
+definition	demo.user.use	{"label":"Function"}
+imports	demo.a	{"*demo.mid":"demo.mid","*demo.other":"demo.other"}
+imports	demo.b	{"*demo.mid":"demo.mid"}
+imports	demo.index	{"*demo.a":"demo.a","*demo.b":"demo.b"}
+imports	demo.mid	{"*demo.impl":"demo.impl"}
+imports	demo.user	{"Base":"demo.index.Base","r":"demo.index"}
+inherits	demo.user.NsSub	["demo.impl.Base"]
+inherits	demo.user.Sub	["demo.impl.Base"]
+js_export	demo.impl	{"binding":"demo.impl.Base","kind":"local","name":"Base"}
+js_export	demo.other	{"binding":"demo.other.Base","kind":"local","name":"Base"}
+js_export	demo.user	{"binding":"demo.user.NsSub","kind":"local","name":"NsSub"}
+js_export	demo.user	{"binding":"demo.user.Sub","kind":"local","name":"Sub"}
+js_export	demo.user	{"binding":"demo.user.use","kind":"local","name":"use"}
+js_star_export	demo.a	["demo.mid","demo.other"]
+js_star_export	demo.b	["demo.mid"]
+js_star_export	demo.index	["demo.a","demo.b"]
+js_star_export	demo.mid	["demo.impl"]
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.b	{"language":"typescript","path":"b.ts"}
+module	demo.impl	{"language":"typescript","path":"impl.ts"}
+module	demo.index	{"language":"typescript","path":"index.ts"}
+module	demo.mid	{"language":"typescript","path":"mid.ts"}
+module	demo.other	{"language":"typescript","path":"other.ts"}
+module	demo.user	{"language":"typescript","path":"user.ts"}
+simple_name	Base	["demo.impl.Base","demo.other.Base"]
+simple_name	NsSub	["demo.user.NsSub"]
+simple_name	Sub	["demo.user.Sub"]
+simple_name	go	["demo.impl.Base.go","demo.other.Base.go"]
+simple_name	run	["demo.user.NsSub.run","demo.user.Sub.run"]
+simple_name	use	["demo.user.use"]
+E	CALLS	Function	"demo.user.use"	Method	"demo.impl.Base.go"	{"arg_count":0,"col":63,"end_col":67,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Method	"demo.user.NsSub.run"	Method	"demo.impl.Base.go"	{"arg_count":0,"col":64,"end_col":68,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Method	"demo.user.Sub.run"	Method	"demo.impl.Base.go"	{"arg_count":0,"col":60,"end_col":64,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.b"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.impl"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.index"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.mid"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.other"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.user"	{}
+E	DEFINES	Module	"demo.impl"	Class	"demo.impl.Base"	{}
+E	DEFINES	Module	"demo.other"	Class	"demo.other.Base"	{}
+E	DEFINES	Module	"demo.user"	Class	"demo.user.NsSub"	{}
+E	DEFINES	Module	"demo.user"	Class	"demo.user.Sub"	{}
+E	DEFINES	Module	"demo.user"	Function	"demo.user.use"	{}
+E	DEFINES_METHOD	Class	"demo.impl.Base"	Method	"demo.impl.Base.go"	{}
+E	DEFINES_METHOD	Class	"demo.other.Base"	Method	"demo.other.Base.go"	{}
+E	DEFINES_METHOD	Class	"demo.user.NsSub"	Method	"demo.user.NsSub.run"	{}
+E	DEFINES_METHOD	Class	"demo.user.Sub"	Method	"demo.user.Sub.run"	{}
+E	IMPORTS	Module	"demo.a"	Module	"demo.mid"	{"col":0,"end_col":21,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.other"	{"col":0,"end_col":23,"end_line":2,"imported_name":"*","line":2}
+E	IMPORTS	Module	"demo.b"	Module	"demo.mid"	{"col":0,"end_col":21,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.index"	Module	"demo.a"	{"col":0,"end_col":19,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.index"	Module	"demo.b"	{"col":0,"end_col":19,"end_line":2,"imported_name":"*","line":2}
+E	IMPORTS	Module	"demo.mid"	Module	"demo.impl"	{"col":0,"end_col":22,"end_line":1,"imported_name":"*","line":1}
+E	IMPORTS	Module	"demo.user"	Module	"demo.index"	{"alias":"Base","col":0,"end_col":30,"end_line":1,"imported_name":"Base","line":1}
+E	IMPORTS	Module	"demo.user"	Module	"demo.index"	{"alias":"r","col":0,"end_col":28,"end_line":2,"imported_name":"*","line":2}
+E	INHERITS	Class	"demo.user.NsSub"	Class	"demo.impl.Base"	{"base_index":0,"col":27,"end_col":33,"end_line":4,"line":4}
+E	INHERITS	Class	"demo.user.Sub"	Class	"demo.impl.Base"	{"base_index":0,"col":25,"end_col":29,"end_line":3,"line":3}
+E	INSTANTIATES	Function	"demo.user.use"	Class	"demo.impl.Base"	{"arg_count":0,"col":42,"end_col":52,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+N	Class	"demo.impl.Base"	{"absolute_path":"<root>/impl.ts","anchor_hash":"ah1:66b20d4996fc40e6482db4e4f214a886641d03c80ecd24f44266c0b5b52bba68","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Base","path":"impl.ts","start_col":7,"start_line":1}
+N	Class	"demo.other.Base"	{"absolute_path":"<root>/other.ts","anchor_hash":"ah1:66b20d4996fc40e6482db4e4f214a886641d03c80ecd24f44266c0b5b52bba68","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Base","path":"other.ts","start_col":7,"start_line":1}
+N	Class	"demo.user.NsSub"	{"absolute_path":"<root>/user.ts","anchor_hash":"ah1:a763c7132298e4da361f6466a47649978d4433c4dca34641c3db48b2e6e4f8b1","decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"NsSub","path":"user.ts","start_col":7,"start_line":4}
+N	Class	"demo.user.Sub"	{"absolute_path":"<root>/user.ts","anchor_hash":"ah1:7fd99568bec63329d2d8cbb86d4456e6087bdf1954792e4d7bd6a74cf7c78365","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"Sub","path":"user.ts","start_col":7,"start_line":3}
+N	Function	"demo.user.use"	{"absolute_path":"<root>/user.ts","anchor_hash":"ah1:b1881ce58cf834722510273655d99a63ecbec6793816de40a6fcc899860b8c4b","ast_branch_fingerprints":["5849e05978574e08","8b268d92d681086c"],"ast_fingerprint":"d17e1257f0370a63","ast_fingerprint_nodes":17,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"use","name_start_col":16,"name_start_line":5,"param_types":[],"path":"user.ts","positional_params":[],"return_type":"number","start_col":7,"start_line":5}
+N	Method	"demo.impl.Base.go"	{"absolute_path":"<root>/impl.ts","anchor_hash":"ah1:57efddcb8883225509df3ec73d0d4f8b0c0d2a8cf4667005328be003fc15c840","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"go","name_start_col":20,"name_start_line":1,"param_types":[],"path":"impl.ts","positional_params":[],"return_type":"number","start_col":20,"start_line":1}
+N	Method	"demo.other.Base.go"	{"absolute_path":"<root>/other.ts","anchor_hash":"ah1:57efddcb8883225509df3ec73d0d4f8b0c0d2a8cf4667005328be003fc15c840","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"go","name_start_col":20,"name_start_line":1,"param_types":[],"path":"other.ts","positional_params":[],"return_type":"number","start_col":20,"start_line":1}
+N	Method	"demo.user.NsSub.run"	{"absolute_path":"<root>/user.ts","anchor_hash":"ah1:bfe2d1f9521a004088b995f6fff00d43549f890f4324d6eb922960b14a92a472","ast_branch_fingerprints":["8bebb70263b21f3f"],"ast_fingerprint":"674860e1d5fe7b41","ast_fingerprint_nodes":8,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"run","name_start_col":36,"name_start_line":4,"param_types":[],"path":"user.ts","positional_params":[],"return_type":"number","start_col":36,"start_line":4}
+N	Method	"demo.user.Sub.run"	{"absolute_path":"<root>/user.ts","anchor_hash":"ah1:bfe2d1f9521a004088b995f6fff00d43549f890f4324d6eb922960b14a92a472","ast_branch_fingerprints":["8bebb70263b21f3f"],"ast_fingerprint":"674860e1d5fe7b41","ast_fingerprint_nodes":8,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"run","name_start_col":32,"name_start_line":3,"param_types":[],"path":"user.ts","positional_params":[],"return_type":"number","start_col":32,"start_line":3}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"da31ba113cd97401fa38526f5e74a6e06022f4bfd6cf09834906c300a586470a","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.b"	{"absolute_path":"<root>/b.ts","flow_covered":true,"interface_fingerprint":"78e5ef2793f00a7e9699f05fe05e0d8c727e202a3ccca134821bfd6928ff9889","name":"b.ts","path":"b.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.impl"	{"absolute_path":"<root>/impl.ts","flow_covered":true,"interface_fingerprint":"bef62154d0a5db3d251dae8d124ab4faca2251329f087194a99c509cf0801a90","name":"impl.ts","path":"impl.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.index"	{"absolute_path":"<root>/index.ts","flow_covered":true,"interface_fingerprint":"eb0ca2ef81dffb3d06012a7b5ef32aa3444dfad58741722aae985c0c7e4d7a60","name":"index.ts","path":"index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.mid"	{"absolute_path":"<root>/mid.ts","flow_covered":true,"interface_fingerprint":"f54c391637cf2a39b0bb45985c22666388dcab4b0ad3513fd8de48a5f8a39998","name":"mid.ts","path":"mid.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.other"	{"absolute_path":"<root>/other.ts","flow_covered":true,"interface_fingerprint":"bef62154d0a5db3d251dae8d124ab4faca2251329f087194a99c509cf0801a90","name":"other.ts","path":"other.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.user"	{"absolute_path":"<root>/user.ts","flow_covered":true,"interface_fingerprint":"8e42b51f0a331aeacac349db54b7f6471328068ce38faffdebb2338312a57f1a","name":"user.ts","path":"user.ts","unresolved_references":[],"unresolved_specifiers":[]}

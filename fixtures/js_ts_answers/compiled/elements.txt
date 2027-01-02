@@ -1,0 +1,27 @@
+definition	demo.a.f	{"label":"Function"}
+definition	demo.ui.Card	{"label":"Function"}
+definition	demo.ui.Row	{"label":"Function"}
+imports	demo.a	{"Card":"demo.ui.Card"}
+js_export	demo.ui	{"binding":"demo.ui.Card","kind":"local","name":"Card"}
+js_export	demo.ui	{"binding":"demo.ui.Row","kind":"local","name":"Row"}
+module	demo.a	{"language":"tsx","path":"a.tsx"}
+module	demo.ui	{"language":"tsx","path":"ui.tsx"}
+simple_name	Card	["demo.ui.Card"]
+simple_name	Row	["demo.ui.Row"]
+simple_name	f	["demo.a.f"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.ui"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.ui"	Function	"demo.ui.Card"	{}
+E	DEFINES	Module	"demo.ui"	Function	"demo.ui.Row"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.f"	{}
+E	IMPORTS	Module	"demo.a"	Module	"demo.ui"	{"alias":"Card","col":0,"end_col":28,"end_line":1,"imported_name":"Card","line":1}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.ui.Card"	{"col":30,"end_col":38,"end_line":2,"line":2,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.ui.Row"	{"col":16,"end_col":22,"end_line":2,"line":2,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.ui.Row"	{"col":38,"end_col":48,"end_line":2,"line":2,"resolution":"exact"}
+N	Constant	"demo.a.f"	{"absolute_path":"<root>/a.tsx","name":"f","path":"a.tsx","start_col":6,"start_line":2,"value":"() => <Lost><Card /><Card /><ui.Row /></Lost>"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.tsx","anchor_hash":"ah1:62c8a27c4abbf2b4553a747035625e29b0b3145c10ea079a8d2ead40ad89cfe2","ast_branch_fingerprints":[],"ast_fingerprint":"13a35208739d68a5","ast_fingerprint_nodes":23,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"f","name_start_col":10,"name_start_line":2,"param_types":[],"path":"a.tsx","positional_params":[],"start_col":10,"start_line":2}
+N	Function	"demo.ui.Card"	{"absolute_path":"<root>/ui.tsx","anchor_hash":"ah1:85068a4e15314f1b518934c3a32be413ad0a5bdd6288404220d33b49cbcc3a2c","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Card","name_start_col":16,"name_start_line":1,"param_types":[],"path":"ui.tsx","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.ui.Row"	{"absolute_path":"<root>/ui.tsx","anchor_hash":"ah1:d0063db7903dc38a6b249ec5cd0d646adc9caae9e304c8c655c5ba49f299dbb7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Row","name_start_col":16,"name_start_line":2,"param_types":[],"path":"ui.tsx","positional_params":[],"start_col":7,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.tsx","flow_covered":true,"interface_fingerprint":"db6e3d3c39bacbc2f959a08ccf01aedbb682b2e3f33307198129089eff43fd5f","name":"a.tsx","path":"a.tsx","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.ui"	{"absolute_path":"<root>/ui.tsx","flow_covered":true,"interface_fingerprint":"a14e749970abd51fdbbb4a763c7f22ba6329771036ce070518f96bfed221b543","name":"ui.tsx","path":"ui.tsx","unresolved_references":[],"unresolved_specifiers":[]}

@@ -1,0 +1,37 @@
+definition	demo.app.aliased	{"label":"Function"}
+definition	demo.app.packaged	{"label":"Function"}
+definition	demo.lib.shared.shared	{"label":"Function"}
+definition	demo.packages.acme.src.main.made	{"label":"Function"}
+imports	demo.app	{"made":"demo.packages.acme.src.main.made","shared":"demo.lib.shared.shared"}
+js_export	demo.app	{"binding":"demo.app.aliased","kind":"local","name":"aliased"}
+js_export	demo.app	{"binding":"demo.app.packaged","kind":"local","name":"packaged"}
+js_export	demo.lib.shared	{"binding":"demo.lib.shared.shared","kind":"local","name":"shared"}
+js_export	demo.packages.acme.src.main	{"binding":"demo.packages.acme.src.main.made","kind":"local","name":"made"}
+js_package	acme	{"path":"packages/acme"}
+js_package	root	{"path":"."}
+js_tsconfig	tsconfig.json	{"base_url":null,"custom_conditions":[],"order":0,"paths":[["@lib/","lib/",true]]}
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.lib.shared	{"language":"typescript","path":"lib/shared.ts"}
+module	demo.packages.acme.src.main	{"language":"typescript","path":"packages/acme/src/main.ts"}
+simple_name	aliased	["demo.app.aliased"]
+simple_name	made	["demo.packages.acme.src.main.made"]
+simple_name	packaged	["demo.app.packaged"]
+simple_name	shared	["demo.lib.shared.shared"]
+E	CALLS	Function	"demo.app.aliased"	Function	"demo.lib.shared.shared"	{"arg_count":0,"col":28,"end_col":36,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.app.packaged"	Function	"demo.packages.acme.src.main.made"	{"arg_count":0,"col":29,"end_col":35,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/lib"	Module	"demo.lib.shared"	{}
+E	CONTAINS_MODULE	Folder	"<root>/packages/acme/src"	Module	"demo.packages.acme.src.main"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	DEFINES	Module	"demo.app"	Function	"demo.app.aliased"	{}
+E	DEFINES	Module	"demo.app"	Function	"demo.app.packaged"	{}
+E	DEFINES	Module	"demo.lib.shared"	Function	"demo.lib.shared.shared"	{}
+E	DEFINES	Module	"demo.packages.acme.src.main"	Function	"demo.packages.acme.src.main.made"	{}
+E	IMPORTS	Module	"demo.app"	Module	"demo.lib.shared"	{"alias":"shared","col":0,"end_col":37,"end_line":1,"imported_name":"shared","line":1}
+E	IMPORTS	Module	"demo.app"	Module	"demo.packages.acme.src.main"	{"alias":"made","col":0,"end_col":28,"end_line":2,"imported_name":"made","line":2}
+N	Function	"demo.app.aliased"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:ef7c6ea2966b9b488e88233eb7851def28381df1cd15c09f0fdc8619c8c9f238","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"aliased","name_start_col":16,"name_start_line":3,"param_types":[],"path":"app.ts","positional_params":[],"start_col":7,"start_line":3}
+N	Function	"demo.app.packaged"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:a9ea8969e50bea010dcea4cb72155af0d0d2067896a97907ffeb947c6ecfddd7","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"packaged","name_start_col":16,"name_start_line":4,"param_types":[],"path":"app.ts","positional_params":[],"start_col":7,"start_line":4}
+N	Function	"demo.lib.shared.shared"	{"absolute_path":"<root>/lib/shared.ts","anchor_hash":"ah1:9830647917ffd581721624b82b731a10c45c74b8f54c5091408121de28908169","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"shared","name_start_col":16,"name_start_line":1,"param_types":[],"path":"lib/shared.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.packages.acme.src.main.made"	{"absolute_path":"<root>/packages/acme/src/main.ts","anchor_hash":"ah1:b40743f2680bbe7e8e2209ebb70400959e69c1c376540d10fbcc51cd78e16b9a","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"made","name_start_col":16,"name_start_line":1,"param_types":[],"path":"packages/acme/src/main.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"b85e6c6a02e08ee28703467b4974b26043690b4462d3885bdb279483eb7f63ec","name":"app.ts","path":"app.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lib.shared"	{"absolute_path":"<root>/lib/shared.ts","flow_covered":true,"interface_fingerprint":"6c97e8d2142408eb75948651cd2e0abc4892ce7df130ecb7bb136282dcc335a7","name":"shared.ts","path":"lib/shared.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.packages.acme.src.main"	{"absolute_path":"<root>/packages/acme/src/main.ts","flow_covered":true,"interface_fingerprint":"0dae4ba8cc5e9e1ad3db6297bc3be0562e6b8b3e4eb6e99d38291f4a5399b276","name":"main.ts","path":"packages/acme/src/main.ts","unresolved_references":[],"unresolved_specifiers":[]}

@@ -1,0 +1,54 @@
+definition	demo.app.A	{"label":"Class"}
+definition	demo.app.B	{"label":"Class"}
+definition	demo.app.ts.C	{"label":"Class"}
+definition	demo.util.d.ts.Greeter	{"label":"Class"}
+definition	demo.util.js.Greeter	{"label":"Class"}
+definition	demo.util.py.Greeter	{"label":"Class"}
+imports	demo.app	{"Greeter":"demo.util.js.Greeter","util":"demo.util.js"}
+imports	demo.app.ts	{"Greeter":"demo.util.js.Greeter"}
+inherits	demo.app.A	["demo.util.Greeter"]
+inherits	demo.app.B	["demo.util.js.Greeter"]
+inherits	demo.app.ts.C	["demo.util.Greeter"]
+js_export	demo.app.ts	{"binding":"demo.app.ts.C","kind":"local","name":"C"}
+js_export	demo.util.d.ts	{"binding":"demo.util.d.ts.Greeter","kind":"local","name":"Greeter"}
+js_export	demo.util.js	{"binding":"demo.util.js.Greeter","kind":"local","name":"Greeter"}
+module	demo.app	{"language":"javascript","path":"app.js"}
+module	demo.app.ts	{"language":"typescript","path":"app.ts"}
+module	demo.util.d.ts	{"language":"typescript","path":"util.d.ts"}
+module	demo.util.js	{"language":"javascript","path":"util.js"}
+module	demo.util.py	{"language":"python","path":"util.py"}
+py_runtime	demo.util.py	{"paths":[[["Greeter",null]]]}
+simple_name	A	["demo.app.A"]
+simple_name	B	["demo.app.B"]
+simple_name	C	["demo.app.ts.C"]
+simple_name	Greeter	["demo.util.d.ts.Greeter","demo.util.js.Greeter","demo.util.py.Greeter"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app.ts"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.util.d.ts"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.util.js"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.util.py"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.A"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.B"	{}
+E	DEFINES	Module	"demo.app.ts"	Class	"demo.app.ts.C"	{}
+E	DEFINES	Module	"demo.util.d.ts"	Class	"demo.util.d.ts.Greeter"	{}
+E	DEFINES	Module	"demo.util.js"	Class	"demo.util.js.Greeter"	{}
+E	DEFINES	Module	"demo.util.py"	Class	"demo.util.py.Greeter"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.Greeter"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.util"	{}
+E	IMPORTS	Module	"demo.app"	Module	"demo.util.js"	{"alias":"Greeter","col":0,"end_col":38,"end_line":1,"imported_name":"Greeter","line":1}
+E	IMPORTS	Module	"demo.app"	Module	"demo.util.js"	{"alias":"util","col":0,"end_col":31,"end_line":2,"line":2}
+E	IMPORTS	Module	"demo.app.ts"	Module	"demo.util.js"	{"alias":"Greeter","col":0,"end_col":33,"end_line":1,"imported_name":"Greeter","line":1}
+E	INHERITS	Class	"demo.app.B"	Class	"demo.util.js.Greeter"	{"base_index":0,"col":16,"end_col":28,"end_line":4,"line":4}
+N	Class	"demo.app.A"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:7681cb595662b93f32ac8f4d90b0b47c849e9cb666e1e5797ff0cc5326c01f73","decorators":[],"end_line":3,"is_exported":false,"modifiers":["extends"],"name":"A","path":"app.js","start_col":0,"start_line":3}
+N	Class	"demo.app.B"	{"absolute_path":"<root>/app.js","anchor_hash":"ah1:d7dc34617ab976602ab387d994082bafcc680602cc4a859c9205030f9cf5a88c","decorators":[],"end_line":4,"is_exported":false,"modifiers":["extends"],"name":"B","path":"app.js","start_col":0,"start_line":4}
+N	Class	"demo.app.ts.C"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:330c9521d4b0021c44d4c2323d6ae508c5e0f871a07de166819c6b9ac8e121aa","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"C","path":"app.ts","start_col":7,"start_line":2}
+N	Class	"demo.util.d.ts.Greeter"	{"absolute_path":"<root>/util.d.ts","anchor_hash":"ah1:3176d1e3a8a6a9c4cc1abe70053a3767b056855e107afb1f81903b15b50811b8","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Greeter","path":"util.d.ts","start_col":15,"start_line":1}
+N	Class	"demo.util.js.Greeter"	{"absolute_path":"<root>/util.js","anchor_hash":"ah1:9a4a54b4aeef72ae65091683ed863ff29c2cafeeed72a9fc32af7a91a220419f","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Greeter","path":"util.js","start_col":0,"start_line":1}
+N	Class	"demo.util.py.Greeter"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:4f1b5cb78552a9cdc1697e45b3dcc170e929f16f91d7b333f675d0fb7bf79360","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Greeter","path":"util.py","start_col":0,"start_line":1}
+N	Constant	"demo.app.Greeter"	{"absolute_path":"<root>/app.js","name":"Greeter","path":"app.js","start_col":8,"start_line":1}
+N	Constant	"demo.app.util"	{"absolute_path":"<root>/app.js","name":"util","path":"app.js","start_col":6,"start_line":2,"value":"require('./util')"}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.js","flow_covered":true,"interface_fingerprint":"8ac37c84fef2e8717b1e5a40f1dcd9bb1ccf2293104ed456a0adb1dd14443295","name":"app.js","path":"app.js","unresolved_references":["Greeter"],"unresolved_specifiers":[]}
+N	Module	"demo.app.ts"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"12389d2b20456a9a86641a7b1f2049c5ff4c084de83bb5ef2eeea2e6fe27d1bd","name":"app.ts","path":"app.ts","unresolved_references":["Greeter"],"unresolved_specifiers":[]}
+N	Module	"demo.util.d.ts"	{"absolute_path":"<root>/util.d.ts","flow_covered":true,"interface_fingerprint":"a980fdb46d4349df1512b1eaedb4c4ab1cbc9d3c889e15ce1b78618da087a61e","name":"util.d.ts","path":"util.d.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.util.js"	{"absolute_path":"<root>/util.js","flow_covered":true,"interface_fingerprint":"542508710a9602747995aacc390aa0b5283aae4a8864241bccd734ee7db94523","name":"util.js","path":"util.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.util.py"	{"absolute_path":"<root>/util.py","flow_covered":true,"interface_fingerprint":"ba016a6951fb5ca9783b645a42d794eb9a3d6e7b38eaa81c4c2f9d73116aac36","name":"util.py","path":"util.py","unresolved_references":[]}

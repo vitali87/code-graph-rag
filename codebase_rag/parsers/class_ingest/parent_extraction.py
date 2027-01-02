@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING
+from collections.abc import Callable
 
 from loguru import logger
 from tree_sitter import Node
@@ -15,9 +14,6 @@ from ..lean.names import lean_candidates
 from ..php.class_names import written_class_path
 from ..utils import safe_decode_text, strip_angle_type_arguments
 from .utils import find_child_by_type
-
-if TYPE_CHECKING:
-    from ..import_processor import ImportProcessor
 
 
 def _node_site(node: Node | None) -> SiteSpan | None:
@@ -221,7 +217,6 @@ def _resolve_csharp_ref(
 def extract_parent_classes_with_sites(
     class_node: Node,
     module_qn: str,
-    import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
     csharp_base_kinds: dict[str, str] | None = None,
 ) -> list[tuple[str, SiteSpan | None]]:
@@ -235,7 +230,7 @@ def extract_parent_classes_with_sites(
 
     # C# base_list (unique to C#): the base class, or an interface's base
     # interfaces, are INHERITS; the implemented interfaces are handled by
-    # extract_implemented_interfaces. Return early so the Java/TS clause
+    # extract_implemented_interfaces. Return early so the Java clause
     # walks below never touch a C# node (class_declaration is shared).
     if find_child_by_type(class_node, cs.TS_CSHARP_BASE_LIST) is not None:
         inherited, _ = split_csharp_bases_with_sites(
@@ -254,18 +249,9 @@ def extract_parent_classes_with_sites(
         _extract_python_superclasses_with_sites(class_node, module_qn, resolve_to_qn)
     )
 
-    if class_heritage_node := find_child_by_type(class_node, cs.TS_CLASS_HERITAGE):
-        parent_classes.extend(
-            _extract_js_ts_heritage_parents_with_sites(
-                class_heritage_node, module_qn, import_processor, resolve_to_qn
-            )
-        )
-
     if class_node.type == cs.TS_INTERFACE_DECLARATION:
         parent_classes.extend(
-            _extract_interface_parents_with_sites(
-                class_node, module_qn, import_processor, resolve_to_qn
-            )
+            _extract_interface_parents_with_sites(class_node, module_qn, resolve_to_qn)
         )
 
     _extend_other_language_parents(class_node, module_qn, resolve_to_qn, parent_classes)
@@ -703,250 +689,17 @@ def _resolve_python_base(
     return f"{resolve_to_qn(head, module_qn)}{sep}{tail}"
 
 
-def _extract_js_ts_heritage_parents_with_sites(
-    class_heritage_node: Node,
-    module_qn: str,
-    import_processor: ImportProcessor,
-    resolve_to_qn: Callable[[str, str], str],
-) -> list[tuple[str, SiteSpan | None]]:
-    parent_classes: list[tuple[str, SiteSpan | None]] = []
-
-    for child in class_heritage_node.children:
-        if child.type == cs.TS_EXTENDS_CLAUSE:
-            parent_classes.extend(
-                _extract_from_extends_clause_with_sites(
-                    child, module_qn, import_processor, resolve_to_qn
-                )
-            )
-            break
-        if not is_preceded_by_extends(child, class_heritage_node):
-            continue
-        if child.type in cs.JS_TS_PARENT_REF_TYPES:
-            if parent_name := safe_decode_text(child):
-                parent_classes.append(
-                    (
-                        resolve_js_ts_parent_class(
-                            parent_name, module_qn, import_processor, resolve_to_qn
-                        ),
-                        _node_site(child),
-                    )
-                )
-        elif child.type == cs.TS_CALL_EXPRESSION:
-            parent_classes.extend(
-                _extract_mixin_parent_classes_with_sites(
-                    child, module_qn, import_processor, resolve_to_qn
-                )
-            )
-
-    return parent_classes
-
-
-def _extract_from_extends_clause_with_sites(
-    extends_clause: Node,
-    module_qn: str,
-    import_processor: ImportProcessor,
-    resolve_to_qn: Callable[[str, str], str],
-) -> list[tuple[str, SiteSpan | None]]:
-    # TypeScript wraps the expression JavaScript's class_heritage holds in an
-    # extends_clause: its first name, or the classes among its first mixin
-    # call's arguments (`extends Timestamped(Base)`), as JavaScript reads it.
-    for grandchild in extends_clause.children:
-        if grandchild.type == cs.TS_CALL_EXPRESSION:
-            return _extract_mixin_parent_classes_with_sites(
-                grandchild, module_qn, import_processor, resolve_to_qn
-            )
-        if grandchild.type in cs.JS_TS_PARENT_REF_TYPES and (
-            parent_name := safe_decode_text(grandchild)
-        ):
-            return [
-                (
-                    resolve_js_ts_parent_class(
-                        parent_name, module_qn, import_processor, resolve_to_qn
-                    ),
-                    _node_site(grandchild),
-                )
-            ]
-    return []
-
-
-def is_preceded_by_extends(child: Node, parent_node: Node) -> bool:
-    child_index = parent_node.children.index(child)
-    return child_index > 0 and parent_node.children[child_index - 1].type == "extends"
-
-
-def _mixin_written_refs(call_expr_node: Node) -> list[str]:
-    return [name for _argument, name in _mixin_arguments(call_expr_node)]
-
-
-def _extends_clause_refs(extends_clause: Node) -> list[str]:
-    # What `_extract_from_extends_clause_with_sites` names, as written: the
-    # first name, or those among the first mixin call's arguments.
-    for grandchild in extends_clause.children:
-        if grandchild.type == cs.TS_CALL_EXPRESSION:
-            return _mixin_written_refs(grandchild)
-        if grandchild.type in cs.JS_TS_PARENT_REF_TYPES and (
-            name := safe_decode_text(grandchild)
-        ):
-            return [name]
-    return []
-
-
-def _ts_heritage_clause_names(clause: Node | None) -> list[str]:
-    if clause is None:
-        return []
-    names: list[str] = []
-    for child in clause.named_children:
-        type_node = _ts_heritage_type_node(child)
-        if type_node is not None and (name := safe_decode_text(type_node)):
-            names.append(name)
-    return names
-
-
-def _js_ts_heritage_refs(class_heritage_node: Node) -> list[str]:
-    refs: list[str] = []
-    for child in class_heritage_node.children:
-        if child.type == cs.TS_EXTENDS_CLAUSE:
-            refs.extend(_extends_clause_refs(child))
-            break
-        if not is_preceded_by_extends(child, class_heritage_node):
-            continue
-        if child.type in cs.JS_TS_PARENT_REF_TYPES and (
-            name := safe_decode_text(child)
-        ):
-            refs.append(name)
-        elif child.type == cs.TS_CALL_EXPRESSION:
-            refs.extend(_mixin_written_refs(child))
-    return refs
-
-
-def js_ts_base_refs(class_node: Node) -> tuple[list[str], list[str]]:
-    """Written base and implemented interface names in JS/TS heritage order."""
-    inherited: list[str] = []
-    implemented: list[str] = []
-    if class_heritage := find_child_by_type(class_node, cs.TS_CLASS_HERITAGE):
-        inherited.extend(_js_ts_heritage_refs(class_heritage))
-        implemented.extend(
-            _ts_heritage_clause_names(
-                find_child_by_type(class_heritage, "implements_clause")
-            )
-        )
-    if class_node.type == cs.TS_INTERFACE_DECLARATION:
-        inherited.extend(
-            _ts_heritage_clause_names(
-                find_child_by_type(class_node, "extends_type_clause")
-            )
-        )
-    return inherited, implemented
-
-
 def _extract_interface_parents_with_sites(
     class_node: Node,
     module_qn: str,
-    import_processor: ImportProcessor,
     resolve_to_qn: Callable[[str, str], str],
 ) -> list[tuple[str, SiteSpan | None]]:
     # Java interface `extends A, B` is an `extends_interfaces` clause holding a
     # type_list; superinterfaces are inheritance, so emit them as INHERITS.
+    parents: list[tuple[str, SiteSpan | None]] = []
     if java_extends := find_child_by_type(class_node, cs.TS_JAVA_EXTENDS_INTERFACES):
-        parents: list[tuple[str, SiteSpan | None]] = []
         _extract_java_interface_entries(java_extends, parents, module_qn, resolve_to_qn)
-        return parents
-
-    extends_clause = find_child_by_type(class_node, "extends_type_clause")
-    if not extends_clause:
-        return []
-
-    out: list[tuple[str, SiteSpan | None]] = []
-    for child in extends_clause.named_children:
-        type_node = _ts_heritage_type_node(child)
-        if type_node is not None and (parent_name := safe_decode_text(type_node)):
-            out.append(
-                (
-                    resolve_js_ts_parent_class(
-                        parent_name, module_qn, import_processor, resolve_to_qn
-                    ),
-                    _node_site(type_node),
-                )
-            )
-    return out
-
-
-def _ts_heritage_type_node(type_node: Node) -> Node | None:
-    if type_node.type == cs.TS_GENERIC_TYPE:
-        name_node = type_node.child_by_field_name(cs.FIELD_NAME)
-        if name_node is None:
-            return None
-        type_node = name_node
-    if type_node.type not in cs.TS_HERITAGE_TYPE_NAME_TYPES:
-        return None
-    return type_node
-
-
-def js_ts_namespace_member_qn(written: str, import_map: dict[str, str]) -> str | None:
-    """The qn `r.Plain` names when `r` is an import binding, else None.
-
-    `import * as r from './router'` binds `r` to the module, so the member is
-    that module's `Plain`. The answer is a candidate only: the caller keeps it
-    when it is a registered type.
-    """
-    head, sep, tail = written.partition(cs.SEPARATOR_DOT)
-    if not sep or not (bound := import_map.get(head)):
-        return None
-    return f"{bound}{cs.SEPARATOR_DOT}{tail}"
-
-
-def _extract_mixin_parent_classes_with_sites(
-    call_expr_node: Node,
-    module_qn: str,
-    import_processor: ImportProcessor,
-    resolve_to_qn: Callable[[str, str], str],
-) -> list[tuple[str, SiteSpan | None]]:
-    return [
-        (
-            resolve_js_ts_parent_class(
-                parent_name, module_qn, import_processor, resolve_to_qn
-            ),
-            _node_site(argument),
-        )
-        for argument, parent_name in _mixin_arguments(call_expr_node)
-    ]
-
-
-def _mixin_arguments(call_expr_node: Node) -> Iterator[tuple[Node, str]]:
-    # Each name among a mixin call's arguments, a nested call's in its place,
-    # depth first, on a stack of its own: a call can nest deeper than
-    # Python's holds a frame per level.
-    stack: list[Iterator[Node]] = []
-    if (arguments := find_child_by_type(call_expr_node, cs.TS_ARGUMENTS)) is not None:
-        stack.append(iter(arguments.children))
-    while stack:
-        arg_child = next(stack[-1], None)
-        if arg_child is None:
-            stack.pop()
-            continue
-        if arg_child.type == cs.TS_CALL_EXPRESSION:
-            if (nested := find_child_by_type(arg_child, cs.TS_ARGUMENTS)) is not None:
-                stack.append(iter(nested.children))
-        elif (
-            arg_child.type == cs.TS_IDENTIFIER
-            and arg_child.text
-            and (parent_name := safe_decode_text(arg_child))
-        ):
-            yield arg_child, parent_name
-
-
-def resolve_js_ts_parent_class(
-    parent_name: str,
-    module_qn: str,
-    import_processor: ImportProcessor,
-    resolve_to_qn: Callable[[str, str], str],
-) -> str:
-    if module_qn not in import_processor.import_mapping:
-        return f"{module_qn}.{parent_name}"
-    import_map = import_processor.import_mapping[module_qn]
-    if parent_name in import_map:
-        return import_map[parent_name]
-    return resolve_to_qn(parent_name, module_qn)
+    return parents
 
 
 def extract_implemented_interfaces_with_sites(
@@ -957,7 +710,7 @@ def extract_implemented_interfaces_with_sites(
 ) -> list[tuple[str, SiteSpan | None]]:
     # C# implemented interfaces come from the shared base_list (the base
     # class, if any, is stripped by split_csharp_bases). Return early so the
-    # Java/TS/PHP clause walks never run on a C# node.
+    # Java/PHP clause walks never run on a C# node.
     if find_child_by_type(class_node, cs.TS_CSHARP_BASE_LIST) is not None:
         _, implemented = split_csharp_bases_with_sites(
             class_node, module_qn, resolve_to_qn, csharp_base_kinds
@@ -972,35 +725,12 @@ def extract_implemented_interfaces_with_sites(
             interfaces_node, implemented_interfaces, module_qn, resolve_to_qn
         )
 
-    _extend_ts_implemented_interfaces_with_sites(
-        class_node, implemented_interfaces, module_qn, resolve_to_qn
-    )
     if php_impl := find_child_by_type(class_node, "class_interface_clause"):
         _append_php_bases(php_impl.children, implemented_interfaces)
     _extend_dart_implemented_interfaces_with_sites(
         class_node, implemented_interfaces, module_qn, resolve_to_qn
     )
     return implemented_interfaces
-
-
-def _extend_ts_implemented_interfaces_with_sites(
-    class_node: Node,
-    interface_list: list[tuple[str, SiteSpan | None]],
-    module_qn: str,
-    resolve_to_qn: Callable[[str, str], str],
-) -> None:
-    class_heritage = find_child_by_type(class_node, cs.TS_CLASS_HERITAGE)
-    if not class_heritage:
-        return
-    implements_clause = find_child_by_type(class_heritage, "implements_clause")
-    if not implements_clause:
-        return
-    for child in implements_clause.named_children:
-        type_node = _ts_heritage_type_node(child)
-        if type_node is not None and (name := safe_decode_text(type_node)):
-            interface_list.append(
-                (resolve_to_qn(name, module_qn), _node_site(type_node))
-            )
 
 
 def _extend_dart_implemented_interfaces_with_sites(
@@ -1038,3 +768,16 @@ def _extract_java_interface_entries(
                 interface_list.append(
                     (resolve_to_qn(interface_name, module_qn), _node_site(base))
                 )
+
+
+def js_ts_namespace_member_qn(written: str, import_map: dict[str, str]) -> str | None:
+    """The qn `r.Plain` names when `r` is an import binding, else None.
+
+    `import * as r from './router'` binds `r` to the module, so the member is
+    that module's `Plain`. The answer is a candidate only: the caller keeps it
+    when it is a registered type.
+    """
+    head, sep, tail = written.partition(cs.SEPARATOR_DOT)
+    if not sep or not (bound := import_map.get(head)):
+        return None
+    return f"{bound}{cs.SEPARATOR_DOT}{tail}"

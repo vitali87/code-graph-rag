@@ -1,0 +1,22 @@
+definition	demo.send.post	{"label":"Function"}
+imports	demo.send	{"Kafka":"kafkajs.Kafka"}
+module	demo.send	{"language":"javascript","path":"send.js"}
+simple_name	post	["demo.send.post"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.send"	{}
+E	DEFINES	Module	"demo.send"	Function	"demo.send.post"	{}
+E	DEFINES_CONSTANT	Module	"demo.send"	Constant	"demo.send.Kafka"	{}
+E	FLOWS_TO	Function	"demo.send.post"	Resource	"resource::TOPIC::kafka::late"	{"kind":"arg","via":"payload"}
+E	FLOWS_TO	Resource	"resource::ENV::INPUT"	Resource	"resource::TOPIC::kafka::audit"	{"kind":"resource","scope":"demo.send.post"}
+E	HAS_PARAMETER	Function	"demo.send.post"	Parameter	"demo.send.post.0"	{"index":0}
+E	IMPORTS	Module	"demo.send"	ExternalModule	"kafkajs"	{"alias":"Kafka","col":0,"end_col":37,"end_line":1,"imported_name":"Kafka","line":1}
+E	PUBLISHES_TO	Function	"demo.send.post"	Resource	"resource::TOPIC::kafka::audit"	{"col":8,"end_col":64,"end_line":5,"line":5,"path":"send.js","project":"demo"}
+E	PUBLISHES_TO	Function	"demo.send.post"	Resource	"resource::TOPIC::kafka::late"	{"col":8,"end_col":72,"end_line":6,"line":6,"path":"send.js","project":"demo"}
+E	READS_FROM	Function	"demo.send.post"	Resource	"resource::ENV::INPUT"	{}
+N	Constant	"demo.send.Kafka"	{"absolute_path":"<root>/send.js","name":"Kafka","path":"send.js","start_col":8,"start_line":1}
+N	ExternalModule	"kafkajs"	{"name":"kafkajs","path":"kafkajs"}
+N	Function	"demo.send.post"	{"absolute_path":"<root>/send.js","anchor_hash":"ah1:71092442004d81f1a0fc11d1b990e8797c17610dc1153a0e79c4522b863597cc","ast_branch_fingerprints":["72b728b24bdae89f","865299f23abae2bd","d4155d08b3614b69","eab40287c36e4099"],"ast_fingerprint":"2fdaa65985077ab3","ast_fingerprint_nodes":61,"decorators":[],"end_line":7,"is_exported":false,"modifiers":["async"],"name":"post","name_start_col":15,"name_start_line":2,"param_types":[""],"path":"send.js","positional_params":["payload"],"start_col":0,"start_line":2}
+N	Module	"demo.send"	{"absolute_path":"<root>/send.js","flow_covered":true,"interface_fingerprint":"cadec0c43d5f286e0299c23a7b8f0cb2a41e2d4df16a707ff6730e4b4ba6ab3b","name":"send.js","path":"send.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.send.post.0"	{"absolute_path":"<root>/send.js","has_default":false,"index":0,"is_variadic":false,"name":"payload","path":"send.js","start_col":20,"start_line":2}
+N	Resource	"resource::ENV::INPUT"	{"kind":"ENV","name":"INPUT"}
+N	Resource	"resource::TOPIC::kafka::audit"	{"kind":"TOPIC","name":"kafka::audit"}
+N	Resource	"resource::TOPIC::kafka::late"	{"kind":"TOPIC","name":"kafka::late"}

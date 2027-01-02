@@ -1,0 +1,85 @@
+definition	demo.bom.Box	{"label":"Class"}
+definition	demo.bom.Box.lid	{"label":"Method"}
+definition	demo.bom.Lid	{"label":"Class"}
+definition	demo.bom.Lid.seal	{"label":"Method"}
+definition	demo.bom.f	{"label":"Function"}
+definition	demo.latin.Box	{"label":"Class"}
+definition	demo.latin.Box.lid	{"label":"Method"}
+definition	demo.latin.Lid	{"label":"Class"}
+definition	demo.latin.Lid.seal	{"label":"Method"}
+definition	demo.latin.f	{"label":"Function"}
+definition	demo.lines.Box	{"label":"Class"}
+definition	demo.lines.Box.lid	{"label":"Method"}
+definition	demo.lines.Lid	{"label":"Class"}
+definition	demo.lines.Lid.seal	{"label":"Method"}
+definition	demo.lines.f	{"label":"Function"}
+definition	demo.wide.Box	{"label":"Class"}
+definition	demo.wide.Box.lid	{"label":"Method"}
+definition	demo.wide.Lid	{"label":"Class"}
+definition	demo.wide.Lid.seal	{"label":"Method"}
+definition	demo.wide.f	{"label":"Function"}
+module	demo.bom	{"language":"javascript","path":"bom.js"}
+module	demo.latin	{"language":"javascript","path":"latin.js"}
+module	demo.lines	{"language":"javascript","path":"lines.js"}
+module	demo.wide	{"language":"javascript","path":"wide.js"}
+simple_name	Box	["demo.bom.Box","demo.latin.Box","demo.lines.Box","demo.wide.Box"]
+simple_name	Lid	["demo.bom.Lid","demo.latin.Lid","demo.lines.Lid","demo.wide.Lid"]
+simple_name	f	["demo.bom.f","demo.latin.f","demo.lines.f","demo.wide.f"]
+simple_name	lid	["demo.bom.Box.lid","demo.latin.Box.lid","demo.lines.Box.lid","demo.wide.Box.lid"]
+simple_name	seal	["demo.bom.Lid.seal","demo.latin.Lid.seal","demo.lines.Lid.seal","demo.wide.Lid.seal"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.bom"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.latin"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.lines"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.wide"	{}
+E	DEFINES	Module	"demo.bom"	Class	"demo.bom.Box"	{}
+E	DEFINES	Module	"demo.bom"	Class	"demo.bom.Lid"	{}
+E	DEFINES	Module	"demo.bom"	Function	"demo.bom.f"	{}
+E	DEFINES	Module	"demo.latin"	Class	"demo.latin.Box"	{}
+E	DEFINES	Module	"demo.latin"	Class	"demo.latin.Lid"	{}
+E	DEFINES	Module	"demo.latin"	Function	"demo.latin.f"	{}
+E	DEFINES	Module	"demo.lines"	Class	"demo.lines.Box"	{}
+E	DEFINES	Module	"demo.lines"	Class	"demo.lines.Lid"	{}
+E	DEFINES	Module	"demo.lines"	Function	"demo.lines.f"	{}
+E	DEFINES	Module	"demo.wide"	Class	"demo.wide.Box"	{}
+E	DEFINES	Module	"demo.wide"	Class	"demo.wide.Lid"	{}
+E	DEFINES	Module	"demo.wide"	Function	"demo.wide.f"	{}
+E	DEFINES_METHOD	Class	"demo.bom.Box"	Method	"demo.bom.Box.lid"	{}
+E	DEFINES_METHOD	Class	"demo.bom.Lid"	Method	"demo.bom.Lid.seal"	{}
+E	DEFINES_METHOD	Class	"demo.latin.Box"	Method	"demo.latin.Box.lid"	{}
+E	DEFINES_METHOD	Class	"demo.latin.Lid"	Method	"demo.latin.Lid.seal"	{}
+E	DEFINES_METHOD	Class	"demo.lines.Box"	Method	"demo.lines.Box.lid"	{}
+E	DEFINES_METHOD	Class	"demo.lines.Lid"	Method	"demo.lines.Lid.seal"	{}
+E	DEFINES_METHOD	Class	"demo.wide.Box"	Method	"demo.wide.Box.lid"	{}
+E	DEFINES_METHOD	Class	"demo.wide.Lid"	Method	"demo.wide.Lid.seal"	{}
+E	INSTANTIATES	Function	"demo.bom.f"	Class	"demo.bom.Box"	{"arg_count":0,"col":25,"end_col":34,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.latin.f"	Class	"demo.latin.Box"	{"arg_count":0,"col":25,"end_col":34,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.lines.f"	Class	"demo.lines.Box"	{"arg_count":0,"col":12,"end_col":21,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.wide.f"	Class	"demo.wide.Lid"	{"arg_count":0,"col":25,"end_col":34,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.bom.Box.lid"	Class	"demo.bom.Lid"	{"arg_count":0,"col":27,"end_col":36,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.latin.Box.lid"	Class	"demo.latin.Lid"	{"arg_count":0,"col":27,"end_col":36,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.lines.Box.lid"	Class	"demo.lines.Lid"	{"arg_count":0,"col":27,"end_col":36,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.wide.Box.lid"	Class	"demo.wide.Lid"	{"arg_count":0,"col":27,"end_col":36,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+N	Class	"demo.bom.Box"	{"absolute_path":"<root>/bom.js","anchor_hash":"ah1:3cec45e9e6f6cb9c66f794c1a4799ecf2fce26a52e46c30b8791d86cb0984c53","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Box","path":"bom.js","start_col":0,"start_line":2}
+N	Class	"demo.bom.Lid"	{"absolute_path":"<root>/bom.js","anchor_hash":"ah1:80acdafffa60dc8f7f61dd68cd6fb690a572ad104c3ae5b58d7e9ccd9dfc484b","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Lid","path":"bom.js","start_col":3,"start_line":1}
+N	Class	"demo.latin.Box"	{"absolute_path":"<root>/latin.js","anchor_hash":"ah1:3cec45e9e6f6cb9c66f794c1a4799ecf2fce26a52e46c30b8791d86cb0984c53","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Box","path":"latin.js","start_col":0,"start_line":2}
+N	Class	"demo.latin.Lid"	{"absolute_path":"<root>/latin.js","anchor_hash":"ah1:80acdafffa60dc8f7f61dd68cd6fb690a572ad104c3ae5b58d7e9ccd9dfc484b","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Lid","path":"latin.js","start_col":0,"start_line":1}
+N	Class	"demo.lines.Box"	{"absolute_path":"<root>/lines.js","anchor_hash":"ah1:3cec45e9e6f6cb9c66f794c1a4799ecf2fce26a52e46c30b8791d86cb0984c53","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Box","path":"lines.js","start_col":0,"start_line":2}
+N	Class	"demo.lines.Lid"	{"absolute_path":"<root>/lines.js","anchor_hash":"ah1:80acdafffa60dc8f7f61dd68cd6fb690a572ad104c3ae5b58d7e9ccd9dfc484b","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Lid","path":"lines.js","start_col":0,"start_line":1}
+N	Class	"demo.wide.Box"	{"absolute_path":"<root>/wide.js","anchor_hash":"ah1:3cec45e9e6f6cb9c66f794c1a4799ecf2fce26a52e46c30b8791d86cb0984c53","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Box","path":"wide.js","start_col":0,"start_line":2}
+N	Class	"demo.wide.Lid"	{"absolute_path":"<root>/wide.js","anchor_hash":"ah1:80acdafffa60dc8f7f61dd68cd6fb690a572ad104c3ae5b58d7e9ccd9dfc484b","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Lid","path":"wide.js","start_col":0,"start_line":1}
+N	Function	"demo.bom.f"	{"absolute_path":"<root>/bom.js","anchor_hash":"ah1:1a3549c1b1447772007173430b8f45a5be7acb9f89d4b34562ecd62536d2fa5a","ast_branch_fingerprints":["5849e05978574e08","7b4b15104002b393"],"ast_fingerprint":"096ec292473b7031","ast_fingerprint_nodes":16,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":[],"path":"bom.js","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.latin.f"	{"absolute_path":"<root>/latin.js","anchor_hash":"ah1:c89d6c4510adef46fe760e77f7c917fa89556054ff2a74f56d7ccef7246b8cb9","ast_branch_fingerprints":["cbb5fb926afeeeab"],"ast_fingerprint":"8e1ce6ca213cc875","ast_fingerprint_nodes":10,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":[],"path":"latin.js","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.lines.f"	{"absolute_path":"<root>/lines.js","anchor_hash":"ah1:1a3549c1b1447772007173430b8f45a5be7acb9f89d4b34562ecd62536d2fa5a","ast_branch_fingerprints":["5849e05978574e08","7b4b15104002b393"],"ast_fingerprint":"096ec292473b7031","ast_fingerprint_nodes":16,"decorators":[],"end_line":6,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":[],"path":"lines.js","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.wide.f"	{"absolute_path":"<root>/wide.js","anchor_hash":"ah1:b4f674a3baa800be1389cc0f2221fb3afd4c07947e2eefe7f3a2f12bca2af3e4","ast_branch_fingerprints":["5849e05978574e08","7b4b15104002b393"],"ast_fingerprint":"096ec292473b7031","ast_fingerprint_nodes":16,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":3,"param_types":[],"path":"wide.js","positional_params":[],"start_col":0,"start_line":3}
+N	Method	"demo.bom.Box.lid"	{"absolute_path":"<root>/bom.js","anchor_hash":"ah1:d8eb7d669d6155ed95a89d0d10e6747c81ea164bbe40ed61ab584bb173408b67","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"lid","name_start_col":12,"name_start_line":2,"param_types":[],"path":"bom.js","positional_params":[],"start_col":12,"start_line":2}
+N	Method	"demo.bom.Lid.seal"	{"absolute_path":"<root>/bom.js","anchor_hash":"ah1:514c6e772d4d060d5abe7bf0f250ae6ae80f52d3c14f3b01127ed7e5c3c06a78","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"seal","name_start_col":15,"name_start_line":1,"param_types":[],"path":"bom.js","positional_params":[],"start_col":15,"start_line":1}
+N	Method	"demo.latin.Box.lid"	{"absolute_path":"<root>/latin.js","anchor_hash":"ah1:d8eb7d669d6155ed95a89d0d10e6747c81ea164bbe40ed61ab584bb173408b67","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"lid","name_start_col":12,"name_start_line":2,"param_types":[],"path":"latin.js","positional_params":[],"start_col":12,"start_line":2}
+N	Method	"demo.latin.Lid.seal"	{"absolute_path":"<root>/latin.js","anchor_hash":"ah1:514c6e772d4d060d5abe7bf0f250ae6ae80f52d3c14f3b01127ed7e5c3c06a78","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"seal","name_start_col":12,"name_start_line":1,"param_types":[],"path":"latin.js","positional_params":[],"start_col":12,"start_line":1}
+N	Method	"demo.lines.Box.lid"	{"absolute_path":"<root>/lines.js","anchor_hash":"ah1:d8eb7d669d6155ed95a89d0d10e6747c81ea164bbe40ed61ab584bb173408b67","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"lid","name_start_col":12,"name_start_line":2,"param_types":[],"path":"lines.js","positional_params":[],"start_col":12,"start_line":2}
+N	Method	"demo.lines.Lid.seal"	{"absolute_path":"<root>/lines.js","anchor_hash":"ah1:514c6e772d4d060d5abe7bf0f250ae6ae80f52d3c14f3b01127ed7e5c3c06a78","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"seal","name_start_col":12,"name_start_line":1,"param_types":[],"path":"lines.js","positional_params":[],"start_col":12,"start_line":1}
+N	Method	"demo.wide.Box.lid"	{"absolute_path":"<root>/wide.js","anchor_hash":"ah1:d8eb7d669d6155ed95a89d0d10e6747c81ea164bbe40ed61ab584bb173408b67","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"lid","name_start_col":12,"name_start_line":2,"param_types":[],"path":"wide.js","positional_params":[],"start_col":12,"start_line":2}
+N	Method	"demo.wide.Lid.seal"	{"absolute_path":"<root>/wide.js","anchor_hash":"ah1:514c6e772d4d060d5abe7bf0f250ae6ae80f52d3c14f3b01127ed7e5c3c06a78","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"seal","name_start_col":12,"name_start_line":1,"param_types":[],"path":"wide.js","positional_params":[],"start_col":12,"start_line":1}
+N	Module	"demo.bom"	{"absolute_path":"<root>/bom.js","flow_covered":true,"interface_fingerprint":"d1842f4cd1d58ec145b029017269bc0eab2510cac53444946a11cd1c406f4cce","name":"bom.js","path":"bom.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.latin"	{"absolute_path":"<root>/latin.js","flow_covered":true,"interface_fingerprint":"d1842f4cd1d58ec145b029017269bc0eab2510cac53444946a11cd1c406f4cce","name":"latin.js","path":"latin.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lines"	{"absolute_path":"<root>/lines.js","flow_covered":true,"interface_fingerprint":"d1842f4cd1d58ec145b029017269bc0eab2510cac53444946a11cd1c406f4cce","name":"lines.js","path":"lines.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.wide"	{"absolute_path":"<root>/wide.js","flow_covered":true,"interface_fingerprint":"d1842f4cd1d58ec145b029017269bc0eab2510cac53444946a11cd1c406f4cce","name":"wide.js","path":"wide.js","unresolved_references":[],"unresolved_specifiers":[]}

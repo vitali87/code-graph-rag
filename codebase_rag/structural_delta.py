@@ -2233,9 +2233,6 @@ def _record_js_statement_exports(
 
 def _js_exports(text: str, language: cs.SupportedLanguage) -> _JsExports:
     """Read a JS/TS module's top-level statements for what they export."""
-    # Local import: `codebase_rag.parsers` stays out of the CLI's startup.
-    from .parsers.js_ts.commonjs_exports import is_commonjs_module
-
     root = jt.parse_js_ts(text, language, allow_errors=True)
     if root is None:
         return _JsExports()
@@ -2254,7 +2251,7 @@ def _js_exports(text: str, language: cs.SupportedLanguage) -> _JsExports:
         type_only=frozenset(type_only),
         local=local,
         inert=frozenset(inert),
-        commonjs=is_commonjs_module(root),
+        commonjs=jt.is_commonjs(text, language),
         declared=frozenset(declared),
         aliases=aliases.held(declared),
     )
@@ -4178,7 +4175,7 @@ def _js_this(root: Node, this: Node) -> str | None:
     # it a definition of its own: in a static method it is the class (bot
     # review on PR #3311). A plain function's own `this` is neither. The
     # parsers package is deferred: the CLI imports this module at startup.
-    from .parsers.js_ts.utils import this_names_class_at
+    from .parsers.js_bindings import this_names_class_at
 
     names_class = this_names_class_at(root, this.start_byte)
     if names_class is None:

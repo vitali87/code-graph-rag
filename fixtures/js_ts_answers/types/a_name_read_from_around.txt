@@ -1,0 +1,53 @@
+definition	demo.a.Box	{"label":"Class"}
+definition	demo.a.Box.lid	{"label":"Method"}
+definition	demo.a.Lid	{"label":"Class"}
+definition	demo.a.Lid.seal	{"label":"Method"}
+definition	demo.a.outer	{"label":"Function"}
+definition	demo.a.outer.Tin	{"label":"Class"}
+definition	demo.a.outer.Tin.m	{"label":"Method"}
+definition	demo.a.outer.inner	{"label":"Function"}
+definition	demo.a.outer.inner.anonymous_9_11	{"label":"Function"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	Box	["demo.a.Box"]
+simple_name	Lid	["demo.a.Lid"]
+simple_name	Tin	["demo.a.outer.Tin"]
+simple_name	anonymous_9_11	["demo.a.outer.inner.anonymous_9_11"]
+simple_name	inner	["demo.a.outer.inner"]
+simple_name	lid	["demo.a.Box.lid"]
+simple_name	m	["demo.a.outer.Tin.m"]
+simple_name	outer	["demo.a.outer"]
+simple_name	seal	["demo.a.Lid.seal"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Function	"demo.a.outer"	Class	"demo.a.outer.Tin"	{}
+E	DEFINES	Function	"demo.a.outer"	Function	"demo.a.outer.inner"	{}
+E	DEFINES	Function	"demo.a.outer.inner"	Function	"demo.a.outer.inner.anonymous_9_11"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Box"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Lid"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.outer"	{}
+E	DEFINES_METHOD	Class	"demo.a.Box"	Method	"demo.a.Box.lid"	{}
+E	DEFINES_METHOD	Class	"demo.a.Lid"	Method	"demo.a.Lid.seal"	{}
+E	DEFINES_METHOD	Class	"demo.a.outer.Tin"	Method	"demo.a.outer.Tin.m"	{}
+E	HAS_PARAMETER	Function	"demo.a.outer"	Parameter	"demo.a.outer.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.outer.inner"	Parameter	"demo.a.outer.inner.0"	{"index":0}
+E	HAS_SMELL	Module	"demo.a"	CodeSmell	"demo.a.12.23.var_usage"	{}
+E	INSTANTIATES	Function	"demo.a.outer"	Class	"demo.a.Box"	{"arg_count":0,"col":10,"end_col":19,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.outer"	Class	"demo.a.Box"	{"arg_count":0,"col":12,"end_col":21,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.outer"	Class	"demo.a.Box"	{"arg_count":0,"col":21,"end_col":30,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.outer"	Class	"demo.a.Box"	{"arg_count":0,"col":27,"end_col":36,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.outer"	Class	"demo.a.Lid"	{"arg_count":0,"col":42,"end_col":51,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.outer"	Class	"demo.a.Lid"	{"arg_count":0,"col":6,"end_col":15,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	INSTANTIATES	Method	"demo.a.Box.lid"	Class	"demo.a.Lid"	{"arg_count":0,"col":27,"end_col":36,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.outer.inner"	Function	"demo.a.outer.inner.anonymous_9_11"	{"col":11,"end_col":27,"end_line":10,"line":10,"resolution":"exact"}
+N	Class	"demo.a.Box"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:3cec45e9e6f6cb9c66f794c1a4799ecf2fce26a52e46c30b8791d86cb0984c53","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Box","path":"a.js","start_col":0,"start_line":2}
+N	Class	"demo.a.Lid"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:80acdafffa60dc8f7f61dd68cd6fb690a572ad104c3ae5b58d7e9ccd9dfc484b","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Lid","path":"a.js","start_col":0,"start_line":1}
+N	Class	"demo.a.outer.Tin"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:7d72139f8297e4b7a93d4152db384e61d047934b6630e093fc326d641863ea27","decorators":[],"end_line":12,"is_exported":false,"modifiers":[],"name":"Tin","path":"a.js","start_col":2,"start_line":12}
+N	CodeSmell	"demo.a.12.23.var_usage"	{"end_line":12,"message":"var declaration; prefer let/const","name":"var_usage","path":"a.js","snippet":"var a = k;","start_line":12}
+N	Function	"demo.a.outer"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:728ecba94ae3c8b9046d80079fdbc1b153c1d2b503ada53f4a71c5a6ef25aa08","ast_branch_fingerprints":["33a5765d59aa2a96","5849e05978574e08","77014557e3e76fdd","7b4b15104002b393","8a0e876903a907ac","a184a2a94f67dec7","b9f78fa1e6edb4c2","ceb048942f66a2fc","d8216da1c4ad3e4f","e339a4a180372bee","e4180618e051334a","eb1fcb37fde88c5d","f79c43014966be59"],"ast_fingerprint":"ba06af9817d35f67","ast_fingerprint_nodes":125,"decorators":[],"end_line":13,"is_exported":true,"modifiers":[],"name":"outer","name_start_col":9,"name_start_line":3,"param_types":[""],"path":"a.js","positional_params":["k"],"start_col":0,"start_line":3}
+N	Function	"demo.a.outer.inner"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:c0034aad4b495b010e7bd142a4450bf4cf642b4b420b3ac33898467239f32b12","ast_branch_fingerprints":["33a5765d59aa2a96","7b4b15104002b393"],"ast_fingerprint":"a31a7a4287301708","ast_fingerprint_nodes":36,"decorators":[],"end_line":11,"is_exported":false,"modifiers":[],"name":"inner","name_start_col":11,"name_start_line":8,"param_types":[""],"path":"a.js","positional_params":["b"],"start_col":2,"start_line":8}
+N	Function	"demo.a.outer.inner.anonymous_9_11"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:1e17b8a609f8a73d7858c2f9baa1b0bbd67362e6ae2e966403e4dc6e7878f0ef","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"038cf45da6adae53","ast_fingerprint_nodes":7,"decorators":[],"end_line":10,"is_exported":false,"modifiers":[],"name":"anonymous_9_11","name_start_col":11,"name_start_line":10,"param_types":[],"path":"a.js","positional_params":[],"start_col":11,"start_line":10}
+N	Method	"demo.a.Box.lid"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:d8eb7d669d6155ed95a89d0d10e6747c81ea164bbe40ed61ab584bb173408b67","ast_branch_fingerprints":["50ddb105df24a34e"],"ast_fingerprint":"d7ca97546ec8c8fa","ast_fingerprint_nodes":7,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"lid","name_start_col":12,"name_start_line":2,"param_types":[],"path":"a.js","positional_params":[],"start_col":12,"start_line":2}
+N	Method	"demo.a.Lid.seal"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:514c6e772d4d060d5abe7bf0f250ae6ae80f52d3c14f3b01127ed7e5c3c06a78","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"seal","name_start_col":12,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":12,"start_line":1}
+N	Method	"demo.a.outer.Tin.m"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:40d464d65a0cfbada411ef2dee9b0dbe0693b7fd758830c04a31cf084e382380","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"23264cc492caef2d","ast_fingerprint_nodes":13,"decorators":[],"end_line":12,"is_exported":false,"modifiers":[],"name":"m","name_start_col":36,"name_start_line":12,"param_types":[],"path":"a.js","positional_params":[],"start_col":36,"start_line":12}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"3113944eb9d521aecb17ee19f62b24e5fd14338b49a4178f12eba2f6d7efb6bb","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.outer.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"k","path":"a.js","start_col":15,"start_line":3}
+N	Parameter	"demo.a.outer.inner.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"b","path":"a.js","start_col":17,"start_line":8}

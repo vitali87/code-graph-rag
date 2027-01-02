@@ -616,6 +616,15 @@ MCP_TOOLS: dict[MCPToolName, str] = {
     MCPToolName.WIPE_DATABASE: MCP_WIPE_DATABASE,
     MCPToolName.INDEX_REPOSITORY: MCP_INDEX_REPOSITORY,
     MCPToolName.UPDATE_REPOSITORY: "Update the repository in the knowledge graph without clearing existing data. Use this for incremental updates.",
+    MCPToolName.INDEXING_STATUS: (
+        "Return the current or most recent repository indexing/update status "
+        "(state, operation, project, phase, elapsed seconds, files processed and "
+        "total where known, and cumulative nodes and relationships created). "
+        "Non-blocking: can be called while index_repository or update_repository "
+        "is still running in the background or when the client does not display "
+        "MCP progress notifications. Unknown totals are reported explicitly as "
+        "null with `files_total_known: false` and `overall_progress_known: false`."
+    ),
     MCPToolName.REINGEST: "Re-ingest specific files into the knowledge graph after editing them. Re-parses only the given files and the files that depend on them, and re-resolves calls in that set only; an edit that leaves a file's interface unchanged (a comment, or a function body no other file's resolution reads) re-parses no dependents at all. An edit lands in the graph in the time it takes to parse the affected dependents (hundreds of milliseconds for a typical file, seconds for a hub imported by dozens) instead of a full update_repository pass. Paths are relative to the project root; files that no longer exist are removed from the graph; paths the project's ignore rules exclude are skipped and reported rather than indexed. Repository-wide passes are not re-run: code-quality findings (smells, vulnerabilities, patterns) and URL-to-endpoint links are rebuilt only by update_repository. Returns the files re-parsed, the dependents re-parsed with them, the files removed, the paths skipped, and the elapsed milliseconds.",
     MCPToolName.RESOLVE: MCP_RESOLVE,
     MCPToolName.DEFINITION: MCP_DEFINITION,

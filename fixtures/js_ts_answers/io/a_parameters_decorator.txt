@@ -1,0 +1,32 @@
+definition	demo.app.Panel	{"label":"Class"}
+definition	demo.app.Panel.open	{"label":"Method"}
+definition	demo.app.inject	{"label":"Function"}
+module	demo.app	{"language":"typescript","path":"app.ts"}
+simple_name	Panel	["demo.app.Panel"]
+simple_name	inject	["demo.app.inject"]
+simple_name	open	["demo.app.Panel.open"]
+E	CALLS	Method	"demo.app.Panel.open"	Function	"demo.app.inject"	{"arg_count":1,"col":20,"end_col":31,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.Panel"	{}
+E	DEFINES	Module	"demo.app"	Function	"demo.app.inject"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.key"	{}
+E	DEFINES_METHOD	Class	"demo.app.Panel"	Method	"demo.app.Panel.open"	{}
+E	FLOWS_TO	Module	"demo.app"	Function	"demo.app.inject"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Resource	"resource::ENV::PLACED"	Resource	"resource::STDOUT::<dynamic>"	{"kind":"resource","scope":"demo.app","through":["demo.app.inject"]}
+E	HAS_PARAMETER	Function	"demo.app.inject"	Parameter	"demo.app.inject.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.app.Panel.open"	Parameter	"demo.app.Panel.open.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.app.Panel.open"	Parameter	"demo.app.Panel.open.1"	{"index":1}
+E	HAS_SMELL	Module	"demo.app"	CodeSmell	"demo.app.1.24.console_log"	{}
+E	READS_FROM	Module	"demo.app"	Resource	"resource::ENV::PLACED"	{}
+E	WRITES_TO	Function	"demo.app.inject"	Resource	"resource::STDOUT::<dynamic>"	{}
+N	Class	"demo.app.Panel"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:c05925626e1b19bef27f2b8dd93e0594cfb3bc180e85aeccf08038fc90e572c2","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Panel","path":"app.ts","start_col":0,"start_line":3}
+N	CodeSmell	"demo.app.1.24.console_log"	{"end_line":1,"message":"Leftover console.log","name":"console_log","path":"app.ts","snippet":"console.log(held)","start_line":1}
+N	Constant	"demo.app.key"	{"absolute_path":"<root>/app.ts","name":"key","path":"app.ts","start_col":6,"start_line":2,"value":"process.env.PLACED"}
+N	Function	"demo.app.inject"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:792bddb2d6c03f8dd44a6b977eeb0468857f636d6eb0f9fb63e4b7f826ee627f","ast_branch_fingerprints":["7c5c13caccc68ab8"],"ast_fingerprint":"b917c650abf972a4","ast_fingerprint_nodes":8,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"inject","name_start_col":9,"name_start_line":1,"param_types":[""],"path":"app.ts","positional_params":["held"],"start_col":0,"start_line":1}
+N	Method	"demo.app.Panel.open"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:0542a29516e55532bf6d2590f7aa9ab3e3e5d9ca195b1889ee1e297c3f0fd142","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":["@inject(key)"],"end_line":3,"is_exported":true,"modifiers":[],"name":"open","name_start_col":14,"name_start_line":3,"param_types":["",""],"path":"app.ts","positional_params":["dep","other"],"start_col":14,"start_line":3}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"50b1f7d5d662bdb858780148380f1ad3014661f4eae2b68d6f58ea21bb444258","name":"app.ts","path":"app.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.app.Panel.open.0"	{"absolute_path":"<root>/app.ts","has_default":false,"index":0,"is_variadic":false,"name":"dep","path":"app.ts","start_col":32,"start_line":3}
+N	Parameter	"demo.app.Panel.open.1"	{"absolute_path":"<root>/app.ts","has_default":false,"index":1,"is_variadic":false,"name":"other","path":"app.ts","start_col":37,"start_line":3}
+N	Parameter	"demo.app.inject.0"	{"absolute_path":"<root>/app.ts","has_default":false,"index":0,"is_variadic":false,"name":"held","path":"app.ts","start_col":16,"start_line":1}
+N	Resource	"resource::ENV::PLACED"	{"kind":"ENV","name":"PLACED"}
+N	Resource	"resource::STDOUT::<dynamic>"	{"kind":"STDOUT","name":"<dynamic>"}

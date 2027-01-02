@@ -1,0 +1,24 @@
+definition	demo.a.run	{"label":"Function"}
+definition	demo.a.two	{"label":"Class"}
+definition	demo.a.two.f	{"label":"Method"}
+definition	demo.a.two.run	{"label":"Method"}
+js_export	demo.a	{"binding":"demo.a.f","kind":"local","name":"f"}
+js_export	demo.a	{"binding":"demo.a.run","kind":"local","name":"run"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	f	["demo.a.two.f"]
+simple_name	run	["demo.a.run","demo.a.two.run"]
+simple_name	two	["demo.a.two"]
+ts_overload	demo.a	[50]
+E	CALLS	Method	"demo.a.two.f"	Method	"demo.a.two.run"	{"arg_count":0,"col":94,"end_col":99,"end_line":1,"kwarg_names":[],"line":1,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.two"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.run"	{}
+E	DEFINES_METHOD	Class	"demo.a.two"	Method	"demo.a.two.f"	{}
+E	DEFINES_METHOD	Class	"demo.a.two"	Method	"demo.a.two.run"	{}
+E	HAS_PARAMETER	Method	"demo.a.two.run"	Parameter	"demo.a.two.run.0"	{"index":0}
+N	Class	"demo.a.two"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:c4127d2a743aee4505877ca07fc2c1b32c16bae785f0b31d37341c33e5f53154","decorators":[],"end_line":1,"is_exported":true,"modifiers":["namespace"],"name":"two","path":"a.ts","start_col":0,"start_line":1}
+N	Function	"demo.a.run"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:fa079a9d82fe8d6a19ebab133c5b2bf4ec54399b3febe4310b0e35df8b8c2e32","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"run","name_start_col":9,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":2}
+N	Method	"demo.a.two.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:625fffe38bb1372effb4d91c81b948478d361f25d463b4a6455fad531441a885","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"f","name_start_col":88,"name_start_line":1,"param_types":[],"path":"a.ts","positional_params":[],"start_col":79,"start_line":1}
+N	Method	"demo.a.two.run"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:aee7583c0cc3497bdf1f51828c3a5e484dcb75b56ee80d3b1c799e55ffe8a2b5","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"run","name_start_col":32,"name_start_line":1,"param_types":[""],"path":"a.ts","positional_params":["k?"],"start_col":23,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"7b637031cce2762afef548e3e26b8c090aa769fef36c724cd9bb9cc1cd4a4b3a","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.two.run.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"k","path":"a.ts","start_col":36,"start_line":1}

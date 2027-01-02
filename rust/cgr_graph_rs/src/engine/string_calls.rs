@@ -287,10 +287,14 @@ fn jdbc_routine(value: &str) -> Option<&str> {
 }
 
 /// `normalize_sql_reference`: the parts between the dots outside quotes, an
-/// unquoted one in lower case and a quoted one as it is written.
+/// unquoted one in lower case and a quoted one as it is written. Whitespace
+/// outside quotes at a part's edges (`app . "MyFunc"`) is not part of the
+/// identifier, unlike whitespace inside the quotes.
 pub fn normalized_reference(reference: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut part = String::new();
+    // Whitespace outside quotes, kept only between a part's characters.
+    let mut pending = String::new();
     let mut in_quotes = false;
     let mut quoted = false;
     let mut chars = reference.chars().peekable();
@@ -301,15 +305,29 @@ pub fn normalized_reference(reference: &str) -> String {
                 part.push('"');
             }
             '"' => {
+                if !in_quotes {
+                    part.push_str(&pending);
+                    pending.clear();
+                }
                 in_quotes = !in_quotes;
                 quoted = true;
             }
             DOT if !in_quotes => {
                 parts.push(settled_part(&part, quoted));
                 part.clear();
+                pending.clear();
                 quoted = false;
             }
-            _ => part.push(c),
+            _ if !in_quotes && is_space(c) => {
+                if !part.is_empty() {
+                    pending.push(c);
+                }
+            }
+            _ => {
+                part.push_str(&pending);
+                pending.clear();
+                part.push(c);
+            }
         }
     }
     parts.push(settled_part(&part, quoted));

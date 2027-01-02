@@ -6,8 +6,9 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// How many bytes of source the trees a run keeps for later may hold.
-const KEPT_BYTES: usize = 32 << 20;
+/// How many bytes of source the trees a run keeps for later may hold. A tree
+/// takes some twenty times its source, so that these take 200 MB at most.
+const KEPT_BYTES: usize = 8 << 20;
 
 /// The trees read last, newest at the back, each by its file's path and with
 /// the size of its source, and the bytes of them all.

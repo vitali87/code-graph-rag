@@ -1,0 +1,47 @@
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.f.go	{"label":"Function"}
+definition	demo.a.f.go@5	{"label":"Function"}
+definition	demo.a.f.run	{"label":"Function"}
+definition	demo.a.f.run@5	{"label":"Function"}
+definition	demo.a.f.run@6	{"label":"Function"}
+definition	demo.a.f.size	{"label":"Function"}
+definition	demo.a.f.size@6	{"label":"Function"}
+definition	demo.a.go	{"label":"Function"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	f	["demo.a.f"]
+simple_name	go	["demo.a.f.go","demo.a.f.go@5","demo.a.go"]
+simple_name	go@5	["demo.a.f.go@5"]
+simple_name	run	["demo.a.f.run","demo.a.f.run@5","demo.a.f.run@6"]
+simple_name	run@5	["demo.a.f.run@5"]
+simple_name	run@6	["demo.a.f.run@6"]
+simple_name	size	["demo.a.f.size","demo.a.f.size@6"]
+simple_name	size@6	["demo.a.f.size@6"]
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.go"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.go@5"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.run"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.run@5"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.run@6"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.size"	{}
+E	DEFINES	Function	"demo.a.f"	Function	"demo.a.f.size@6"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.go"	{}
+E	HAS_PARAMETER	Function	"demo.a.f.go@5"	Parameter	"demo.a.f.go@5.0"	{"index":0}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.f"	{"col":24,"end_col":25,"end_line":5,"line":5,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.f.go@5"	{"col":60,"end_col":72,"end_line":5,"line":5,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.f.run@5"	{"col":35,"end_col":58,"end_line":5,"line":5,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.f.run@6"	{"col":11,"end_col":34,"end_line":6,"line":6,"resolution":"exact"}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.f.size@6"	{"col":45,"end_col":69,"end_line":6,"line":6,"resolution":"exact"}
+E	REFERENCES	Module	"demo.a"	Function	"demo.a.go"	{"col":0,"end_col":21,"end_line":8,"line":8,"resolution":"exact"}
+E	REFERENCES	Module	"demo.a"	Function	"demo.a.go"	{"col":7,"end_col":21,"end_line":8,"line":8,"resolution":"exact"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:419c2979bce2bc97cf1523fd6c2d35522d900317814d389bc619568f356eb3e8","ast_branch_fingerprints":["975a9463578d9d63","c974ff307cd78d70","d77c9bdc932103f5"],"ast_fingerprint":"8bde61cf3777a818","ast_fingerprint_nodes":61,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.a.f.go"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:e3e1807cc1780d83eebec84c787593cf1587c0a86e32cfc1684aaf34b0894b04","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"go","name_start_col":11,"name_start_line":4,"param_types":[],"path":"a.js","positional_params":[],"start_col":2,"start_line":4}
+N	Function	"demo.a.f.go@5"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:c4ccd4037ef18a2e9943278d058fec5b43bfdede5f7636ae93fb55168130240b","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":5,"is_exported":false,"is_object_member":true,"modifiers":["set"],"name":"go","name_start_col":64,"name_start_line":5,"param_types":[""],"path":"a.js","positional_params":["x"],"start_col":60,"start_line":5}
+N	Function	"demo.a.f.run"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:fa079a9d82fe8d6a19ebab133c5b2bf4ec54399b3febe4310b0e35df8b8c2e32","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"run","name_start_col":11,"name_start_line":2,"param_types":[],"path":"a.js","positional_params":[],"start_col":2,"start_line":2}
+N	Function	"demo.a.f.run@5"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:41e239f2527c7c7ebbfca9f9c75a1a3fb1cd1b7e018c80bd355e475564e30ece","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":5,"is_exported":false,"is_object_member":true,"modifiers":["get"],"name":"run","name_start_col":39,"name_start_line":5,"param_types":[],"path":"a.js","positional_params":[],"start_col":35,"start_line":5}
+N	Function	"demo.a.f.run@6"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:41e239f2527c7c7ebbfca9f9c75a1a3fb1cd1b7e018c80bd355e475564e30ece","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":6,"is_exported":false,"is_object_member":true,"modifiers":["get"],"name":"run","name_start_col":15,"name_start_line":6,"param_types":[],"path":"a.js","positional_params":[],"start_col":11,"start_line":6}
+N	Function	"demo.a.f.size"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:03b7dfb694d3d72b4c897b7c0410b774f6d26a74f493451443f8ffb396e568b6","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"size","name_start_col":11,"name_start_line":3,"param_types":[],"path":"a.js","positional_params":[],"start_col":2,"start_line":3}
+N	Function	"demo.a.f.size@6"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:9468f90df4ae149beec8069c0d68bc630c881222452d71f1f76a850d58de5f2f","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":6,"is_exported":false,"is_object_member":true,"modifiers":["get"],"name":"size","name_start_col":49,"name_start_line":6,"param_types":[],"path":"a.js","positional_params":[],"start_col":45,"start_line":6}
+N	Function	"demo.a.go"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:9ab5bb91e150b642e2c22d851ce5b86640d647437615da9e18d9f0f80ff6ded8","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":8,"is_exported":true,"modifiers":[],"name":"go","name_start_col":7,"name_start_line":8,"path":"a.js","positional_params":[],"start_col":7,"start_line":8}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"58dffef6d985adf3e7e5af392423c398415aa41795e1957789d8831f1f14ecae","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.go@5.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"a.js","start_col":67,"start_line":5}

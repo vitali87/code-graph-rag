@@ -74,13 +74,13 @@ from .parsers.python_runtime_exports import (
 from .types_defs import (
     DeferredImportEdge,
     EngineDefinition,
-    JsTsDefinitionRows,
     JsTsMemberGroups,
     NodeType,
     PropertyDict,
     PythonBase,
     PythonClaim,
     PythonDefinitionFile,
+    PythonFileRows,
     PythonImport,
     PythonImportEdge,
     PythonImportTables,
@@ -232,9 +232,9 @@ def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
 
 
 def _raw_groups(groups: JsTsMemberGroups | None) -> engine_frame.RawPythonGroups:
-    parameters, fields, variants, constants = groups or JsTsMemberGroups()
-    limit = cs.CONSTANT_VALUE_MAX_CHARS if constants else None
-    return parameters, fields, variants, limit
+    asked = groups or JsTsMemberGroups()
+    limit = cs.CONSTANT_VALUE_MAX_CHARS if asked.constants else None
+    return asked.parameters, asked.fields, asked.variants, limit
 
 
 def python_read(
@@ -632,8 +632,9 @@ def python_edges(
     """The edges that each caller of each module in `asked` writes, as the call
     pass does (`CallProcessor._ingest_function_calls`): those of its properties
     and operators, of the functions it hands on, of its calls and of its `with`
-    statements. None for a caller its file does not hold. `foreign_bases` as for `python_callees`. Raises `RuntimeError`
-    when the extension writes none."""
+    statements. None for a caller its file does not hold. `foreign_bases` as
+    for `python_callees`. Raises `RuntimeError` when the extension writes
+    none."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_PYTHON_EDGES):
         raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
@@ -688,12 +689,12 @@ def python_files(
     }
 
 
-def definition_rows(files: Iterable[PythonDefinitionFile]) -> list[JsTsDefinitionRows]:
+def definition_rows(files: Iterable[PythonDefinitionFile]) -> list[PythonFileRows]:
     """The rows of `files` as `js_ts_engine.write_definition_rows` takes a
     file's: its definitions' nodes with its members', and what contains or
     declares each."""
     return [
-        JsTsDefinitionRows(
+        PythonFileRows(
             path=file.path,
             nodes=[*file.rows, *file.members],
             updates=(),

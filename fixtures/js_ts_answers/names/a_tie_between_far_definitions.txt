@@ -1,0 +1,24 @@
+definition	demo.p.a.f	{"label":"Function"}
+definition	demo.p.r.deep.go	{"label":"Function"}
+definition	demo.z.go	{"label":"Function"}
+imports	demo.p.a	{"go":"demo.p.gone.go"}
+js_export	demo.p.r.deep	{"binding":"demo.p.r.deep.go","kind":"local","name":"go"}
+js_export	demo.z	{"binding":"demo.z.go","kind":"local","name":"go"}
+module	demo.p.a	{"language":"typescript","path":"p/a.ts"}
+module	demo.p.r.deep	{"language":"typescript","path":"p/r/deep.ts"}
+module	demo.z	{"language":"typescript","path":"z.ts"}
+simple_name	f	["demo.p.a.f"]
+simple_name	go	["demo.p.r.deep.go","demo.z.go"]
+E	CALLS	Function	"demo.p.a.f"	Function	"demo.p.r.deep.go"	{"arg_count":0,"candidates":2,"col":15,"end_col":19,"end_line":2,"heuristic_kind":"ranked","kwarg_names":[],"line":2,"resolution":"heuristic"}
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p/r"	Module	"demo.p.r.deep"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.z"	{}
+E	DEFINES	Module	"demo.p.a"	Function	"demo.p.a.f"	{}
+E	DEFINES	Module	"demo.p.r.deep"	Function	"demo.p.r.deep.go"	{}
+E	DEFINES	Module	"demo.z"	Function	"demo.z.go"	{}
+N	Function	"demo.p.a.f"	{"absolute_path":"<root>/p/a.ts","anchor_hash":"ah1:69480c40cd4bc896e41d5a72a254a939fa570607461b64d08e47469ad52b08b0","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":[],"path":"p/a.ts","positional_params":[],"start_col":0,"start_line":2}
+N	Function	"demo.p.r.deep.go"	{"absolute_path":"<root>/p/r/deep.ts","anchor_hash":"ah1:e3e1807cc1780d83eebec84c787593cf1587c0a86e32cfc1684aaf34b0894b04","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"go","name_start_col":16,"name_start_line":1,"param_types":[],"path":"p/r/deep.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.z.go"	{"absolute_path":"<root>/z.ts","anchor_hash":"ah1:e3e1807cc1780d83eebec84c787593cf1587c0a86e32cfc1684aaf34b0894b04","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"go","name_start_col":16,"name_start_line":1,"param_types":[],"path":"z.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Module	"demo.p.a"	{"absolute_path":"<root>/p/a.ts","flow_covered":true,"interface_fingerprint":"192736dcb2f598b83d949adba277878bb69f11264a76837166f6a4ba196be8e9","name":"a.ts","path":"p/a.ts","unresolved_references":["demo.p.gone.go"],"unresolved_specifiers":["./gone"]}
+N	Module	"demo.p.r.deep"	{"absolute_path":"<root>/p/r/deep.ts","flow_covered":true,"interface_fingerprint":"24417ef05b0e936e3d52c0b0978f88a8737556dde8ad7e52c59a491e28544e5f","name":"deep.ts","path":"p/r/deep.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.z"	{"absolute_path":"<root>/z.ts","flow_covered":true,"interface_fingerprint":"24417ef05b0e936e3d52c0b0978f88a8737556dde8ad7e52c59a491e28544e5f","name":"z.ts","path":"z.ts","unresolved_references":[],"unresolved_specifiers":[]}

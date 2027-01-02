@@ -1,0 +1,53 @@
+definition	demo.device.run	{"label":"Function"}
+definition	demo.device.stop	{"label":"Function"}
+definition	demo.device.web.run	{"label":"Function"}
+definition	demo.device.web.stop	{"label":"Function"}
+definition	demo.kit.index.make	{"label":"Function"}
+definition	demo.local.local	{"label":"Function"}
+imports	demo.app	{"kit":"demo.kit.index","local":"demo.local.local","none":"demo.none.none","run":"demo.device.web.run","save":"store.core.save","stop":"demo.device.web.stop"}
+js_export	demo.app	{"binding":"demo.device.web.stop","kind":"reexport","name":"stop"}
+js_export	demo.device	{"binding":"demo.device.run","kind":"local","name":"run"}
+js_export	demo.device	{"binding":"demo.device.stop","kind":"local","name":"stop"}
+js_export	demo.device.web	{"binding":"demo.device.web.run","kind":"local","name":"run"}
+js_export	demo.device.web	{"binding":"demo.device.web.stop","kind":"local","name":"stop"}
+js_export	demo.kit.index	{"binding":"demo.kit.index.make","kind":"local","name":"make"}
+js_export	demo.local	{"binding":"demo.local.local","kind":"local","name":"local"}
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.device	{"language":"typescript","path":"device.ts"}
+module	demo.device.web	{"language":"typescript","path":"device.web.ts"}
+module	demo.kit.index	{"language":"typescript","path":"kit/index.ts"}
+module	demo.local	{"language":"typescript","path":"local.ts"}
+simple_name	local	["demo.local.local"]
+simple_name	make	["demo.kit.index.make"]
+simple_name	run	["demo.device.run","demo.device.web.run"]
+simple_name	stop	["demo.device.stop","demo.device.web.stop"]
+E	CONTAINS_MODULE	Folder	"<root>/kit"	Module	"demo.kit.index"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.device"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.device.web"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.local"	{}
+E	DEFINES	Module	"demo.device"	Function	"demo.device.run"	{}
+E	DEFINES	Module	"demo.device"	Function	"demo.device.stop"	{}
+E	DEFINES	Module	"demo.device.web"	Function	"demo.device.web.run"	{}
+E	DEFINES	Module	"demo.device.web"	Function	"demo.device.web.stop"	{}
+E	DEFINES	Module	"demo.kit.index"	Function	"demo.kit.index.make"	{}
+E	DEFINES	Module	"demo.local"	Function	"demo.local.local"	{}
+E	DEFINES_CONSTANT	Module	"demo.app"	Constant	"demo.app.kit"	{}
+E	IMPORTS	Module	"demo.app"	ExternalModule	"store.core"	{"alias":"save","col":0,"end_col":34,"end_line":2,"imported_name":"save","line":2}
+E	IMPORTS	Module	"demo.app"	Module	"demo.device.web"	{"alias":"run","col":0,"end_col":31,"end_line":1,"imported_name":"run","line":1}
+E	IMPORTS	Module	"demo.app"	Module	"demo.device.web"	{"alias":"stop","col":0,"end_col":32,"end_line":6,"imported_name":"stop","line":6}
+E	IMPORTS	Module	"demo.app"	Module	"demo.kit.index"	{"alias":"kit","col":0,"end_col":27,"end_line":5,"line":5}
+E	IMPORTS	Module	"demo.app"	Module	"demo.local"	{"alias":"local","col":0,"end_col":32,"end_line":3,"imported_name":"local","line":3}
+N	Constant	"demo.app.kit"	{"absolute_path":"<root>/app.ts","name":"kit","path":"app.ts","start_col":6,"start_line":5,"value":"require('kit')"}
+N	ExternalModule	"store.core"	{"name":"core","path":"store.core"}
+N	Function	"demo.device.run"	{"absolute_path":"<root>/device.ts","anchor_hash":"ah1:fa079a9d82fe8d6a19ebab133c5b2bf4ec54399b3febe4310b0e35df8b8c2e32","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"run","name_start_col":16,"name_start_line":1,"param_types":[],"path":"device.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.device.stop"	{"absolute_path":"<root>/device.ts","anchor_hash":"ah1:9eb0198969bbe37e40a48215cdcb62f773d29ecf407e523bfecfd8886d819bd4","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"stop","name_start_col":16,"name_start_line":2,"param_types":[],"path":"device.ts","positional_params":[],"start_col":7,"start_line":2}
+N	Function	"demo.device.web.run"	{"absolute_path":"<root>/device.web.ts","anchor_hash":"ah1:fa079a9d82fe8d6a19ebab133c5b2bf4ec54399b3febe4310b0e35df8b8c2e32","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"run","name_start_col":16,"name_start_line":1,"param_types":[],"path":"device.web.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.device.web.stop"	{"absolute_path":"<root>/device.web.ts","anchor_hash":"ah1:9eb0198969bbe37e40a48215cdcb62f773d29ecf407e523bfecfd8886d819bd4","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"stop","name_start_col":16,"name_start_line":2,"param_types":[],"path":"device.web.ts","positional_params":[],"start_col":7,"start_line":2}
+N	Function	"demo.kit.index.make"	{"absolute_path":"<root>/kit/index.ts","anchor_hash":"ah1:f975ebaa6632fe025a20ce1778eb49735833bbca49243b9501ca1a160ffb5b4e","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"make","name_start_col":16,"name_start_line":1,"param_types":[],"path":"kit/index.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.local.local"	{"absolute_path":"<root>/local.ts","anchor_hash":"ah1:24f6fa39ebaf50d253fbd0adc6c21fda2687534229e59d2ae7c304bd5391f0e5","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"local","name_start_col":16,"name_start_line":1,"param_types":[],"path":"local.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"d2372b10f1596c5c410a36abc00656ffdc9dfb3ed069441246d982d119886720","name":"app.ts","path":"app.ts","unresolved_references":["demo.none.none"],"unresolved_specifiers":["./none"]}
+N	Module	"demo.device"	{"absolute_path":"<root>/device.ts","flow_covered":true,"interface_fingerprint":"807a37e0741a2f99798670743b9f9c341d0a6bb5ddc079a96a91f6eda1b45695","name":"device.ts","path":"device.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.device.web"	{"absolute_path":"<root>/device.web.ts","flow_covered":true,"interface_fingerprint":"807a37e0741a2f99798670743b9f9c341d0a6bb5ddc079a96a91f6eda1b45695","name":"device.web.ts","path":"device.web.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.kit.index"	{"absolute_path":"<root>/kit/index.ts","flow_covered":true,"interface_fingerprint":"2aa6d4a5655b59e9c8000470ab426551de0c6bfc77c2f294aed171d88edd816d","name":"index.ts","path":"kit/index.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.local"	{"absolute_path":"<root>/local.ts","flow_covered":true,"interface_fingerprint":"8deeb64558f7cf994db5ff6f8920a5221e9e48ab6f5c708b88494e009b327062","name":"local.ts","path":"local.ts","unresolved_references":[],"unresolved_specifiers":[]}

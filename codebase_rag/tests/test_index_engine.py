@@ -150,14 +150,14 @@ def test_family_rule_and_defaults_table_invariants() -> None:
     for unit in units:
         assert unit <= available or not (unit & available)
 
-    # Phase 3's step 12 moved Go's default to Rust; every other language's
-    # is still Python's.
+    # Phase 3's step 12 moved Go's default to Rust and phase 4's the
+    # JavaScript family's; every other language's is still Python's.
     assert {
         lang
         for unit, engine in cs.INDEX_ENGINE_DEFAULTS.items()
         for lang in unit
         if engine == E.RUST
-    } == {L.GO}
+    } == {L.GO} | _JS_FAMILY
 
 
 @pytest.mark.usefixtures("no_engine_preview")
@@ -173,12 +173,14 @@ def test_resolution_fallbacks_and_warnings(
 ) -> None:
     assert rust_engine_languages() == frozenset()
 
-    # Python no longer indexes Go, so it runs on Rust whatever is listed.
-    go_alone = {**dict.fromkeys(L, E.PYTHON), L.GO: E.RUST}
+    # Python no longer indexes Go or the JS/TS family, so they run on Rust
+    # whatever is listed.
+    moved = dict.fromkeys(_JS_FAMILY | {L.GO}, E.RUST)
+    moved_alone = {**dict.fromkeys(L, E.PYTHON), **moved}
     for spec in ("auto", "python", "rust"):
         records.clear()
         engines = resolve_index_engines(parse_index_engine(spec))
-        assert engines == go_alone
+        assert engines == moved_alone
         assert [m for lvl, m in records if lvl == "WARNING"] == []
     assert [lvl for lvl, _ in records] == ["DEBUG"]
 
@@ -206,7 +208,7 @@ def test_resolution_fallbacks_and_warnings(
         lang
         for lang, e in resolve_index_engines(parse_index_engine("rust")).items()
         if e == E.RUST
-    } == {L.GO, L.PHP}
+    } == {L.GO, L.PHP} | _JS_FAMILY
     assert resolve_index_engines(parse_index_engine("auto"))[L.PHP] == E.RUST
     assert resolve_index_engines(parse_index_engine("php=python"))[L.PHP] == E.PYTHON
 
@@ -222,6 +224,23 @@ def test_go_on_python_is_warned_about_once_and_runs_on_rust(
     assert warnings == [
         "CGR_INDEX_ENGINE asks for go on Python, which no longer indexes it; "
         "go indexes on Rust"
+    ]
+
+
+@pytest.mark.usefixtures("no_engine_preview")
+def test_js_ts_on_python_is_warned_about_once_and_runs_on_rust(
+    records: list[tuple[str, str]],
+) -> None:
+    family = ",".join(f"{language}=python" for language in sorted(_JS_FAMILY))
+    for spec in (family, f"auto,{family}", "python"):
+        engines = resolve_index_engines(parse_index_engine(spec))
+        assert {engines[language] for language in _JS_FAMILY} == {E.RUST}, spec
+    warnings = [message for level, message in records if level == "WARNING"]
+    asked = [message for message in warnings if "asks for go" not in message]
+    assert sorted(asked) == [
+        f"CGR_INDEX_ENGINE asks for {language} on Python, which no longer "
+        f"indexes it; {language} indexes on Rust"
+        for language in sorted(_JS_FAMILY)
     ]
 
 

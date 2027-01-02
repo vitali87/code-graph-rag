@@ -157,6 +157,7 @@ fn run(root: &PathBuf, claims: &[Claim], rules: &Rules, engine: &Engine) -> Vec<
             fields: true,
             variants: true,
             constants: Some(200),
+            no_local_methods: false,
         },
     };
     engine.js_ts_read(root, claims, &walk)
