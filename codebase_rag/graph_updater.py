@@ -9558,11 +9558,7 @@ class GraphUpdater:
         """
         if self._is_full_build or (self.capture.enabled_rels - cs.INTERFACE_SKIP_RELS):
             return {}
-        fresh = {
-            key: fingerprint
-            for path, key, data in sources
-            if (fingerprint := self._source_interface_fingerprint(path, data))
-        }
+        fresh = self._interface_fingerprints(sources)
         if not fresh or not isinstance(self.ingestor, QueryProtocol):
             return {}
         prefix = self.project_name + cs.SEPARATOR_DOT
@@ -9585,16 +9581,38 @@ class GraphUpdater:
         ]
         return stable_interface_modules(rows, fresh, longer_projects)
 
-    def _source_interface_fingerprint(self, path: Path, data: bytes) -> str | None:
+    def _interface_fingerprints(
+        self, sources: Iterable[tuple[Path, str, bytes]]
+    ) -> dict[str, str]:
+        """The interface fingerprint of each of `sources` that has one, by its
+        key: the Python files' together on the engine where it reads the
+        run's, every other through py-tree-sitter."""
+        fingerprinted = INTERFACE_LANGUAGES - _semantic_frontend_languages(
+            self.python_frontend
+        )
+        python: list[tuple[str, bytes]] = []
+        found: dict[str, str | None] = {}
+        for path, key, data in sources:
+            language = self._tree_sitter_language(path)
+            if language is None or language not in fingerprinted:
+                continue
+            if language == cs.SupportedLanguage.PYTHON and self._python_read_by_engine:
+                python.append((key, data))
+            else:
+                found[key] = self._parsed_interface_fingerprint(path, data, language)
+        if python:
+            read = python_engine.python_interfaces(self.repo_path, python)
+            found |= zip((key for key, _ in python), read, strict=True)
+        return {key: value for key, value in found.items() if value}
+
+    def _parsed_interface_fingerprint(
+        self, path: Path, data: bytes, language: cs.SupportedLanguage
+    ) -> str | None:
         """The interface fingerprint of `data` parsed as the run will parse
-        it, or None when its language has none."""
-        language = self._tree_sitter_language(path)
-        if (
-            language not in INTERFACE_LANGUAGES
-            or language in _semantic_frontend_languages(self.python_frontend)
-            or (language_queries := self.queries.get(language)) is None
-            or (parser := language_queries.get(cs.KEY_PARSER)) is None
-        ):
+        it, or None when its language has no parser."""
+        if (language_queries := self.queries.get(language)) is None or (
+            parser := language_queries.get(cs.KEY_PARSER)
+        ) is None:
             return None
         tree = parse_with_preproc_recovery(
             parser, grammar_bytes(data, language, path), language

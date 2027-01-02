@@ -7,7 +7,7 @@
 //! result they call, and the members they call.
 //!
 //! Each answer is the Python scan's for the same bytes, which
-//! `test_python_flow_scan.py` compares it with; the closure reads a file here
+//! `test_python_engine_sync_reads.py` compares it with; the closure reads a file here
 //! only while Python is on the engine. Of the forms Python's scan knows for
 //! every language, these are Python's: a call is a `call`; a member is an
 //! `attribute`, named by its own name; a function written in place is a
@@ -21,7 +21,7 @@ use tree_sitter::Node;
 use super::constructors::{self, parameters, Constructor};
 use super::extract::{Definition, Definitions};
 use super::types::returns::SELF;
-use super::{grammar_source, python_parser, syntax as py, Claim, Interpreter, PYTHON_LANGUAGE};
+use super::{syntax as py, Interpreter, PYTHON_LANGUAGE};
 use crate::engine::callable_flow::Place;
 use crate::engine::go::extract::{children, named_children, text};
 use crate::engine::js_ts::calls::nodes::{field_name, from_the_end, name_of};
@@ -94,22 +94,15 @@ impl Engine {
         (interface, scopes): (&InterfaceRules, &ScopeRules),
         interpreter: &dyn Interpreter,
     ) -> Vec<Option<FlowScan>> {
-        self.map_init_ordered(sources, python_parser, |parser, (path, bytes)| {
-            let claim = Claim {
-                path: path.clone(),
-                module_qn: String::new(),
-                notebook: false,
-            };
-            let source = grammar_source(&claim, bytes, interpreter)?;
-            let tree = parser.as_mut()?.parse(&source, None)?;
-            let root = tree.root_node();
+        self.python_parsed(sources, interpreter, |root, source| {
+            let aliases = import_aliases(root, source);
             let file = File {
-                source: &source,
-                aliases: import_aliases(root, &source),
+                source,
+                aliases,
                 interface,
                 scopes,
             };
-            Some(file.scan(root))
+            file.scan(root)
         })
     }
 }

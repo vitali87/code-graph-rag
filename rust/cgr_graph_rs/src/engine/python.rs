@@ -2542,6 +2542,26 @@ impl PyEngine {
         Ok(found.map(|found| found.map(python_flow_scan)).collect())
     }
 
+    /// The interface fingerprint of each source, given as for
+    /// `python_flow_scans` (`Engine::python_interfaces`); None for a parse
+    /// that did not finish.
+    fn python_interfaces(
+        &self,
+        py: Python<'_>,
+        sources: Vec<(String, Vec<u8>)>,
+        rules: &Bound<'_, PyDict>,
+        decode: Py<PyAny>,
+    ) -> PyResult<Vec<Option<String>>> {
+        let (interface, scopes) = interface_rules_of(rules)?;
+        let interpreter = Running::new(decode);
+        let found = py.detach(|| {
+            self.engine
+                .python_interfaces(&sources, (&interface, &scopes), &interpreter)
+        });
+        interpreter.raised()?;
+        Ok(found)
+    }
+
     /// The type checker driver's bounds (`engine::go::gotypes::Limits`), by
     /// the names `go_type_facts` takes them under: seconds, entries and
     /// tries.

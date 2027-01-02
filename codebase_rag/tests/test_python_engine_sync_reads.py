@@ -1,10 +1,11 @@
-"""The callable-flow closure's read of a Python file on the engine against
-py-tree-sitter's (`rust/cgr_graph_rs/src/engine/py/flow_scan.rs`), as
-`test_js_ts_flow_scan.py` compares JS/TS's.
+"""What a sync and a re-ingest judge Python files by before they re-parse any,
+read on the engine against what py-tree-sitter's trees say: the callable-flow
+closure's read of a file (`rust/cgr_graph_rs/src/engine/py/flow_scan.rs`), as
+`test_js_ts_flow_scan.py` compares JS/TS's, and the fingerprint of what a file
+shows to its callers (`Engine.python_interfaces`).
 
-A sync on the preview reads the files its closure meets there, in a batch on
-the engine's pool. Each source below is read both ways and the two must match
-field for field.
+On the preview both are read in batches on the engine's pool. Each source below
+is read both ways and the two must match field for field.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
-from tree_sitter import QueryCursor
+from tree_sitter import Node, QueryCursor
 
 from codebase_rag import constants as cs
 from codebase_rag import index_engine, python_engine
@@ -23,6 +24,7 @@ from codebase_rag.parsers.callable_flow_scope import (
     FileFlowFunctions,
     python_file_flow,
 )
+from codebase_rag.parsers.interface_fingerprint import interface_fingerprint
 from codebase_rag.parsers.utils import sorted_captures
 from codebase_rag.tests.js_ts_calls_harness import damaged, written_repo
 from codebase_rag.tests.python_callbacks_corpus import generated_callback_sources
@@ -129,11 +131,14 @@ _SOURCES = {
 }
 
 
-def _python(source: bytes) -> FileFlowFunctions:
-    held = load_parsers()[1][PYTHON]
-    parser = held[cs.KEY_PARSER]
+def _parsed(source: bytes) -> Node:
+    parser = load_parsers()[1][PYTHON][cs.KEY_PARSER]
     assert parser is not None
-    root = parser.parse(grammar_bytes(source, PYTHON, Path("a.py"))).root_node
+    return parser.parse(grammar_bytes(source, PYTHON, Path("a.py"))).root_node
+
+
+def _python(root: Node) -> FileFlowFunctions:
+    held = load_parsers()[1][PYTHON]
     functions = sorted_captures(QueryCursor(held[cs.QUERY_FUNCTIONS]), root)
     classes = sorted_captures(QueryCursor(held[cs.QUERY_CLASSES]), root)
     return FileFlowFunctions(
@@ -168,10 +173,14 @@ def _differences(python: FileFlowFunctions, engine: FileFlowFunctions) -> list[s
 def _assert_same(sources: Mapping[str, str]) -> int:
     """How many functions the two read alike in the files of `sources`."""
     encoded = {name: text.encode() for name, text in sources.items()}
+    roots = {name: _parsed(source) for name, source in encoded.items()}
+    interfaces = python_engine.python_interfaces(Path(), list(encoded.items()))
+    shown = [interface_fingerprint(root, PYTHON) for root in roots.values()]
+    assert [name for name, a, b in zip(encoded, shown, interfaces) if a != b] == []
     differ: list[str] = []
     read = 0
     for (name, source), engine in zip(encoded.items(), _engine(encoded), strict=True):
-        python = _python(source)
+        python = _python(roots[name])
         read += len(python.functions)
         differ += [
             f"{name}: {difference}\n{source!r}"
@@ -221,8 +230,11 @@ def test_a_source_is_decoded_as_the_grammar_is_handed_it(
     source: bytes, names: list[str]
 ) -> None:
     (flow,) = _engine({"a.py": source})
+    (shown,) = python_engine.python_interfaces(Path(), [("a.py", source)])
 
-    assert not _differences(_python(source), flow)
+    root = _parsed(source)
+    assert not _differences(_python(root), flow)
+    assert shown == interface_fingerprint(root, PYTHON)
     assert [fn.name for fn in flow.functions] == names
 
 
@@ -267,30 +279,44 @@ _FLOW_REPO = {
 def test_an_update_reads_its_files_on_the_engine(
     how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    batches: list[int] = []
-    read = python_engine.python_flow_scans
+    scanned: list[str] = []
+    judged: list[str] = []
+    scans, interfaces = python_engine.python_flow_scans, python_engine.python_interfaces
 
-    def counted(
+    def noted_scans(
         repo_path: Path, sources: Sequence[tuple[str, bytes]]
     ) -> list[PythonFlowScan | None]:
-        batches.append(len(sources))
-        return read(repo_path, sources)
+        scanned.extend(path for path, _source in sources)
+        return scans(repo_path, sources)
+
+    def noted_interfaces(
+        repo_path: Path, sources: Sequence[tuple[str, bytes]]
+    ) -> list[str | None]:
+        judged.extend(path for path, _source in sources)
+        return interfaces(repo_path, sources)
 
     monkeypatch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
     repo = written_repo(tmp_path / "repo", _FLOW_REPO)
     python = Synced(repo, tmp_path / "python", spec=f"{PYTHON}=python")
     rust = Synced(repo, tmp_path / "rust", spec=f"{PYTHON}=rust")
-    monkeypatch.setattr(python_engine, "python_flow_scans", counted)
-    # What it exports changes, so the files that call into it join.
-    written_repo(repo, {"util.py": "def log(text, more=None): pass\n"})
+    monkeypatch.setattr(python_engine, "python_flow_scans", noted_scans)
+    monkeypatch.setattr(python_engine, "python_interfaces", noted_interfaces)
+    # What util.py exports changes, so the files that call into it join; what
+    # reader.py does not.
+    edit = {
+        "util.py": "def log(text, more=None): pass\n",
+        "reader.py": f"{_FLOW_REPO['reader.py']}# a line more\n",
+    }
+    written_repo(repo, edit)
 
     for synced in (python, rust):
         if how == "sync":
             synced.run()
         else:
-            synced.reingest(["util.py"], [])
-        assert bool(batches) == (synced is rust)
+            synced.reingest(sorted(edit), [])
+        assert sorted(judged) == ([] if synced is python else sorted(edit))
+        assert bool(scanned) == (synced is rust)
 
     _assert_engines_agree(python, rust)
     assert rust.held is not None
-    assert set(rust.held._reparsed_file_keys) >= set(_FLOW_REPO) - {"reader.py"}
+    assert set(rust.held._reparsed_file_keys) >= set(_FLOW_REPO)

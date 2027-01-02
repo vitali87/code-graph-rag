@@ -996,6 +996,15 @@ class Engine(Protocol):
         decode: Callable[[str, bytes], bytes],
     ) -> list[PythonFlowScan | None]: ...
 
+    # The interface fingerprint of each, by which a run judges whether an edit
+    # concerns a file's callers.
+    def python_interfaces(
+        self,
+        sources: Sequence[tuple[str, bytes]],
+        rules: TreeRules,
+        decode: Callable[[str, bytes], bytes],
+    ) -> list[str | None]: ...
+
     # Go's definitions (phase 3, step 4; go_engine.py): the project index of
     # a run's files with Go's part filled, read on the pool and folded in
     # walk order, the Go files it could not read, and the handle that holds

@@ -427,7 +427,7 @@ class TestARunAfterAnEdit:
         # Read by the engine alone, on a full build, a sync and a re-ingest.
         # An edited file's interface, by which a sync chooses what it
         # re-parses, is Python's until phase 5.
-        _with_parsers(monkeypatch, "_source_interface_fingerprint")
+        _with_parsers(monkeypatch, "_parsed_interface_fingerprint")
         repo = written_repo(tmp_path / "repo", _SYNCED)
         with ExitStack() as held_open:
             run = _Unparsed(repo, tmp_path / "run", held_open)
