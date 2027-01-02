@@ -1939,6 +1939,32 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      the same, with each file's, on django (139,664 edges), Superset (7,096)
      and 124 generated repositories, half of them damaged.
 
+   - The switch (#PSWITCH): on the preview, stage 7 asks the engine for what
+     every Python file of the run writes
+     (`GraphUpdater._run_python_calls_on_the_engine`), and Python's call pass
+     walks and parses none of them. With each file's rows come what the run
+     keeps of it for the next one: the names a file added later may define (a
+     fixture, a class's `__call__`), which attribute calls led nowhere, and
+     what its constructors keep and are made with, which pass 2 and the
+     following read as they read what Python's pass leaves. The engine is told
+     what Python's pass is: the calls by name that `.cgr.toml` declares, and
+     what Jedi says of a call, by the place and the spelling of the name
+     called.
+
+     It reads a file again only as the index was made of it: one that changed
+     in between writes nothing, and the next run reads it. Python's pass
+     stays for the I/O group, which reads its walk until step 9, and for a
+     re-ingest, until step 8.
+
+     *Tests:* `test_python_engine_call_pass.py` says which pass takes which
+     files, what goes to the engine beside them and what it leaves for the
+     next run; `test_python_engine_files.py` holds what each file keeps to
+     Python's, beside its edges; `test_python_engine_reads.py` compares whole
+     runs, syncs and re-ingests, now with the calls on the engine; and the
+     whole suite was run with `--engine-mode both --engine-preview python`.
+     By hand, whole runs are the same line for line, graph, index and file
+     plans, on #REALRUNS.
+
    *Tests of the whole step:* itsdangerous's,
    attrs's and cJSON's graphs and answers on the preview equal the
    recorded ones, with Jedi off; `compare` with Jedi on; the preview count
