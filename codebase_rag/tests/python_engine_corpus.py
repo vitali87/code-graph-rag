@@ -19,6 +19,7 @@ statement that can hold one, and names declared twice.
 from __future__ import annotations
 
 import ast
+import json
 import random
 from functools import cache
 from pathlib import Path
@@ -597,6 +598,22 @@ def _project_import(rng: random.Random, depth: int) -> str:
     drawn_names = (_pick(rng, IMPORT_PARTS) for _ in range(rng.choice((1, 1, 2, 3))))
     names = ", ".join(_named(rng, name) for name in drawn_names)
     return f"from {dots}{module} import {names}\n"
+
+
+def notebook(*sources: str) -> str:
+    """A Jupyter notebook whose code cells hold `sources`, written as Jupyter
+    writes one: a string on its own line for each line of code."""
+    cells = [
+        {"cell_type": "code", "outputs": [], "source": source.splitlines(keepends=True)}
+        for source in sources
+    ]
+    document = {
+        "cells": cells,
+        "metadata": {"language_info": {"name": "python"}},
+        "nbformat": 4,
+        "nbformat_minor": 5,
+    }
+    return json.dumps(document, indent=1)
 
 
 def generated_project(rng: random.Random) -> dict[str, str]:

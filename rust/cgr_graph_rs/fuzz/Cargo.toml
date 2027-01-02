@@ -140,3 +140,10 @@ path = "fuzz_targets/python_extract.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "python_notebook"
+path = "fuzz_targets/python_notebook.rs"
+test = false
+doc = false
+bench = false

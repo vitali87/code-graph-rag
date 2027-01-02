@@ -1614,10 +1614,19 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      limit: the engine gives up after 200,000 names or 330 star imports in one
      another, and the name stays as it is written.
 
+     The seventh (#4453) is the notebook reader: the engine lays a notebook's
+     code cells out as `notebook.py` does (`py::notebook`) and reads them as
+     any other file, so its names are the engine's own and no longer handed in
+     with another language's. `test_python_engine_notebook.py` holds the reader
+     to Python's on generated and damaged notebooks, and the tests of the
+     definitions, the names and where they lead have notebooks among their
+     files. None of 385,000 generated notebooks nor of 181 real ones was read
+     differently. The `python_notebook` fuzz target holds each line of code to
+     the line it is written on.
+
      Still Python's: where the source roots are, bases, `overrides_external`,
-     the notebook reader, `index.txt`, and
-     `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the rows of step 4b
-     must follow.
+     `index.txt`, and `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the
+     rows of step 4b must follow.
    - 4b, the definition rows written at stage 6 from the engine's
      properties, Python's held and dropped (`PythonRowsGate`), as #3994
      does for JS/TS. *Tests:* the stored graph unchanged on every Python

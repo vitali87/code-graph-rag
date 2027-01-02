@@ -10,14 +10,14 @@ pass wrote, and hold the engine's rows to them node for node and key by key,
 absent keys included: the corners of each rule (the strings that are
 docstrings, `__all__` in each form, decorators and modifiers, parameter
 shapes, overload stubs, second names, names declared twice, definitions in
-every statement, recovered parses, other encodings), every Python source the
+every statement, recovered parses, other encodings, notebooks), every Python source the
 tests write, and files generated from all those pieces. The rows are the same
 on one thread, two and every core.
 
 The engine leaves out what the file alone does not decide: a method that
 overrides one of a base from outside the repository
 (`KEY_OVERRIDES_EXTERNAL`), which the class's bases say, and the keys the run
-sets. A notebook is a later slice's.
+sets.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.tests.python_engine_corpus import (
     generated_definition_sources,
+    notebook,
     python_project,
     written_snippets,
 )
@@ -92,6 +93,20 @@ _RUN_KEYS = frozenset(
 
 # The corners of each rule, each a repository of its own.
 CORNERS: dict[str, dict[str, str | bytes]] = {
+    "a notebook": {
+        "n.ipynb": notebook(
+            "'''Module doc.'''\n__all__ = ['f']\n",
+            "%%bash\ndef lost(): pass\n",
+            "%load_ext x\n@dec\ndef f(a: int) -> int:\n    'F doc'\n    return a\n",
+            "%%time\nclass C(B):\n    '''C doc.\n\n    !ls\n    '''\n"
+            "    def m(self): !ls\n    def f(self): pass\n    n = f\n",
+            "files = !ls\nif files:\n    !rm {files}\n    def f(): pass\n",
+            "text = 'é'; f(\n",
+        ),
+        "one_string.ipynb": '{"cells": [{"cell_type": "code", "source": '
+        '"def f():\\n  pass\\nclass C: pass"}], "nbformat": 4}',
+        "only_prose.ipynb": notebook(),
+    },
     "declarations": {
         "a.py": (
             '"""Module doc."""\n'
@@ -472,7 +487,10 @@ def _repo(root: Path, files: Mapping[str, str | bytes]) -> Path:
 def _generated() -> Iterator[tuple[str, str]]:
     sources = generated_definition_sources(random.Random(_SEED), _GENERATED)
     for index, text in enumerate(sources):
-        yield f"g{index:04d}/g.py", text
+        if index % 5:
+            yield f"g{index:04d}/g.py", text
+        else:
+            yield f"g{index:04d}/g.ipynb", notebook("%time\n", text, text)
 
 
 def _written() -> Iterator[tuple[str, str]]:
@@ -645,7 +663,7 @@ class TestThePreviewReadsBesidePass2:
             for corner, corner_files in CORNERS.items()
             for rel, data in corner_files.items()
         }
-        repo = _repo(tmp_path / "repo", {**files, "notes.ipynb": _NOTEBOOK})
+        repo = _repo(tmp_path / "repo", files)
         python_run, python_store = _index(repo, tmp_path / "python", PYTHON)
         monkeypatch.setattr(index_engine, "PREVIEW", frozenset({PYTHON}))
 
@@ -670,11 +688,3 @@ class TestThePreviewReadsBesidePass2:
             python_engine.python_read(tmp_path, [], python_project(tmp_path))
 
         assert str(raised.value) == ex.PYTHON_ENGINE_MISSING
-
-
-# A notebook, which the engine does not read yet and pass 2 registers.
-_NOTEBOOK = (
-    '{"cells": [{"cell_type": "code", "source": ["def in_notebook(): pass\\n"]}],'
-    ' "metadata": {"language_info": {"name": "python"}},'
-    ' "nbformat": 4, "nbformat_minor": 5}'
-)
