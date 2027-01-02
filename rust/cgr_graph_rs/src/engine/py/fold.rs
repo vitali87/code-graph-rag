@@ -91,6 +91,7 @@ impl Unnamed {
         let in_file = InFile::new(module_qn, &file.bindings.mapping, is_module);
         let mut bases = Vec::new();
         file.members = constant_members(module_qn, extracted.constants);
+        file.folded = extracted.folded;
         // The names the library's classes that a class extends have, by the
         // class's place among the registrations.
         let mut overridden: HashMap<usize, HashSet<&str>> = HashMap::new();
@@ -104,7 +105,11 @@ impl Unnamed {
                 mut properties,
                 bases: written,
                 mut members,
+                invoked,
             } = registration;
+            if !invoked.is_empty() {
+                file.invoked.push((place, invoked));
+            }
             let parent = match containment {
                 Containment::Module => Container::Module,
                 Containment::Within(outer) => Container::Function(under(module_qn, &outer)),

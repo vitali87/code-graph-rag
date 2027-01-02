@@ -1685,9 +1685,23 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      and members of django, pandas, Superset, the standard library and this
      repository, the files of django and Superset damaged at random too, and
      207,000 of generated files had no difference.
-   - 4d, neither pass 2 nor stage 3 reads a Python file, and the run writes
-     the engine's rows and facts. The engine reads
-     before change detection's dependents and hands it the fingerprints.
+   - 4d, in two parts. The first (#RRRR) fills the run's own tables of its
+     Python files from the fold (`python_hand_back.py`), which pass 2 fills
+     while it parses and every later pass still on Python reads: the modules,
+     the registry's definitions with their marks, where each function starts,
+     the import tables, the folded overloads, the parameters a body calls, the
+     classes' bases and the route handlers. Step 6 had planned that for the
+     import processor. Nothing calls it yet. *Tests:*
+     `test_python_engine_hand_back.py` indexes written and generated
+     repositories, keeps what pass 2 has filled when the fold is made, fills a
+     fresh updater's tables from the fold and holds the two to each other,
+     table by table and in order where a table is read in one. 923,000 entries
+     of django, pandas, Superset, the standard library and this repository,
+     the files of django and Superset damaged at random too, and 336,000 of
+     generated files had no difference. Filling django's takes 1.5 seconds.
+   - The second part of 4d: neither pass 2 nor stage 3 reads a Python file,
+     and the run writes the engine's rows and facts. The engine reads before
+     change detection's dependents and hands it the fingerprints.
      The slot registration and the digest check come in, as #3975 does for
      Go. *Tests:* with the `io` group off, no Python file is parsed by
      Python before stage 7 under the preview; a file edited before the
@@ -1706,7 +1720,6 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    - Adds:
      - the override walk over Python's classes, with the MRO shadow
        overrides and the external bases from the table;
-     - the hand-back of Python's tables into the import processor;
      - the dispatch-dependents rule's new half.
    - Tests: OVERRIDES and the `py_*` sections through the preview, at
      zero; `test_dispatch_dependents.py`'s cases through the engine.

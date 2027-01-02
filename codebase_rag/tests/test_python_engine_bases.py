@@ -89,7 +89,8 @@ def _names_apart(run: _Run) -> list[str]:
         if entry.language == PYTHON
     ]
     engine = [
-        (base.child, base.base_index, base.deferred, base.site) for base in _bases(run)
+        (base.child, base.base_index, base.deferred, site_properties(base.site))
+        for base in _bases(run)
     ]
     if python == engine:
         return []
@@ -115,7 +116,10 @@ def _edges_apart(run: _Run) -> set[_Shown]:
             if base.external
             else str(registry[base.parent])
         )
-        properties = {cs.KEY_BASE_INDEX: base.base_index, **base.site}
+        properties = {
+            cs.KEY_BASE_INDEX: base.base_index,
+            **(site_properties(base.site) or {}),
+        }
         engine.add(_shown(base.child, label, base.parent, properties))
     children = {base.child for base in _bases(run)}
     python = {

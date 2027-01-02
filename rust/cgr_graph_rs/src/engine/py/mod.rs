@@ -162,9 +162,12 @@ pub struct WalkRules<'r> {
 /// out), its import statements (`imports`), what they bind (`bindings`) and
 /// what its names hold once it has run (`runtime`; None for a module whose
 /// statements nest too deep); what contains each definition (`rows`), in the
-/// order of the rows after the Module's; and the members its definitions
-/// declare, with what pass 2 queues of them for after stage 6 (`facts`), which
-/// for its imports is the edges among what they bind.
+/// order of the rows after the Module's; the members its definitions declare,
+/// with what pass 2 queues of them for after stage 6 (`facts`), which for its
+/// imports is the edges among what they bind; and what the call pass asks:
+/// where the `@overload` stubs left out start (`overloads`), and the
+/// parameters that the body of each definition calls, with their places, by
+/// the definition's place among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonFile {
     pub path: String,
@@ -178,6 +181,8 @@ pub struct PythonFile {
     pub parents: Vec<rows::Parent>,
     pub members: Vec<Member>,
     pub pending: Pending,
+    pub folded: Vec<usize>,
+    pub invoked: Vec<(usize, Vec<(String, usize)>)>,
 }
 
 /// What the grammar reads of a file's bytes (`grammar_bytes`): a notebook's
@@ -253,6 +258,8 @@ impl Engine {
                     parents: Vec::new(),
                     members: Vec::new(),
                     pending: Pending::default(),
+                    folded: Vec::new(),
+                    invoked: Vec::new(),
                     exported: dunder_all::listed(root, &source),
                     runtime: runtime::exports(root, &source, &bound, &mut guards),
                     bindings,

@@ -62,8 +62,9 @@ pub struct ImportTables {
     /// The names by the statement that bound each last, where that is not
     /// their order in `mapping` (`python_binding_order`).
     pub order: Option<Vec<String>>,
-    /// The names whose last import does not run with the module.
-    pub scopes: Vec<(String, Scope)>,
+    /// Where the statement that bound each last stands, in the order of
+    /// `mapping` (`_import_sites`).
+    pub sites: Vec<EdgeSite>,
     /// Every target of a name that two imports bind apart
     /// (`python_import_rebinds`).
     pub rebinds: Vec<(String, BTreeSet<String>)>,
@@ -235,8 +236,7 @@ impl Bindings {
             .zip(names.keys())
             .any(|((name, _), held)| *name != held);
         let order = moved.then(|| order.into_iter().map(|(name, _)| name.clone()).collect());
-        let scope =
-            |(name, binding): (&String, &Binding)| Some((name.clone(), sites[binding.site].scope?));
+        let last = |(_, binding): (&String, &Binding)| sites[binding.site].clone();
         // A plain import's site has its edge already, whoever holds the name.
         let plain_sites: HashSet<usize> = plain.iter().map(|edge| edge.site).collect();
         let bound = names.iter().map(|(_, binding)| binding);
@@ -250,7 +250,7 @@ impl Bindings {
             .collect();
         let tables = ImportTables {
             order,
-            scopes: names.iter().filter_map(scope).collect(),
+            sites: names.iter().map(last).collect(),
             rebinds: rebinds
                 .iter()
                 .map(|(name, targets)| (name.clone(), targets.clone()))

@@ -113,11 +113,14 @@ def _edge_site(raw: engine_frame.RawPythonEdgeSite) -> PropertyDict:
 
 
 def _import_tables(raw: engine_frame.RawPythonBindings) -> PythonImportTables:
-    mapping, order, scopes, rebinds, conditional, edges = raw
+    mapping, order, sites, rebinds, conditional, edges = raw
     return PythonImportTables(
         mapping=dict(mapping),
         binding_order=None if order is None else tuple(order),
-        import_scopes={name: cs.ImportScope(scope) for name, scope in scopes},
+        sites={
+            name: _edge_site(site)
+            for (name, _), site in zip(mapping, sites, strict=True)
+        },
         rebinds=dict(rebinds),
         conditional=conditional,
         edges=[PythonImportEdge(name, _edge_site(site)) for name, site in edges],
@@ -146,7 +149,7 @@ def _runtime_exports(raw: engine_frame.RawPythonRuntime) -> PythonRuntimeExports
 def _base(raw: engine_frame.RawPythonBase) -> PythonBase:
     child, base_index, deferred, named, site = raw
     parent, external = named or (None, False)
-    return PythonBase(child, base_index, deferred, parent, external, _site(site))
+    return PythonBase(child, base_index, deferred, parent, external, site)
 
 
 def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
@@ -162,6 +165,7 @@ def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
         links,
         members,
         (facts, parameters, fields),
+        (overloads, invoked),
     ) = raw
     tables = _import_tables(bindings)
     return PythonDefinitionFile(
@@ -199,6 +203,9 @@ def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
                 for edge in tables.edges
             ],
         ),
+        overloads=frozenset(overloads),
+        # After the Module's row.
+        invoked={place + 1: dict(called) for place, called in invoked},
     )
 
 
