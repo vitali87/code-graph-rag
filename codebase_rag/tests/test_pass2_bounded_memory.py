@@ -154,6 +154,7 @@ def test_pre_parse_measures_trees_not_their_source(
     assert held <= updater.ast_cache.max_memory_bytes, held
 
 
+@pytest.mark.index_engine("python=python")
 def test_a_file_s_nodes_are_let_go_once_its_calls_are_processed(
     tmp_path: Path, python_parsers: _Parsers, monkeypatch: pytest.MonkeyPatch
 ) -> None:

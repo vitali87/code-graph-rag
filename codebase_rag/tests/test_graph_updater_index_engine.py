@@ -518,11 +518,12 @@ class _TierSpy:
         self.took: dict[str, list[cs.FileTier]] = {}
         dp = updater.factory.definition_processor
         self._spy(monkeypatch, dp, "process_file", T.TREE_SITTER)
-        # A Go file, or a JS/TS file under the preview, which the engine read
-        # ahead of pass 2 is registered at its place without a parse
-        # (go_engine.py, js_ts_engine.py).
+        # A Go or JS/TS file, or a Python one under the preview, which the
+        # engine read ahead of pass 2 is registered at its place without a
+        # parse (go_engine.py, js_ts_engine.py, python_engine.py).
         self._spy(monkeypatch, updater, "_register_go_slot", T.TREE_SITTER)
         self._spy(monkeypatch, updater, "_register_js_ts_slot", T.TREE_SITTER)
+        self._spy(monkeypatch, updater, "_register_python_slot", T.TREE_SITTER)
         self._spy(monkeypatch, dp, "process_dependencies", T.MANIFEST)
         self._spy(monkeypatch, updater, "_process_notebook", T.NOTEBOOK)
         self._spy(monkeypatch, updater.ast_grep_tier, "process_file", T.AST_GREP)
@@ -618,6 +619,10 @@ def test_every_selection_gives_the_same_ingestor_calls(
 
     for setting_value, spec in _selections(language):
         calls = index(setting_value, spec)
+        # The engine's rows go to the store together, not file by file.
+        if language in index_engine.PREVIEW:
+            assert _call_counts(calls) == _call_counts(today), (setting_value, spec)
+            continue
         assert calls == today, (setting_value, spec)
 
 
@@ -670,6 +675,7 @@ def test_route_agrees_with_the_tier_on_a_reingest(
     _check_routes(spy, EXPECTED_ROUTES)
 
 
+@pytest.mark.index_engine("python=python")
 @pytest.mark.parametrize(
     "route",
     [FileRoute(T.NONE), FileRoute(T.CPP_FRONTEND, L.PYTHON)],
