@@ -31,7 +31,7 @@ use super::syntax::{
     IDENTIFIER, METHOD_DECLARATION, RETURN_STATEMENT, SELECTOR_EXPRESSION, SHORT_VAR_DECLARATION,
     TYPE_ALIAS, TYPE_SPEC,
 };
-use super::{go_parser, wide_source};
+use super::{go_parser, source_text};
 use crate::engine::Engine;
 
 /// A call handing on the function's own parameter at `parameter`, at the
@@ -85,11 +85,11 @@ impl Engine {
     pub fn go_flow_scans(&self, sources: &[Vec<u8>]) -> Vec<Option<FlowScan>> {
         self.map_init_ordered(sources, go_parser, |parser, source| {
             let parser = parser.as_mut()?;
-            // As `grammar_bytes` hands the grammar a wide source.
-            let wide = wide_source(source);
-            let source = wide.as_deref().unwrap_or(source);
-            let tree = parser.parse(source, None)?;
-            Some(scan(tree.root_node(), source))
+            // As `grammar_bytes` hands the grammar a wide source or a binary
+            // file.
+            let source = source_text(source.clone());
+            let tree = parser.parse(&source, None)?;
+            Some(scan(tree.root_node(), &source))
         })
     }
 }

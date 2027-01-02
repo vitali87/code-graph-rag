@@ -527,6 +527,26 @@ fn a_wide_source_is_read_as_the_utf_8_it_holds() {
 }
 
 #[test]
+fn nothing_is_read_of_a_binary_file() {
+    let scratch = Scratch::new("go-binary");
+    fs::write(scratch.0.join("go.mod"), format!("module {MODULE_PATH}\n")).unwrap();
+    let text = b"package w\n\nfunc Named() {}\n".to_vec();
+    // Of text a NUL byte alone makes no binary file, nor does a byte that is
+    // not UTF-8.
+    let nul = [text.as_slice(), b"// \0\n"].concat();
+    let latin = [text.as_slice(), b"// \xe9\n"].concat();
+    let binary = [text.as_slice(), b"// \0\xe9\n"].concat();
+    for (name, bytes) in [("a.go", &nul), ("b.go", &latin), ("c.go", &binary)] {
+        fs::write(scratch.0.join(name), bytes).unwrap();
+    }
+
+    let index = indexed(1, &scratch.0, &[("a.go", ""), ("b.go", ""), ("c.go", "")]);
+
+    assert_eq!(named(&index, "Named"), ["proj.a.Named", "proj.b.Named"]);
+    assert_eq!(index.go.packages.get("proj.c"), None);
+}
+
+#[test]
 fn of_two_modules_of_one_path_the_one_holding_the_package_wins() {
     // A stub `go.mod` that pins a dependency declares the module path the
     // real tree does (#941): an import binds the folder that holds its

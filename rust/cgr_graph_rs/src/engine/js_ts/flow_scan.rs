@@ -31,7 +31,7 @@ use super::extract::{kind_in, own_name, registered_name, Captures, CLASSES, FUNC
 use super::{component, syntax as sx, Grammar, Parsers};
 use crate::engine::go::extract::{named_children, text};
 use crate::engine::go::flow_scan::{FlowScan, Forward, Function, Handed};
-use crate::engine::go::wide_source;
+use crate::engine::go::source_text;
 use crate::engine::Engine;
 
 /// A function written in place as an argument (`_FUNCTION_LITERALS`).
@@ -49,9 +49,9 @@ impl Engine {
         self.map_init_ordered(sources, Parsers::default, |parsers, asked| {
             let (path, language, bytes) = asked;
             let grammar = Grammar::of(language)?;
-            // As `grammar_bytes` hands the grammar a wide source, and a
-            // component's code without its markup.
-            let source = wide_source(bytes).unwrap_or_else(|| bytes.clone());
+            // As `grammar_bytes` hands the grammar a wide source or a binary
+            // file, and a component's code without its markup.
+            let source = source_text(bytes.clone());
             let source = component::viewed(source, path);
             let tree = parsers.of(grammar)?.parse(&source, None)?;
             Some(scan(tree.root_node(), &source, grammar))
