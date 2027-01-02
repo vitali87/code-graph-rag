@@ -47,6 +47,14 @@ fn edges(tables: &ImportTables) -> Vec<Edge<'_>> {
         .collect()
 }
 
+/// The names whose last import does not run with the module.
+fn scopes(tables: &ImportTables) -> Vec<(String, Scope)> {
+    let names = tables.mapping.iter().zip(&tables.sites);
+    names
+        .filter_map(|((name, _), site)| Some((name.clone(), site.scope?)))
+        .collect()
+}
+
 fn names(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
 }
@@ -93,7 +101,7 @@ fn each_import_binds_its_own_name() {
     );
     assert_eq!(tables.edges[0].1.at, (1, 0, 1, 36));
     assert_eq!(tables.order, None);
-    assert!(tables.scopes.is_empty() && tables.rebinds.is_empty());
+    assert!(scopes(&tables).is_empty() && tables.rebinds.is_empty());
     assert!(tables.conditional.is_empty());
 }
 
@@ -154,7 +162,7 @@ fn a_name_first_bound_under_an_if_is_conditional() {
 fn an_import_that_runs_later_leaves_the_edge_of_one_that_runs_now() {
     // The same target: both edges stay, the later one first.
     let tables = read("same", "from a import x\ndef f():\n    from a import x\n");
-    assert_eq!(tables.scopes, [("x".to_owned(), Scope::Function)]);
+    assert_eq!(scopes(&tables), [("x".to_owned(), Scope::Function)]);
     assert_eq!(
         edges(&tables),
         [
@@ -168,14 +176,27 @@ fn an_import_that_runs_later_leaves_the_edge_of_one_that_runs_now() {
         "module",
         "from a import x\ndef f():\n    from a import y as x\n",
     );
-    assert!(tables.scopes.is_empty());
+    assert!(scopes(&tables).is_empty());
     assert_eq!(edges(&tables), [("a.y", Some("x"), Some("y"), None)]);
 
     // Another module: the name is the later one's alone.
     let tables = read("other", "from a import x\ndef f():\n    from b import x\n");
-    assert_eq!(tables.scopes, [("x".to_owned(), Scope::Function)]);
+    assert_eq!(scopes(&tables), [("x".to_owned(), Scope::Function)]);
     let later = ("b.x", Some("x"), Some("x"), Some(Scope::Function));
     assert_eq!(edges(&tables), [later]);
+}
+
+#[test]
+fn each_name_keeps_the_site_of_its_last_import() {
+    let tables = read("sites", "from a import x\nimport b\nfrom c import y as x\n");
+    let sites: Vec<_> = tables
+        .mapping
+        .iter()
+        .zip(&tables.sites)
+        .map(|((name, _), site)| (&**name, site.at.0, site.imported.as_deref()))
+        .collect();
+    assert_eq!(tables.mapping.len(), tables.sites.len());
+    assert_eq!(sites, [("b", 2, None), ("x", 3, Some("y"))]);
 }
 
 #[test]
@@ -184,7 +205,7 @@ fn a_plain_import_has_an_edge_of_its_own() {
     let tables = read("plain", "import a.b\nif TYPE_CHECKING:\n    import a.c\n");
     assert_eq!(mapping(&tables), [("a", "a")]);
     let scope = Some(Scope::TypeChecking);
-    assert_eq!(tables.scopes, [("a".to_owned(), Scope::TypeChecking)]);
+    assert_eq!(scopes(&tables), [("a".to_owned(), Scope::TypeChecking)]);
     assert_eq!(
         edges(&tables),
         [

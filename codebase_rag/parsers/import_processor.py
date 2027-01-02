@@ -41,6 +41,7 @@ from ..types_defs import (
     LuaMemberAlias,
     PropertyDict,
     PyModuleTables,
+    PythonDefinitionFile,
     ScalaAlias,
     ScalaBlockImports,
     ScalaImportBinding,
@@ -4083,6 +4084,37 @@ class ImportProcessor:
         put_or_drop(self.js_ts_bare_imports, module_qn, set(found.bare))
         put_or_drop(self.js_ts_package_imports, module_qn, set(found.package))
         put_or_drop(self.unresolved_specifiers, module_qn, set(found.unresolved))
+
+    def adopt_python_imports(self, module_qn: str, found: PythonDefinitionFile) -> None:
+        """Hold what a Python module's imports bind and what its names hold
+        once it has run as the Rust engine read them (python_hand_back.py), in
+        place of what an earlier parse or hand-back recorded, as
+        `_parse_python_imports` would: a table the module has nothing in holds
+        no entry for it."""
+        tables = found.bindings
+        self._retract_import_sites(module_qn)
+        self.import_mapping[module_qn] = tables.mapping
+        if tables.sites:
+            # A copy: what retracts the sites of an earlier parse empties it.
+            self._import_sites[module_qn] = dict(tables.sites)
+        for local_name in tables.sites:
+            self._import_site_writers[(module_qn, local_name)] = module_qn
+        put_or_drop(self.conditional_imports, module_qn, tables.conditional)
+        put_or_drop(self.python_import_rebinds, module_qn, tables.rebinds)
+        if tables.binding_order is None:
+            self.python_binding_order.pop(module_qn, None)
+        else:
+            self.python_binding_order[module_qn] = tables.binding_order
+        if found.exported is None:
+            self.python_module_all.pop(module_qn, None)
+        else:
+            self.python_module_all[module_qn] = found.exported
+        # A module whose statements nest deeper than CPython reads never runs:
+        # a name of it leads where its imports say.
+        state = found.runtime or PythonRuntimeExports.from_flat(tables.mapping)
+        self.python_runtime_export_states[module_qn] = state
+        self.python_runtime_exports[module_qn] = state.flat_bindings()
+        self._python_deferred_modules.add(module_qn)
 
     def adopt_js_missing_file_modules(self, missing: set[str]) -> None:
         """Hold the modules a JS/TS import written with its extension names

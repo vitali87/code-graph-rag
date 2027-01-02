@@ -29,6 +29,7 @@ from typing import (
 from .constants import (
     DUPLICATES_MAX_CANDIDATE_PAIRS,
     DUPLICATES_MAX_SIMILAR_GROUPS,
+    KEY_IMPORT_SCOPE,
     AuditCheck,
     EdgeResolution,
     FileTier,
@@ -1256,13 +1257,23 @@ class PythonImportTables(NamedTuple):
     # The names by the statement that bound each last; None where that is the
     # order of `mapping`.
     binding_order: tuple[str, ...] | None
-    # The names whose last import does not run with the module.
-    import_scopes: dict[str, ImportScope]
+    # Where the statement that bound each last stands, as its IMPORTS edge
+    # says it.
+    sites: dict[str, PropertyDict]
     # Every target of a name that two imports bind apart.
     rebinds: dict[str, set[str]]
     # The names first bound under an `if` or a `try`.
     conditional: set[str]
     edges: list[PythonImportEdge]
+
+    @property
+    def import_scopes(self) -> dict[str, ImportScope]:
+        """The names whose last import does not run with the module."""
+        return {
+            name: ImportScope(site[KEY_IMPORT_SCOPE])
+            for name, site in self.sites.items()
+            if KEY_IMPORT_SCOPE in site
+        }
 
 
 class PythonDefinitionFile(NamedTuple):
@@ -1293,6 +1304,12 @@ class PythonDefinitionFile(NamedTuple):
     members: Sequence[GoDefinitionRow]
     # What its pass 2 queues for the passes after stage 6.
     pending: GoPendingFacts
+    # The byte each `@overload` stub starts at that pass 2 leaves out for the
+    # definition it describes.
+    overloads: frozenset[int]
+    # The parameters a definition's body calls, with their places, by the
+    # definition's own in `rows`.
+    invoked: Mapping[int, dict[str, int]]
 
 
 class PythonBase(NamedTuple):
@@ -1306,7 +1323,7 @@ class PythonBase(NamedTuple):
     deferred: str
     parent: str | None
     external: bool
-    site: PropertyDict
+    site: SiteSpan
 
 
 class PythonIndexParts(NamedTuple):

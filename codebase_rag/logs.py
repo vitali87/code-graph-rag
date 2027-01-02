@@ -585,6 +585,13 @@ JS_TS_ENGINE_DEFINITIONS_REPLACED = (
     "The Rust engine named JS/TS's definitions otherwise than their files' "
     "places in pass 2 did: {gone} names went and {new} came"
 )
+PYTHON_ENGINE_HANDED_BACK = (
+    "The Rust engine filled the run's tables for {modules} Python modules"
+)
+PYTHON_ENGINE_DEFINITIONS_REPLACED = (
+    "The Rust engine named Python's definitions otherwise than their files' "
+    "places in pass 2 did: {gone} names went and {new} came"
+)
 JS_TS_ENGINE_READ_APART = (
     "The Rust engine read {count} JS/TS file(s) other than the last update that "
     "read them did, or could not read them (changed or unreadable in "

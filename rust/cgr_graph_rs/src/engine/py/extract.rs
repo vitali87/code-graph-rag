@@ -37,7 +37,7 @@ use crate::engine::go::facts::TypeFacts;
 use crate::engine::go::props::Properties;
 use crate::engine::js_ts::facts::{DeclaredConstant, Members};
 use crate::engine::merge::Label;
-use crate::trees::interface::interface_fingerprint;
+use crate::trees::interface::{callable_parameter_indices, interface_fingerprint};
 use crate::trees::Preorder;
 
 /// Between a qualified name's parts (`cs.SEPARATOR_DOT`).
@@ -307,6 +307,9 @@ pub struct Registration {
     /// What it declares, and its annotations; an enum's members for any class
     /// with a base, as only its name says that it is one.
     pub members: Members,
+    /// The parameters its body calls, each with its place among them, `self`
+    /// not counted.
+    pub invoked: Vec<(String, usize)>,
 }
 
 /// A file's rows before its definitions are named.
@@ -322,18 +325,26 @@ pub struct Extracted {
     /// The names kept for a class, below the module's, each with where the
     /// class starts.
     pub reserved: HashMap<String, (usize, usize)>,
+    /// The `@overload` stubs left out for the definition they describe, by
+    /// the byte each starts at, in order.
+    pub folded: Vec<usize>,
 }
 
 /// What pass 2 registers from one file, in its order.
 pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracted {
     let rules = reading.rules;
-    let interface = rules.interface.and_then(|(interface, scopes)| {
+    let walked_by = rules.interface.and_then(|(interface, scopes)| {
         let language = interface.languages.get(PYTHON_LANGUAGE)?;
-        Some(interface_fingerprint(
-            root, source, language, interface, scopes,
-        ))
+        Some((language, interface, scopes))
     });
-    let module = props::module(reading.path, root, source, interface);
+    let fingerprint = walked_by.map(|(language, interface, scopes)| {
+        interface_fingerprint(root, source, language, interface, scopes)
+    });
+    let invoked = |function: &Definition<'_>| {
+        let (language, interface, scopes) = walked_by?;
+        callable_parameter_indices(function.node, source, language, interface, scopes)
+    };
+    let module = props::module(reading.path, root, source, fingerprint);
     let reader = Reader {
         source,
         rules: rules.trees,
@@ -385,6 +396,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
             properties: props::callable(subject_of(function, &name), &facts, &reader),
             bases: Vec::new(),
             members: declares(function, facts, false),
+            invoked: invoked(function).unwrap_or_default(),
             name,
         });
     }
@@ -419,6 +431,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
             properties: props::class(subject_of(class, name), &binds, &reader),
             bases,
             members,
+            invoked: Vec::new(),
         });
         let within = body.map_or(0..0, |body| body.byte_range());
         for method in methods.remove(&place).unwrap_or_default() {
@@ -446,11 +459,15 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
                 properties,
                 bases: Vec::new(),
                 members: declares(method, facts, has_receiver),
+                invoked: invoked(method).unwrap_or_default(),
             });
         }
     }
+    let mut folded: Vec<usize> = folded.into_iter().collect();
+    folded.sort_unstable();
     Extracted {
         module,
+        folded,
         constants: constants.unwrap_or_default(),
         registrations,
         reserved: definitions.reserved(),

@@ -83,7 +83,10 @@ def _pythons(repo: Path, claims: list[PythonClaim]) -> list[PythonImportTables]:
             PythonImportTables(
                 mapping=dict(processor.import_mapping[module_qn]),
                 binding_order=processor.python_binding_order.get(module_qn),
-                import_scopes=dict(tables.import_scopes),
+                sites={
+                    name: dict(site)
+                    for name, site in processor._import_sites.get(module_qn, {}).items()
+                },
                 rebinds={name: set(to) for name, to in tables.rebinds.items()},
                 conditional=set(tables.conditional),
                 edges=[

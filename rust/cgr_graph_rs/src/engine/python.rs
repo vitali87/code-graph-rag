@@ -3419,7 +3419,14 @@ type PythonFileTuple<'py> = (
     Vec<RelationshipTuple<'py>>,
     Vec<NodeRowTuple<'py>>,
     Bound<'py, PyTuple>,
+    PythonCallsTuple,
 );
+
+/// What the call pass asks of a file's definitions: the byte each `@overload`
+/// stub left out for the one it describes starts at, and the parameters that
+/// each definition's body calls, with their places, by the definition's own
+/// among the file's.
+type PythonCallsTuple = (Vec<usize>, Vec<(usize, Vec<(String, usize)>)>);
 
 /// The capture groups whose members the engine reads of a Python file:
 /// `parameters`, `fields`, `enum_variants`, and, where `constants` is on, how
@@ -3443,15 +3450,15 @@ type PythonLayoutTuple = (bool, bool, HashMap<String, Vec<(String, String)>>);
 
 /// What a Python module's imports bind (see `py::bindings::ImportTables`):
 /// each name and its target, the names in the order they were bound last
-/// where that is another one, why a name's last import does not run with the
-/// module, every target of a name bound to two, the names bound under an `if`
-/// or a `try`, and the IMPORTS edges, each what it leads to with its site:
-/// where it stands, the alias, the name it takes and why it does not run with
-/// the module.
+/// where that is another one, the site of each name's last import, every
+/// target of a name bound to two, the names bound under an `if` or a `try`,
+/// and the IMPORTS edges, each what it leads to with its site: where it
+/// stands, the alias, the name it takes and why it does not run with the
+/// module.
 type PythonBindingsTuple = (
     Vec<(String, String)>,
     Option<Vec<String>>,
-    Vec<(String, &'static str)>,
+    Vec<PythonEdgeSiteTuple>,
     Vec<(String, BTreeSet<String>)>,
     BTreeSet<String>,
     Vec<(String, PythonEdgeSiteTuple)>,
@@ -3490,22 +3497,23 @@ fn python_file(
         relationships.collect::<PyResult<_>>()?,
         members.collect::<PyResult<_>>()?,
         pending,
+        (file.folded, file.invoked),
     ))
 }
 
 fn python_bindings(tables: python_engine::bindings::ImportTables) -> PythonBindingsTuple {
-    let scopes = tables.scopes.into_iter();
-    let edges = tables.edges.into_iter().map(|(target, site)| {
+    let site = |site: python_engine::bindings::EdgeSite| {
         let scope = site.scope.map(|scope| scope.value());
-        (target, (site.at, site.alias, site.imported, scope))
-    });
+        (site.at, site.alias, site.imported, scope)
+    };
+    let edges = tables.edges.into_iter();
     (
         tables.mapping,
         tables.order,
-        scopes.map(|(name, scope)| (name, scope.value())).collect(),
+        tables.sites.into_iter().map(site).collect(),
         tables.rebinds,
         tables.conditional,
-        edges.collect(),
+        edges.map(|(target, held)| (target, site(held))).collect(),
     )
 }
 

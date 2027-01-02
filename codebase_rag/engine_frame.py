@@ -454,17 +454,17 @@ type RawPythonImport = tuple[
     bool,
 ]
 # What the imports bind: each name and its target, the names in the order they
-# were bound last where that is another one, why a name's last import does not
-# run with the module, every target of a name bound to two, the names bound
-# under an `if` or a `try`, and the IMPORTS edges: what each leads to with its
-# site, `(place, alias, name taken, why it does not run with the module)`.
+# were bound last where that is another one, the site of each name's last
+# import, `(place, alias, name taken, why it does not run with the module)`,
+# every target of a name bound to two, the names bound under an `if` or a
+# `try`, and the IMPORTS edges: what each leads to with its site.
 type RawPythonEdgeSite = tuple[
     tuple[int, int, int, int], str | None, str | None, str | None
 ]
 type RawPythonBindings = tuple[
     list[tuple[str, str]],
     list[str] | None,
-    list[tuple[str, str]],
+    list[RawPythonEdgeSite],
     list[tuple[str, set[str]]],
     set[str],
     list[tuple[str, RawPythonEdgeSite]],
@@ -482,6 +482,9 @@ type RawPythonRuntime = tuple[
 type RawPythonPending = tuple[
     list[RawGoTypeFact], list[RawGoMemberType], list[RawGoMemberType]
 ]
+# What the call pass asks: the byte each folded `@overload` stub starts at, and
+# the parameters each definition's body calls, by its place among the file's.
+type RawPythonCalls = tuple[list[int], list[tuple[int, list[tuple[str, int]]]]]
 # The capture groups whose members are read: `parameters`, `fields`,
 # `enum_variants`, and with `constants` on the most characters a value may have.
 type RawPythonGroups = tuple[bool, bool, bool, int | None]
@@ -497,6 +500,7 @@ type RawPythonFile = tuple[
     list[RawGoDefinitionLink],
     list[RawGoDefinitionRow],
     RawPythonPending,
+    RawPythonCalls,
 ]
 # A class's base: the class, the base's place among its bases, the name pass 2
 # gives it, what stage 6 names it and whether that is outside the project, None

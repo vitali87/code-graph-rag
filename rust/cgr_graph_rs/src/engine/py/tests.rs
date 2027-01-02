@@ -53,6 +53,10 @@ fn read(source: &str) -> Vec<NodeRow> {
 
 /// `read`, where the run may leave local classes' methods out.
 fn read_with(source: &str, no_local_methods: bool) -> Vec<NodeRow> {
+    read_file(source, no_local_methods).rows
+}
+
+fn read_file(source: &str, no_local_methods: bool) -> PythonFile {
     let trees = rules();
     let walk = WalkRules {
         trees: &trees,
@@ -80,11 +84,12 @@ fn read_with(source: &str, no_local_methods: bool) -> Vec<NodeRow> {
         parents: Vec::new(),
         members: Vec::new(),
         pending: Pending::default(),
+        folded: Vec::new(),
+        invoked: Vec::new(),
     };
     Unnamed { file, extracted }
         .named(&mut Registry::default(), &Library::default(), true)
         .0
-        .rows
 }
 
 /// Each definition's label and its name in the module, in order.
@@ -216,6 +221,20 @@ fn a_stub_an_implementation_follows_is_none_of_the_files_definitions() {
     let stub = "from typing import overload\n@overload\ndef f(a: int): ...\n";
     assert_names(&format!("{stub}def f(a): pass\n"), &[("Function", "f")]);
     assert_names(stub, &[("Function", "f")]);
+}
+
+#[test]
+fn a_file_says_where_the_stubs_it_leaves_out_start() {
+    let import = "from typing import overload\n";
+    let stub = "@overload\ndef f(a: int): ...\n";
+    let first = import.len() + stub.find("def").unwrap();
+    let source = format!("{import}{stub}{stub}def f(a): pass\n");
+    let folded = read_file(&source, false).folded;
+    assert_eq!(folded, [first, first + stub.len()]);
+
+    // Stubs that describe no other definition are definitions themselves.
+    let folded = read_file(&format!("{import}{stub}{stub}"), false).folded;
+    assert!(folded.is_empty(), "{folded:?}");
 }
 
 #[test]
