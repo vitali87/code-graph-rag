@@ -112,7 +112,13 @@ class InMemoryGraph:
                 continue
             qn = props.get(cs.KEY_QUALIFIED_NAME)
             if isinstance(qn, str) and qn.startswith(prefix):
-                rows.append({cs.KEY_QUALIFIED_NAME: qn, cs.KEY_LABEL: label})
+                rows.append(
+                    {
+                        cs.KEY_QUALIFIED_NAME: qn,
+                        cs.KEY_LABEL: label,
+                        cs.KEY_PATH: props.get(cs.KEY_PATH),
+                    }
+                )
         return rows
 
     def _affected_caller_rows(

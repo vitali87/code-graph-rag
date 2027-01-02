@@ -275,6 +275,7 @@ def written(monkeypatch: pytest.MonkeyPatch) -> Written:
 
 
 class TestTheRunTakesTheEnginesFacts:
+    @pytest.mark.index_engine("python=python")
     @pytest.mark.parametrize(
         "groups",
         [[], ["+parameters", "+fields", "+enum_variants", "+constants"]],
