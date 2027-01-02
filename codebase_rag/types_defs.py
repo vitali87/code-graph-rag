@@ -1105,13 +1105,15 @@ class PythonFileCalls(NamedTuple):
     members it calls that no class of their receiver has, by each of its
     classes the parameters of the constructor with the attributes that keep
     them under another name, and the classes it makes with a function, each
-    with the place or the name that is given at."""
+    with the place or the name that is given at; and with the I/O group on, its
+    callers as that group's walks read them."""
 
     rows: list[GoCallRow]
     awaited: set[str]
     missed: set[str]
     constructors: dict[str, tuple[tuple[str, ...], tuple[tuple[str, str], ...]]]
     made_with: list[tuple[str, int | str]]
+    callers: Sequence[SpanCaller] = ()
 
 
 # A Go or JS/TS file as the callable-flow closure reads it on the engine
@@ -1683,14 +1685,14 @@ class JsTsIndexParts(NamedTuple):
     linked: JsTsLinkedHandle | None = None
 
 
-class JsTsCaller(NamedTuple):
-    """One JS/TS caller as the I/O group's walks read it from the Rust engine
-    (docs/reports/PHASE4_JSTS.md, section 6), where Python's call pass would
-    reach it: its node's kind and byte span in the file's tree, its qualified
-    name, its label (`Module` for the file itself), and what
-    `resolve_function_call` binds each call under it to, None for one that
-    reaches no definition, by the call's first byte and the one past its
-    last."""
+class SpanCaller(NamedTuple):
+    """One JS/TS or Python caller as the I/O group's walks read it from the
+    Rust engine (docs/reports/PHASE4_JSTS.md and docs/reports/
+    PHASE4_PYTHON.md, section 6), where Python's call pass would reach it: its
+    node's kind and byte span in the file's tree, its qualified name, its
+    label (`Module` for the file itself), and what `resolve_function_call`
+    binds each call under it to, None for one that reaches no definition, by
+    the call's first byte and the one past its last."""
 
     kind: str
     start_byte: int
@@ -1709,7 +1711,7 @@ class JsTsFileEdges(NamedTuple):
 
     rows: list[GoCallRow]
     unresolved: list[str]
-    callers: Sequence[JsTsCaller] = ()
+    callers: Sequence[SpanCaller] = ()
     digest: str | None = None
 
 

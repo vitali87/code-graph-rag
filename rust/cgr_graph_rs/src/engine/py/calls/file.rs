@@ -13,12 +13,14 @@ use super::callbacks::{Asked, Handed, Recorder};
 use super::dispatch::INIT;
 use super::edges::{Edge, Writing};
 use super::imported::CALL_METHOD;
+use super::io::Listed;
 use super::resolver::Resolver;
 use super::text::{head_and_rest, joined, DOT};
 use super::{Callees, Told, Verdict};
 use crate::engine::callable_flow::Place;
 use crate::engine::go::calls::walk::{CALLS, KEY_RESOLUTION, MODULE, REFERENCES};
 use crate::engine::go::calls::Property;
+use crate::engine::io_callers::IoCaller;
 use crate::engine::merge::Label;
 use crate::engine::py::aliases::references;
 use crate::engine::py::constructors::{constructors, Constructor};
@@ -73,6 +75,9 @@ pub struct FileCalls {
     /// The classes it makes with a function, and the place it gives that at
     /// (`raw_field_sites_for`).
     pub made_with: Vec<(String, Place)>,
+    /// Its callers as the I/O group's walks take them, where one of those
+    /// edges is captured.
+    pub io: Vec<IoCaller>,
 }
 
 /// What a type checker says of a file's calls, by the row and the column of
@@ -282,6 +287,8 @@ struct Reading<'f, 'r> {
     /// The types a function lends those in it, by the function and the class
     /// whose `self` it sees (`_scope_types_memo`).
     lent: RefCell<HashMap<(usize, Option<String>), Lent>>,
+    /// The callers listed so far for the I/O group's walks, where those run.
+    io: Option<RefCell<Vec<IoCaller>>>,
 }
 
 impl<'f> Reading<'f, '_> {
@@ -449,6 +456,18 @@ impl<'f> Reading<'f, '_> {
         resolver.enter(&caller.qualified_name, caller.node);
         let name = Some(caller.qualified_name.as_str());
         let class = caller.class.as_deref().filter(|class| !class.is_empty());
+        // `process_flow_for_caller` runs before the calls.
+        if let Some(io) = &self.io {
+            let listed = Listed {
+                node: caller.node,
+                label: caller.label,
+                qualified_name: &caller.qualified_name,
+                module_qn: self.module_qn,
+                class,
+                types: &types,
+            };
+            io.borrow_mut().push(listed.with_callees(resolver, calls));
+        }
         let mut body = Body::new(resolver, caller.node, self.module_qn, name, class, &types);
         body.recorder = Some(Recorder {
             label: caller.label,
@@ -652,6 +671,7 @@ impl Reading<'_, '_> {
             missed,
             constructors: own.collect(),
             made_with,
+            io: self.io.map(RefCell::into_inner).unwrap_or_default(),
         };
         (calls, self.handed.into_inner())
     }
@@ -659,11 +679,13 @@ impl Reading<'_, '_> {
 
 /// What the calls of the file `module_qn` write, and what they hand from it to
 /// other files; None for a file that cannot be read any more. `told`: what a
-/// type checker says of its calls.
+/// type checker says of its calls. With `io`, its callers are listed for the
+/// I/O group's walks.
 pub fn written(
     callees: &Callees<'_>,
     module_qn: &str,
     told: &Answers,
+    io: bool,
 ) -> Option<(FileCalls, Handed)> {
     let opened = Opened::default();
     let view = callees.names.classes.view;
@@ -679,6 +701,7 @@ pub fn written(
         asked: RefCell::default(),
         awaited: RefCell::default(),
         lent: RefCell::default(),
+        io: io.then(RefCell::default),
     };
     let root = file.root();
     let nodes = Nodes::of(root);

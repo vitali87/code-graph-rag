@@ -3057,8 +3057,8 @@ class CallProcessor:
         callers: Sequence[EngineCaller],
     ) -> int:
         """The I/O group's walks over a file whose calls the Rust engine
-        walked (engine_io_view.py): each caller it listed, found in this
-        tree by its span, walked as `_ingest_function_calls` walks one, with
+        walked (engine_io_view.py): what the file registers for a dispatcher,
+        and each caller the engine listed, found in this tree by its span, walked as `_ingest_function_calls` walks one, with
         what the engine says of it, the callee of each call among that. A
         caller whose walk fails costs its own edges, as in the call pass
         (#3173). Its calls resolve among its language family's own
@@ -3069,6 +3069,7 @@ class CallProcessor:
         missed = 0
         try:
             with self._resolver.function_registry.in_language(language):
+                self._dispatch_registry.process_file(root_node, module_qn, language)
                 for caller in callers:
                     node = find_caller(root_node, caller)
                     if node is None:
@@ -3110,7 +3111,7 @@ class CallProcessor:
         if isinstance(caller, GoCaller):
             self._resolver.go_engine_callees = caller.callees
         else:
-            self._resolver.js_ts_engine_callees = caller.callees
+            self._resolver.span_engine_callees = caller.callees
         try:
             self._flow_processor.process_flow_for_caller(
                 caller_node,
@@ -3125,7 +3126,7 @@ class CallProcessor:
             )
         finally:
             self._resolver.go_engine_callees = {}
-            self._resolver.js_ts_engine_callees = None
+            self._resolver.span_engine_callees = None
 
     def _process_lean_calls(self, root_node: Node, module_qn: str) -> None:
         """CALLS from each Lean declaration, or from the file for what is

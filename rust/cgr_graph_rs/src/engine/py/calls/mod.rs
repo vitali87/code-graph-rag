@@ -26,6 +26,9 @@
 //! and the methods of a `with` statement's manager (`managers`). What it hands
 //! on without calling it is only referred to (`references`), and run where a
 //! function of any file calls what it was given (`callbacks`).
+//!
+//! With the `io` group on, Python's walks still read each caller, until phase
+//! 5 moves them: it lists what the calls under it lead to (`io`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -43,6 +46,7 @@ mod file;
 mod flow;
 mod generics;
 mod imported;
+mod io;
 mod managers;
 mod module_names;
 mod names;
@@ -309,14 +313,16 @@ impl Engine {
     /// are read; None for one that cannot be read any more. Then the edges
     /// that take all of them, to the functions handed on from one to another
     /// (`callbacks`), and what the next run starts from: `before` is that of
-    /// the last one, for the files `asked` leaves out. An error of `written`
-    /// ends the walk.
+    /// the last one, for the files `asked` leaves out. With `io`, each file
+    /// lists its callers for the I/O group's walks (`io_callers`). An error of
+    /// `written` ends the walk.
     pub fn python_file_edges<E>(
         &self,
         view: &View<'_>,
         around: &Around,
         asked: &[(String, FileAnswers)],
         before: &Flows,
+        io: bool,
         mut written: impl FnMut(&str, Option<FileCalls>) -> Result<(), E>,
     ) -> Result<(Vec<Row>, Flows), E> {
         let claims = view.linked.claims.iter();
@@ -326,7 +332,7 @@ impl Engine {
         with_callees(view, around, |callees| {
             self.each_ordered(
                 asked,
-                |(module_qn, told)| file::written(callees, module_qn, told),
+                |(module_qn, told)| file::written(callees, module_qn, told, io),
                 |(module_qn, _), found| {
                     let found = found.map(|(calls, handed)| {
                         let path = paths.get(module_qn.as_str());

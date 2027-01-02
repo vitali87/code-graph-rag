@@ -749,7 +749,7 @@ built on shared parts rather than beside another language's:
 | Bridge, then port, for module resolution | JS/TS (step 4a's bridge, #3990; step 5's port, #4012) | No bridge: step 4a ports what the folders say of a name, and takes the source roots from Python until step 5 finds them |
 | The call pass's skeleton: workers, per-worker caches, the site recorder, edge properties, the fan-out over one language's definitions, `last_resolution` | Go; JS/TS's step 3 makes it shared | Unchanged; Python adds its resolution |
 | The callable flow's finalize and the sync's flow scan | Go (`calls/flow.rs`; the scan in #3977, in review), JS/TS's step 8 | For Python files |
-| The I/O group's view (`engine_io_view.py`) | Go (#3965); JS/TS's step 9 keys it by language | Python's call-site key and caller facts (section 6) |
+| The I/O group's view (`engine_io_view.py`) | Go (#3965); JS/TS's step 9 keys it by language | Python's callers (section 6) |
 | `--engine-preview`, `index_engine.PREVIEW`, `--preview` in the scripts and evaluations | Go (step 2 of phase 3) | `--engine-preview python` |
 | The preview count, posted per pull request | JS/TS (lesson 6 of PHASE4_JSTS.md) | Unchanged |
 
@@ -1029,16 +1029,19 @@ Once Python's analysis is Rust's:
 
 - **Trees.** Python parses the Python files these passes need with the
   crate's grammar, through the bounded copy, only with the `io` group on.
-- **Callers.** The engine lists each Python caller with its facts, as
-  `GoCaller` does for Go: qualified name, label, container and class
-  context, byte span, local types, parameter slots, and the resolved callee
-  of each call site. Python's call-site key is the callee's name token, an
-  attribute's last name. `engine_io_view.py`, which JS/TS's step 9 keys by
-  language, answers `resolve_function_call` for a Python call from that
-  table.
+- **Callers.** The engine lists each Python caller as it lists a JS/TS one
+  (`SpanCaller`): its node's kind and byte span, its qualified name and
+  label, and the resolved callee of each call under it, by the call's span.
+  `engine_io_view.py` finds the caller by its span in Python's tree of the
+  same bytes, and answers `resolve_function_call` for a call of it from that
+  table. The walks read the parameters off the tree, and ask of the local
+  types and the class only to resolve a call, so neither is handed over.
 - **Endpoints.** The engine hands back the pending endpoints in pass 2's
   order. The router modules' trees are parsed by Python for
   `endpoint_prefixes.py`, as now.
+- **Dispatchers.** What a module registers for a dispatcher by a string, and
+  what it starts by one (`DispatchRegistryProcessor`), is read off the same
+  tree, before its callers are walked.
 - **Registries.** The hand-back gives them the rest.
 
 Phase 5 removes this view with the I/O group's move.
@@ -2015,14 +2018,34 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
 9. **The I/O group's view.**
    - Adds: py-tree-sitter takes Python's grammar from the crate; the
      callers' facts and pending endpoints for Python;
-     `resolve_function_call` answered from them; `under_type_checking` and
-     `case_always_matches` moved into `flow_access/`.
+     `resolve_function_call` answered from them. `under_type_checking` and
+     `case_always_matches` move into `flow_access/` with the deletion
+     (step 13), as other passes of Python's read them until then.
    - Tests: the Python tests of the `io` group on the preview, compared:
      `test_flow_edges.py`, `test_io_access_edges.py`,
      `test_flow_switch_branches.py`, `test_flow_python_transforms.py`,
      `test_route_call_endpoints.py`'s Flask and FastAPI cases, and the
      endpoint prefix tests. `evals.flow_ground_truth`'s Python corpus
      scores the same.
+   - Done in #PIOVIEW. With the group on, the walk of a file also lists its
+     callers (`engine::py::calls::io`), each with what every call under it
+     leads to, asked as the flow walk asks: by the whole text of what is
+     called, and without where it stands. The view itself is JS/TS's:
+     `engine_io_view.py` tells the two apart by nothing. What a dispatcher is
+     told by a string, which Python's pass read before its callers, is read
+     where the view opens the file's tree, and a notebook's tree is that of its
+     code.
+
+     *Tests:* `test_python_engine_io_view.py` holds whole graphs, with every
+     group on, to Python's: on 14 corners of how a value gets from a read to a
+     write, on generated files, after a sync and a re-ingest, and where a file
+     is edited between the engine's read and the walks'. IOSUITE
+     By hand, whole graphs with every group on are the same line for line on
+     networkx (82,837 lines, 149 s on Python and 65 s on the preview), mcp,
+     filelock, typer, httpx2, virtualenv, starlette, urllib3, httpcore,
+     pre-commit, requests and tiktoken, 154,000 lines together, and the
+     Python corpus of `evals.flow_ground_truth`, which now takes `--preview`,
+     scores the same: every flow found and none too many.
 10. **Python joins the Rust engine's languages.**
     - Adds: `Engine.languages()` naming `python`; every test that reads
       Python's Python state marked; the Ubuntu 3.13 `both` cells sharded by

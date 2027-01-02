@@ -1153,7 +1153,7 @@ now.
    - Tests: every test that syncs after an edit, on the preview, compared;
      a sync of zod and of nest after one edit timed against Python's.
 9. **The I/O group's view.**
-   - Adds: the callers' facts for JS/TS (`js_ts/calls/io.rs`, `JsTsCaller`).
+   - Adds: the callers' facts for JS/TS (`js_ts/calls/io.rs`, `SpanCaller`).
      Under the preview py-tree-sitter already takes the three grammars from
      the crate, and the pending endpoints came with step 4.
    - The call pass lists the callers as it reaches them, and resolves what

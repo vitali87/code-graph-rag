@@ -18,7 +18,6 @@ use tree_sitter::Node;
 use super::accessors::{accessor_uses, candidates, Caller as Reader};
 use super::edges::{function_label, CallEdges, Writing};
 use super::flow::{Following, JsTsFlow};
-use super::io::IoCaller;
 use super::locals::FileScopes;
 use super::names::Names;
 use super::nodes::{field_text, is_static_member, preorder, FIELDS};
@@ -29,6 +28,7 @@ use super::CallerTypes;
 use crate::engine::go::calls::walk::MODULE;
 use crate::engine::go::calls::Row;
 use crate::engine::go::extract::{children, named_children};
+use crate::engine::io_callers::IoCaller;
 use crate::engine::js_ts::extract::{
     ancestor_function_name, arrow_binding_name, body_captures, class_binding_name, class_path,
     kind_in, named_expression_binding, own_name, qualified, same, scoped_name_parts, Captures,

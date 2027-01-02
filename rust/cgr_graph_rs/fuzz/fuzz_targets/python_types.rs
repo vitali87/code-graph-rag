@@ -702,7 +702,7 @@ fuzz_target!(|data: &[u8]| {
             files.push(callers);
             Ok::<(), Infallible>(())
         };
-        let found = engine.python_file_edges(&view, &around, asked, before, written);
+        let found = engine.python_file_edges(&view, &around, asked, before, true, written);
         let (followed, flows) = found.unwrap_or_else(|never| match never {});
         (files, followed, flows)
     };
