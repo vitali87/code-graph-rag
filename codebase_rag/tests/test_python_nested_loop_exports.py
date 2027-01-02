@@ -176,6 +176,32 @@ def test_a_long_chain_of_aliases_below_a_wildcard_reaches_a_loop_in_a_loop(
     assert held == _held(tmp_path, sources)
 
 
+def test_a_finally_left_in_two_ways_tells_the_aliases_of_each_round_apart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The `while` is reached with another alias of `f` in `g` each round, which
+    must not pass for the one of the round before (CodeRabbit, PR #4447)."""
+    source = """\
+i = 1
+from a import f
+from m import *
+g = f
+from a import f
+for i in xs:
+    try:
+        from m import *
+        g = f
+        f = 1
+    finally:
+        while ys:
+            pass
+"""
+    held = _held(tmp_path, [source])
+    assert held[0] is not None
+    _follow_every_round(monkeypatch)
+    assert held == _held(tmp_path, [source])
+
+
 def test_equal_aliases_below_a_wildcard_have_one_number() -> None:
     def chained(target: str) -> exports.DeferredRuntimeBinding:
         first = exports.DeferredRuntimeBinding((("*m", target),), "f")

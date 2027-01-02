@@ -24,7 +24,7 @@ dropping a branch and making an earlier binding look exact.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
 from tree_sitter import Node
@@ -776,13 +776,7 @@ def _apply_finally(
         return result
     groups = _group_finally_exits(exits, ctx.finally_split_depth)
     next_ctx = (
-        _EvalCtx(
-            ctx.imports_by_start,
-            ctx.is_type_checking,
-            ctx.is_negated_type_checking,
-            ctx.finally_split_depth + 1,
-            ctx.followed_loops,
-        )
+        replace(ctx, finally_split_depth=ctx.finally_split_depth + 1)
         if len(groups) > 1
         else ctx
     )
