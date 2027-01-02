@@ -266,6 +266,7 @@ def _cases(methods: frozenset[str]) -> list[object]:
 
 
 class TestARun:
+    @pytest.mark.index_engine("python=python")
     @pytest.mark.parametrize("scenario", SCENARIOS, ids=SCENARIO_IDS)
     def test_with_no_difference_goes_on_with_the_frame_s_answers(
         self,
@@ -284,6 +285,7 @@ class TestARun:
         assert sorted(run.cache) == sorted(FILES)
         assert run.in_sync is False
 
+    @pytest.mark.index_engine("python=python")
     @pytest.mark.parametrize(("scenario", "method"), _cases(frozenset(DIFFERENCES)))
     def test_with_a_difference_warns_once_and_goes_on_with_python_s_answers(
         self,
@@ -309,6 +311,7 @@ class TestARun:
         assert run.cache == clean.cache
         assert run.in_sync is clean.in_sync is False
 
+    @pytest.mark.index_engine("python=python")
     @pytest.mark.parametrize("failure", ["panic", "error"])
     @pytest.mark.parametrize(("scenario", "method"), _cases(SHADOWED))
     def test_whose_frame_raises_warns_once_and_goes_on_with_python_s_answers(
@@ -357,6 +360,7 @@ class TestARun:
 
         assert planted.asked == _asked_through(scenario, method)
 
+    @pytest.mark.index_engine("python=python")
     def test_goes_back_to_python_s_answers_for_itself_only(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, production: None
     ) -> None:

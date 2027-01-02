@@ -29,7 +29,7 @@ from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.definition_processor import DefinitionProcessor
 from codebase_rag.parsers.notebook import is_notebook_path
 from codebase_rag.python_hand_back import forget_modules_of_no_file
-from codebase_rag.tests.engine_modes import SCRATCH_RUN_KEY
+from codebase_rag.tests.engine_modes import SCRATCH_RUN_KEY, not_compared
 from codebase_rag.tests.python_engine_corpus import python_project
 from codebase_rag.tests.test_go_engine_incremental import (
     Synced,
@@ -238,7 +238,7 @@ class TestTheGraphIsPythons:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         repo = _repo(tmp_path / "repo")
-        with monkeypatch.context() as patch:
+        with monkeypatch.context() as patch, not_compared():
             parsed = _Parsed(patch)
             rust = Synced(repo, tmp_path / "rust", spec=_SELECTION)
             assert parsed.of(PYTHON) == set()
