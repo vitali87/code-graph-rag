@@ -590,6 +590,7 @@ class TestTheRunTakesTheEnginesFacts:
             _assert_fresh(rust, tmp_path / "fresh")
             assert any(f'"{_PROJECT}.p.a.G.0"' in line for line in rust.graph)
 
+    @pytest.mark.index_engine("python=python")
     def test_a_run_stopped_before_its_rows_leaves_none_of_gos_in_the_lists(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
