@@ -6,8 +6,7 @@ use std::borrow::Cow;
 use tree_sitter::Node;
 
 use super::files::File;
-use crate::engine::go::extract::{children, named_children};
-use crate::engine::py::syntax as py;
+use crate::engine::py::{kind_of, syntax as py};
 
 /// A node and its file.
 #[derive(Clone, Copy)]
@@ -31,7 +30,7 @@ impl<'f> Syn<'f> {
     }
 
     pub fn kind(self) -> &'f str {
-        self.node.kind()
+        kind_of(self.node)
     }
 
     pub fn is(self, kind: &str) -> bool {
@@ -73,20 +72,25 @@ impl<'f> Syn<'f> {
     /// `children_by_field_name`.
     pub fn fields(self, name: &str) -> Vec<Self> {
         let mut cursor = self.node.walk();
-        let found: Vec<Node<'f>> = self
-            .node
-            .children_by_field_name(name, &mut cursor)
-            .collect();
-        found.into_iter().map(|node| self.of(node)).collect()
+        let found = self.node.children_by_field_name(name, &mut cursor);
+        found.map(|node| self.of(node)).collect()
     }
 
     pub fn children(self) -> Vec<Self> {
-        let found = children(self.node).into_iter();
+        if self.node.child_count() == 0 {
+            return Vec::new();
+        }
+        let mut cursor = self.node.walk();
+        let found = self.node.children(&mut cursor);
         found.map(|node| self.of(node)).collect()
     }
 
     pub fn named(self) -> Vec<Self> {
-        let found = named_children(self.node).into_iter();
+        if self.node.named_child_count() == 0 {
+            return Vec::new();
+        }
+        let mut cursor = self.node.walk();
+        let found = self.node.named_children(&mut cursor);
         found.map(|node| self.of(node)).collect()
     }
 
@@ -97,7 +101,11 @@ impl<'f> Syn<'f> {
 
     /// Its last named child.
     pub fn last(self) -> Option<Self> {
-        self.named().pop()
+        let count = self.node.named_child_count();
+        let last = self
+            .node
+            .named_child(u32::try_from(count.checked_sub(1)?).ok()?);
+        last.map(|node| self.of(node))
     }
 
     /// Its one named child; None when it has none or several.

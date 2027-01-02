@@ -6,9 +6,11 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use tree_sitter::Node;
+
 use super::files::File;
 use super::syntax_node::Syn;
-use crate::engine::py::syntax as py;
+use crate::engine::py::{kind_of, syntax as py};
 use crate::trees::Preorder;
 
 /// Statements that hold others of the same scope, and the two definitions,
@@ -33,8 +35,8 @@ const CONTAINERS: [&str; 15] = [
 /// What a definition's path is made of.
 const DEFINITIONS: [&str; 2] = [py::CLASS_DEFINITION, py::FUNCTION_DEFINITION];
 
-/// Definitions by name, each name's in source order.
-type ByName<'f> = HashMap<String, Vec<Syn<'f>>>;
+/// The nodes of definitions by name, each name's in source order.
+pub type NodesByName<'t> = HashMap<String, Vec<Node<'t>>>;
 /// A class's methods by name, each the first of its name.
 type Methods<'f> = HashMap<String, Syn<'f>>;
 
@@ -42,8 +44,6 @@ type Methods<'f> = HashMap<String, Syn<'f>>;
 #[derive(Default)]
 pub struct Definitions<'f> {
     assigned: OnceCell<HashMap<String, Option<Syn<'f>>>>,
-    classes: OnceCell<ByName<'f>>,
-    functions: OnceCell<ByName<'f>>,
     methods: RefCell<HashMap<String, Rc<Methods<'f>>>>,
 }
 
@@ -52,13 +52,14 @@ pub fn definition_name(node: Syn<'_>) -> Option<String> {
     Some(node.field(py::FIELD_NAME)?.text().into_owned())
 }
 
-/// `_by_name`: every definition of the kind under `scope`, itself included.
-fn by_name<'f>(scope: Syn<'f>, kind: &str) -> ByName<'f> {
-    let mut found: ByName<'f> = HashMap::new();
-    let nodes = Preorder::new(scope.node).filter(|node| node.kind() == kind);
-    for node in nodes.map(|node| scope.file.at(node)) {
-        if let Some(name) = definition_name(node) {
-            found.entry(name).or_default().push(node);
+/// `_by_name`: every definition of the kind under `scope` in `source`, itself
+/// included.
+pub fn nodes_by_name<'t>(scope: Node<'t>, source: &[u8], kind: &str) -> NodesByName<'t> {
+    let mut found: NodesByName<'t> = HashMap::new();
+    for node in Preorder::new(scope).filter(|node| kind_of(*node) == kind) {
+        if let Some(name) = node.child_by_field_name(py::FIELD_NAME) {
+            let name = String::from_utf8_lossy(&source[name.byte_range()]);
+            found.entry(name.into_owned()).or_default().push(node);
         }
     }
     found
@@ -122,36 +123,29 @@ impl<'f> File<'f> {
         self.module_bindings().contains_key(name)
     }
 
-    fn classes_named(&'f self, name: &str) -> &'f [Syn<'f>] {
-        let classes = &self.index().classes;
-        let classes = classes.get_or_init(|| by_name(self.root(), py::CLASS_DEFINITION));
-        classes.get(name).map_or(&[], Vec::as_slice)
+    fn classes_named(&'f self, name: &str) -> impl Iterator<Item = Syn<'f>> {
+        let classes = self.held.classes().get(name).into_iter().flatten();
+        classes.map(|class| self.at(*class))
     }
 
     /// `class_node`: the first class of the name, at any depth.
     pub fn class_named(&'f self, name: &str) -> Option<Syn<'f>> {
-        self.classes_named(name).first().copied()
+        self.classes_named(name).next()
     }
 
     /// `qualified_class_node`: the first class that stands where the
     /// definitions named `path` lead.
     pub fn class_at(&'f self, path: &[&str]) -> Option<Syn<'f>> {
-        let classes = self.classes_named(path.last()?);
-        classes
-            .iter()
-            .copied()
+        self.classes_named(path.last()?)
             .find(|class| definition_path(*class) == path)
     }
 
     /// `top_level_function`: the first function of the name with no class or
     /// function around it.
     pub fn top_level_function(&'f self, name: &str) -> Option<Syn<'f>> {
-        let functions = &self.index().functions;
-        let functions = functions.get_or_init(|| by_name(self.root(), py::FUNCTION_DEFINITION));
+        let functions = self.held.functions().get(name)?.iter();
         functions
-            .get(name)?
-            .iter()
-            .copied()
+            .map(|function| self.at(*function))
             .find(|function| !function.around().any(|node| node.one_of(&DEFINITIONS)))
     }
 
@@ -161,10 +155,11 @@ impl<'f> File<'f> {
         let known = self.index().methods.borrow().get(class).cloned();
         let methods = known.unwrap_or_else(|| {
             let mut methods: Methods<'f> = HashMap::new();
-            let bodies = self.classes_named(class).iter();
+            let bodies = self.classes_named(class);
             for body in bodies.filter_map(|class| class.field(py::FIELD_BODY)) {
-                for (name, nodes) in by_name(body, py::FUNCTION_DEFINITION) {
-                    methods.entry(name).or_insert(nodes[0]);
+                for (name, nodes) in nodes_by_name(body.node, self.source, py::FUNCTION_DEFINITION)
+                {
+                    methods.entry(name).or_insert(self.at(nodes[0]));
                 }
             }
             let methods = Rc::new(methods);

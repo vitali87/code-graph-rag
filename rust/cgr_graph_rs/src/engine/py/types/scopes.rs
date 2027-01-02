@@ -124,6 +124,9 @@ impl<'f> Syn<'f> {
 
     /// `inner_scope_only_names(node)`.
     pub fn inner_scope_only_names(self) -> HashSet<String> {
+        if !self.file.held.has_inner_scope(self.node.byte_range()) {
+            return HashSet::new();
+        }
         let names = inner_scope_only_names(self.node, self.file.source, &RULES);
         names.into_iter().collect()
     }

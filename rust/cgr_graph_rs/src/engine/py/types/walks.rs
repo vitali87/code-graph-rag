@@ -10,7 +10,7 @@ use super::scopes::{
 };
 use super::syntax_node::Syn;
 use super::Types;
-use crate::engine::py::syntax as py;
+use crate::engine::py::{kind_of, syntax as py};
 use crate::trees::Preorder;
 
 /// What a walrus is bound in: a lambda is a scope for it, a comprehension is
@@ -24,7 +24,7 @@ const WALRUS_SCOPES: [&str; 4] = [
 
 /// Each node of a kind under `node`, itself included, in source order.
 pub fn of_kind<'f>(node: Syn<'f>, kind: &str) -> Vec<Syn<'f>> {
-    let nodes = Preorder::new(node.node).filter(|node| node.kind() == kind);
+    let nodes = Preorder::new(node.node).filter(|node| kind_of(*node) == kind);
     nodes.map(|found| node.file.at(found)).collect()
 }
 
@@ -82,10 +82,10 @@ pub fn walruses_under(node: Syn<'_>) -> Vec<Syn<'_>> {
     let mut nodes = Preorder::new(node.node);
     nodes.next();
     while let Some(current) = nodes.next() {
-        if current.kind() == py::NAMED_EXPRESSION {
+        if kind_of(current) == py::NAMED_EXPRESSION {
             found.push(node.file.at(current));
         }
-        if NESTED_SCOPES.contains(&current.kind()) {
+        if NESTED_SCOPES.contains(&kind_of(current)) {
             nodes.skip_children();
         }
     }
@@ -222,11 +222,11 @@ fn case_patterns_in(scope: Syn<'_>) -> Vec<Syn<'_>> {
     let mut nodes = Preorder::new(scope.node);
     nodes.next();
     while let Some(node) = nodes.next() {
-        let is_pattern = node.kind() == py::CASE_PATTERN;
+        let is_pattern = kind_of(node) == py::CASE_PATTERN;
         if is_pattern {
             found.push(scope.file.at(node));
         }
-        if is_pattern || NESTED_SCOPES.contains(&node.kind()) {
+        if is_pattern || NESTED_SCOPES.contains(&kind_of(node)) {
             nodes.skip_children();
         }
     }

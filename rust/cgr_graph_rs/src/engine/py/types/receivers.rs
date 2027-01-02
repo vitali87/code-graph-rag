@@ -12,6 +12,7 @@ use super::withs::first_parameter;
 use crate::engine::ignore::python_str::strip;
 use crate::engine::merge::Label;
 use crate::engine::py::syntax as py;
+use crate::trees::Preorder;
 
 const DOT: char = '.';
 const AT: char = '@';
@@ -139,11 +140,11 @@ fn node_binds(node: Syn<'_>, name: &str) -> bool {
     if let Some(target) = binding_target(node) {
         return target_binds(target, name);
     }
-    let mut imported = node.fields(py::FIELD_NAME).into_iter();
+    let imported = || node.fields(py::FIELD_NAME).into_iter();
     match node.kind() {
         py::CASE_PATTERN | py::KEYWORD_PATTERN => captures(node, name),
-        py::IMPORT_FROM_STATEMENT => imported.any(|imported| is_bare_name(imported, name)),
-        py::IMPORT_STATEMENT => imported
+        py::IMPORT_FROM_STATEMENT => imported().any(|imported| is_bare_name(imported, name)),
+        py::IMPORT_STATEMENT => imported()
             .filter(|imported| imported.is(py::DOTTED_NAME))
             .filter_map(Syn::first)
             .any(|head| is_bare_name(head, name)),
@@ -153,17 +154,22 @@ fn node_binds(node: Syn<'_>, name: &str) -> bool {
 
 /// `_rebinds`: whether the def's own body binds `name` in any form.
 pub fn rebinds(definition: Syn<'_>, name: &str) -> bool {
-    let mut pending = definition.named();
-    while let Some(node) = pending.pop() {
-        let nested = OUTER_PARTS.iter().find(|(kind, _)| node.is(kind));
-        if let Some((_, fields)) = nested {
-            pending.extend(fields.iter().filter_map(|field| node.field(field)));
-            continue;
+    let mut parts = vec![definition];
+    while let Some(part) = parts.pop() {
+        let mut nodes = Preorder::new(part.node);
+        while let Some(node) = nodes.next() {
+            let node = Syn { node, ..part };
+            if node == definition {
+                continue;
+            }
+            let nested = OUTER_PARTS.iter().find(|(kind, _)| node.is(kind));
+            if let Some((_, fields)) = nested {
+                nodes.skip_children();
+                parts.extend(fields.iter().filter_map(|field| node.field(field)));
+            } else if node_binds(node, name) {
+                return true;
+            }
         }
-        if node_binds(node, name) {
-            return true;
-        }
-        pending.extend(node.named());
     }
     false
 }
@@ -172,6 +178,16 @@ pub fn rebinds(definition: Syn<'_>, name: &str) -> bool {
 /// the first parameter of the method directly in the class, unless that is
 /// static, or a def between the two takes or binds the name itself.
 pub fn receiver(caller: Syn<'_>) -> Option<&'static str> {
+    let known = caller.file.receivers.borrow().get(&caller.id()).copied();
+    known.unwrap_or_else(|| {
+        let found = receiver_of(caller);
+        let mut receivers = caller.file.receivers.borrow_mut();
+        receivers.insert(caller.id(), found);
+        found
+    })
+}
+
+fn receiver_of(caller: Syn<'_>) -> Option<&'static str> {
     let defs = defs_in_class(caller)?;
     let (method, inner) = defs.split_last()?;
     if is_static_method(*method) {

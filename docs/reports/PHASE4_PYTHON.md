@@ -2092,12 +2092,33 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
       with the code it calls.
 
     *Worked when:* every marked test has its counterpart.
-12. **The default moves.**
-    - Adds: Python's `INDEX_ENGINE_DEFAULTS` entry turned to `rust`, and the
-      breaking-change note: what changed, `python=python` for one release, a
-      re-parse on the first sync.
-    - Worked when: the gates of section 7 hold, each with its numbers in the
-      pull request.
+12. **The default moves**, in two pull requests:
+    - **12a. A large project's time.** Done in #4482. A profile of the
+      engine's call pass on django showed work done many times over, which
+      small repositories hide:
+      - a file is read for the calls of thirteen others, and each reader
+        built its own tables of the whole file: 28,129 tables of every node's
+        parent for 2,967 files. `Source` holds them now, beside the tree, and
+        each is built once (`types/files.rs`);
+      - `Node::kind` measures the grammar's C string and checks that it is
+        UTF-8 each time. `kind_of` looks the name up by the kind's number;
+      - whether a body binds `self` to something else was worked out for
+        every place that asks. It is kept for each function;
+      - the last binding of each name, and the names of inner scopes, were
+        read where a function has neither a `match` nor a lambda or
+        comprehension to ask for them.
+
+      The call pass takes 42% less CPU time on django, and the graphs of 15
+      projects are the same line for line. On four quiet cores a fresh index
+      of django takes 28 to 29 seconds (36 before), and a sync after an edit
+      of `functional.py`, which re-reads 1,752 files, 39 seconds (52 before).
+      Gate 7 asks for less than 30 and 45.
+    - **12b. The switch.** Adds: Python's `INDEX_ENGINE_DEFAULTS` entry turned
+      to `rust`, and the breaking-change note: what changed, `python=python`
+      for one release, a re-parse on the first sync.
+
+    *Worked when:* the gates of section 7 hold, each with its numbers in the
+    pull request.
 13. **The deletion.**
     - Adds:
       - section 1's deletions;

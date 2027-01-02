@@ -20,7 +20,7 @@ use super::walks::{
     with_targets, Decisions, WithTarget,
 };
 use super::Types;
-use crate::engine::py::syntax as py;
+use crate::engine::py::{kind_of, syntax as py};
 use crate::trees::Preorder;
 
 /// The nodes under a function that bind names, nested defs' too, each kind in
@@ -39,7 +39,7 @@ impl<'f> Binders<'f> {
     fn under(function: Syn<'f>) -> Self {
         let mut found = Binders::default();
         for node in Preorder::new(function.node) {
-            let kind = match node.kind() {
+            let kind = match kind_of(node) {
                 py::ASSIGNMENT => &mut found.assignments,
                 py::FOR_STATEMENT => &mut found.loops,
                 py::WITH_STATEMENT => &mut found.withs,
@@ -377,7 +377,10 @@ impl<'f> Infer<'f> {
         types: &mut Types,
     ) -> Answered<Decisions> {
         let (function, clauses, module_qn) = (own.function, own.clauses, own.module_qn);
-        let last = match_last_bindings(function, clauses);
+        // Only what a clause binds, or a dropped name, is asked for its place.
+        let is_asked = !clauses.is_empty() || !dropped.is_empty();
+        let last = is_asked.then(|| match_last_bindings(function, clauses));
+        let last = last.unwrap_or_default();
         let positions = match_binding_positions(clauses).into_iter();
         let mut since: HashMap<String, usize> = positions
             .filter_map(|(name, positions)| Some((name, *positions.first()?)))

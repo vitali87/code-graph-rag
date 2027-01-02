@@ -105,7 +105,7 @@ impl<'a> Imports<'a> {
     pub fn statements(&self, module_qn: &str) -> Option<&Statements> {
         let read = self.statements.get(module_qn)?.get_or_init(|| {
             let source = self.view.store.read(self.view.claim(module_qn)?)?;
-            Some(Statements::of(source.tree.root_node(), &source.bytes))
+            Some(Statements::of(source.root(), &source.bytes))
         });
         read.as_ref()
     }
