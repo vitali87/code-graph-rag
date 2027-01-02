@@ -12,7 +12,7 @@ from tree_sitter import Node
 
 from ... import constants as cs
 from ..utils import safe_decode_text
-from .utils import extract_namespace_path
+from .utils import callee_name, extract_namespace_path
 
 _Path = tuple[str, ...]
 
@@ -379,7 +379,7 @@ def _qualified_levels(written: str, scope: _Scope) -> list[Level]:
 
 
 def _written_callee(func: Node) -> str | None:
-    written = "".join((safe_decode_text(func) or "").split())
+    written = "".join((callee_name(func) or "").split())
     name, _, arguments = written.partition(cs.CHAR_ANGLE_OPEN)
     # A template class qualifier is a member lookup.
     return None if cs.SEPARATOR_DOUBLE_COLON in arguments else name
