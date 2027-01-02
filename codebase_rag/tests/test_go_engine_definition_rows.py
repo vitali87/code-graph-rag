@@ -347,6 +347,7 @@ class _Stopped(BaseException):
 
 
 class TestTheRunWritesTheEnginesRows:
+    @pytest.mark.index_engine("python=python")
     def test_pythons_passes_reach_the_store_with_none_of_gos_rows(
         self, tmp_path: Path, recorded: Recorded
     ) -> None:
@@ -412,6 +413,7 @@ class TestTheRunWritesTheEnginesRows:
         assert any("HAS_PARAMETER" in line and "p.t.T.M" in line for line in rust.graph)
         assert any("HAS_FIELD" in line and "p.t.T" in line for line in rust.graph)
 
+    @pytest.mark.index_engine("python=python")
     @pytest.mark.parametrize(
         "string_calls", [False, True], ids=["engine", "string_calls"]
     )
