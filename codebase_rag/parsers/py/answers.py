@@ -159,6 +159,12 @@ class Answers:
                 least = self._answer(self._open[-1])
             except _PutOff:
                 continue
+            except BaseException:
+                # Those put off for the one that failed are open still, and
+                # no asker is left on the stack to drop them.
+                if self._open:
+                    self._forget(self._open[0])
+                raise
             if least is not None:
                 self._open_with(least)
 

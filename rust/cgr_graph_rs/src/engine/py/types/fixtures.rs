@@ -222,7 +222,7 @@ fn elements(node: Syn<'_>) -> Vec<Syn<'_>> {
     if !node.one_of(&[py::LIST, py::TUPLE]) {
         return vec![node];
     }
-    super::unpacking::without_comments(node)
+    super::pairs::without_comments(node)
 }
 
 /// `_strings`.

@@ -27,6 +27,7 @@ pub mod lookups;
 pub mod matches;
 pub mod members;
 pub mod operators;
+pub mod pairs;
 pub mod parameters;
 pub mod receivers;
 pub mod returns;
