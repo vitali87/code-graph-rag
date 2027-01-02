@@ -42,7 +42,10 @@ class Held(ast.expr):
     grammar could not put together may hold statements too."""
 
     _fields = ("nodes",)
-    nodes: list[ast.AST]
+
+    def __init__(self, nodes: Sequence[ast.AST], **place: int) -> None:
+        super().__init__(**place)
+        self.nodes = [*nodes]
 
 
 class _At(NamedTuple):
@@ -140,10 +143,10 @@ class _Lowering:
         """What the expressions `nodes` hold, as one expression that stands
         where they do; one of nothing stands nowhere."""
         present = [node for node in nodes if node is not None]
-        nodes = [found for node in present for found in self.found(node)]
+        held = [found for node in present for found in self.found(node)]
         if not present:
-            return Held(nodes)
-        return Held(nodes, **self.at(present[0], present[-1])._asdict())
+            return Held(held)
+        return Held(held, **self.at(present[0], present[-1])._asdict())
 
     def found(self, top: Node) -> list[ast.AST]:
         """The nodes under `top`, itself among them, the reader asks about."""
@@ -212,8 +215,21 @@ class _Lowering:
             return ast.Tuple(elts, ast.Store(), **self.at(node)._asdict())
         if kind in cs.PY_TARGET_WRAPPER_TYPES:
             inner = next(iter(_named(node)), None)
-            return self.nested(self.target, inner) or Held([])
+            made = None if inner is None else self.nested(self.target, inner)
+            return made or Held([])
         return self.held([node])
+
+    def sole_target(self, node: Node | None) -> ast.Name | ast.Subscript:
+        """What an annotated or an augmented assignment writes: a name, or
+        something that binds none."""
+        made = self.target(node)
+        # The grammar takes a name in parentheses for a tuple of one.
+        while isinstance(made, ast.Tuple) and len(made.elts) == 1:
+            made = made.elts[0]
+        if isinstance(made, ast.Name):
+            return made
+        place = {} if node is None else self.at(node)._asdict()
+        return ast.Subscript(made, Held([]), ast.Store(), **place)
 
     def _lambda(self, node: Node) -> ast.Lambda:
         body = node.child_by_field_name(cs.FIELD_BODY)
@@ -292,7 +308,7 @@ class _Lowering:
         value = node.child_by_field_name(cs.FIELD_RIGHT)
         if (annotation := node.child_by_field_name(cs.FIELD_TYPE)) is not None:
             return ast.AnnAssign(
-                self.target(targets[0]),
+                self.sole_target(targets[0]),
                 self.held([annotation]),
                 None if value is None else self.held([value]),
                 1,
@@ -307,7 +323,7 @@ class _Lowering:
 
     def _augmented(self, node: Node) -> ast.stmt:
         return ast.AugAssign(
-            self.target(node.child_by_field_name(cs.FIELD_LEFT)),
+            self.sole_target(node.child_by_field_name(cs.FIELD_LEFT)),
             ast.Add(),
             self.held([node.child_by_field_name(cs.FIELD_RIGHT)]),
             **self.at(node)._asdict(),
