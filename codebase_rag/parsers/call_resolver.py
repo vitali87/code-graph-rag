@@ -2357,15 +2357,21 @@ class CallResolver:
         return []
 
     def _cpp_agreed_result(
-        self, callees: Iterable[str], takes: Callable[[str], bool]
+        self,
+        callees: Iterable[str],
+        takes: Callable[[str], bool],
+        own: frozenset[str] = frozenset(),
     ) -> str | None:
-        """What the overloads fitting a call return, when all return the same."""
+        """What the overloads fitting a call return, when all return the same.
+
+        `own` are the template parameters the overloads declare: one hides a
+        class of its name."""
         qns = list(callees)
         returned = self.type_inference.method_return_types
         results = {
-            self.cpp_type_in_scope(written, qn.rpartition(cs.SEPARATOR_DOT)[0])
-            if (written := returned.get(qn))
-            else None
+            written
+            if (written := returned.get(qn)) is None or written in own
+            else self.cpp_type_in_scope(written, qn.rpartition(cs.SEPARATOR_DOT)[0])
             for qn in [qn for qn in qns if takes(qn)] or qns
         }
         return results.pop() if len(results) == 1 else None
@@ -2396,10 +2402,13 @@ class CallResolver:
                 )
         if (method := self._cpp_member_named(classes[0], name)) is None:
             return None
-        result = self._cpp_agreed_result(self.function_registry.variants(method), takes)
-        if template is None or result is None:
-            return result
-        return self._cpp_given_result(method, name, result, template)
+        variants = self.function_registry.variants(method)
+        if template is None:
+            return self._cpp_agreed_result(variants, takes)
+        declared = self._cpp_templates_named(method, name)
+        own = frozenset(param for each in declared for param in each.own)
+        result = self._cpp_agreed_result(variants, takes, own)
+        return result and self._cpp_given_result(result, declared, template)
 
     def _cpp_member_named(self, class_qn: str, name: str) -> str | None:
         method = self._cpp_unique_member_method(
@@ -2408,7 +2417,7 @@ class CallResolver:
         return method[1] if method else None
 
     def _cpp_given_result(
-        self, method_qn: str, name: str, result: str, template: Node
+        self, result: str, templates: list[CppFunctionTemplate], template: Node
     ) -> str | None:
         """`result` as a call that writes the template arguments gets it:
         `std::shared_ptr<T>` of `make<Widget>()` holds a `Widget`. None for a
@@ -2418,11 +2427,7 @@ class CallResolver:
         held = result[start:end]
         if self.function_registry.get(held) == cs.NodeLabel.CLASS:
             return result
-        named = [
-            declared
-            for declared in self._cpp_templates_named(method_qn, name)
-            if held in declared.visible
-        ]
+        named = [declared for declared in templates if held in declared.visible]
         if not named:
             return result
         positions = {declared.own.get(held) for declared in named}

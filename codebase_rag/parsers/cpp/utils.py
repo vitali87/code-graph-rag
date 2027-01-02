@@ -4,10 +4,11 @@ from collections.abc import Iterator
 from tree_sitter import Node
 
 from ... import constants as cs
-from ..utils import safe_decode_text, safe_decode_with_fallback
-
-# The innermost `<...>` of a name.
-_TEMPLATE_ARGUMENTS = re.compile(r"<[^<>]*>")
+from ..utils import (
+    safe_decode_text,
+    safe_decode_with_fallback,
+    strip_angle_type_arguments,
+)
 
 
 def convert_operator_symbol_to_name(symbol: str) -> str:
@@ -867,6 +868,21 @@ def callee_name(callee: Node | None) -> str | None:
     return None if name in cs.CPP_CASTS or _is_comparison(template) else name
 
 
+def specialized_scope(callee: Node) -> str | None:
+    """`ns.Box<int>` of `ns::Box<int>::make<int>`, spelled as the class of a
+    specialization is registered; None where no class is written with
+    template arguments."""
+    scopes: list[Node] = []
+    current: Node | None = callee
+    while current is not None and current.type == cs.CppNodeType.QUALIFIED_IDENTIFIER:
+        if (scope := current.child_by_field_name(cs.FIELD_SCOPE)) is not None:
+            scopes.append(scope)
+        current = current.child_by_field_name(cs.FIELD_NAME)
+    if all(scope.type != cs.CppNodeType.TEMPLATE_TYPE for scope in scopes):
+        return None
+    return cs.SEPARATOR_DOT.join(type_name_text(scope) or "" for scope in scopes)
+
+
 def extract_return_type_name(func_node: Node) -> str | None:
     # The qualified class path a C++ function/method returns, for chained-call
     # typing (`parser(...).parse(...)`). Unwraps a template_declaration to the
@@ -995,10 +1011,7 @@ def method_class_name(func_node: Node) -> str | None:
 def class_simple_name(class_qn: str) -> str:
     """The name a class is written with, of a qn that may name a
     specialization (`proj.a.Box<ns::A>` -> `Box`)."""
-    bare = _TEMPLATE_ARGUMENTS.sub("", class_qn)
-    while bare != class_qn:
-        class_qn, bare = bare, _TEMPLATE_ARGUMENTS.sub("", bare)
-    return bare.rpartition(cs.SEPARATOR_DOT)[2]
+    return strip_angle_type_arguments(class_qn).rpartition(cs.SEPARATOR_DOT)[2]
 
 
 def is_out_of_class_method_definition(func_node: Node) -> bool:

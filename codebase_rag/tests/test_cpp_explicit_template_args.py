@@ -225,12 +225,26 @@ struct Factory {
 };
 template <> Made Factory::get<Made>() { return Made(); }
 struct Shelf {
+    struct U { int draw() { return 4; } };
+    template <typename U> U hides() { return U(); }
     template <typename K, typename T> T get(K) { return T(); }
     template <typename T> T made();
 };
 namespace store {
 template <typename T> struct Crate {
     template <typename K, typename U> U made(K);
+};
+}
+namespace store {
+template <> struct Crate<long> {
+    template <typename U> int count(U) { return 1; }
+    template <typename U> static int many(U) { return 1; }
+};
+template <typename T> struct Tray {
+    template <typename U> static int many(U) { return 2; }
+};
+template <> struct Tray<store::Crate<int>> {
+    template <typename U> static int many(U) { return 3; }
 };
 }
 template <typename T> T Shelf::made() { return T(); }
@@ -249,6 +263,10 @@ int later_argument(Factory& f) { return f.third<3, int, Other>(1).draw(); }
 int own_type(Factory& f) { return f.fixed<Widget>(Widget()).draw(); }
 int library_type(Factory& f) { return f.get<std::string>().size(); }
 int other_class(Shelf& s) { return s.get<int, Other>(1).draw(); }
+int hidden_class(Shelf& s) { return s.hides<Other>().draw(); }
+int specialized_class() { return store::Crate<long>::many<int>(1); }
+int specialized_by_path() { return ::store::Tray<store::Crate<int>>::many<int>(1); }
+int general_class() { return store::Tray<int>::many<int>(1); }
 int outside(Shelf& s) { return s.made<Widget>().draw(); }
 int outside_a_template(store::Crate<int>& c) { return c.made<int, Made>(1).draw(); }
 template <typename T> int callers_own(Factory& f) { return f.get<T>().size(); }
@@ -268,6 +286,14 @@ _ON_RESULTS = {
     "own_type": ("Other.draw", cs.EdgeResolution.EXACT),
     # Two classes of one file have a `get` and a `made` of their own.
     "other_class": ("Other.draw", cs.EdgeResolution.EXACT),
+    # The template's own `U` hides the class `Shelf::U`.
+    "hidden_class": ("Other.draw", cs.EdgeResolution.EXACT),
+    "specialized_class": ("store.Crate<long>.many", cs.EdgeResolution.EXACT),
+    "specialized_by_path": (
+        "store.Tray<store::Crate<int>>.many",
+        cs.EdgeResolution.EXACT,
+    ),
+    "general_class": ("store.Tray.many", cs.EdgeResolution.EXACT),
     "outside": ("Widget.draw", cs.EdgeResolution.EXACT),
     "outside_a_template": ("Made.draw", cs.EdgeResolution.EXACT),
     "callers_own": ("Widget.size", cs.EdgeResolution.HEURISTIC),
@@ -290,6 +316,7 @@ _MAKERS = {
     *(f"Factory.{name}" for name in ("get", "get<Made>", "share", "third", "fixed")),
     "Shelf.get",
     "Shelf.made",
+    "Shelf.hides",
     "store.Crate.made",
     "Box.held",
 }

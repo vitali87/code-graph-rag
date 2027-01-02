@@ -465,7 +465,6 @@ namespace App;
 public class Base { public void Go() { } }
 public class T { public void Go() { } }
 public class Leaf { public void Go() { } }
-public class Box<T> { public Task<T> Held; }
 
 public class Runner
 {
@@ -486,6 +485,12 @@ public class Runner
 """,
         encoding="utf-8",
     )
+    (csharp_project / "Box.cs").write_text(
+        "using System.Threading.Tasks;\n"
+        "namespace App;\n"
+        "public class Box<T> { public Task<T> Held; }\n",
+        encoding="utf-8",
+    )
     run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
 
     def reached(caller: str) -> set[tuple[str, str]]:
@@ -501,3 +506,65 @@ public class Runner
     assert reached("TheClass") == {("T.Go", _EXACT)}
     # C# prefers the generic `Take` for a `T`, so `Base` must not pick here.
     assert ("Runner.Take(Base)", _EXACT) not in reached("Passed")
+
+
+def test_a_task_member_of_another_file_is_awaited_as_declared(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    # The explicit implementation stands first: the class's own `Pending` is
+    # the one read, in its own file and in another.
+    (csharp_project / "Service.cs").write_text(
+        """
+using System.Threading.Tasks;
+
+namespace App;
+
+public class Wrong { public void Go() { } }
+public class Right { public void Go() { } }
+public interface IService { Task<Wrong> Pending { get; } }
+
+public class Service : IService
+{
+    Task<Wrong> IService.Pending => null;
+    public Task<Right> Pending { get; }
+    public ValueTask< Right >? Quick;
+
+    public async Task Own() { (await this.Pending).Go(); }
+}
+""",
+        encoding="utf-8",
+    )
+    (csharp_project / "User.cs").write_text(
+        """
+using System.Threading.Tasks;
+
+namespace App;
+
+public class User
+{
+    private Service mine;
+
+    public async Task Direct(Service service) { (await service.Pending).Go(); }
+    public async Task Local(Service service)
+    {
+        var item = await service.Quick;
+        item.Go();
+    }
+    public async Task Field() { (await mine.Pending.ConfigureAwait(false)).Go(); }
+    public async Task Through(IService service) { (await service.Pending).Go(); }
+}
+""",
+        encoding="utf-8",
+    )
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+    for caller, callee in {
+        "Service.Own": "App.Right.Go",
+        "User.Direct": "App.Right.Go",
+        "User.Local": "App.Right.Go",
+        "User.Field": "App.Right.Go",
+        "User.Through": "App.Wrong.Go",
+    }.items():
+        reached = _targets_from(mock_ingestor, caller)
+        assert [(dst.endswith(callee), res) for dst, res in reached] == [
+            (True, _EXACT)
+        ], f"{caller}: {reached}"

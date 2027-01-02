@@ -7750,14 +7750,22 @@ class CallProcessor:
         self, ctx: _CallScanContext, func: Node
     ) -> tuple[str, str] | None:
         """The function a call's written scope leads to: `Box.make` for
-        `Box<int>::make<int>(1)`."""
-        target = self._cpp_scoped_target(
-            strip_angle_type_arguments(
-                cpp_utils.callee_name(func) or "", strip_whitespace=True
-            ),
-            cpp_utils.extract_namespace_path(func),
-            ctx.module_qn,
-            ctx.caller_qn,
+        `Box<int>::make<int>(1)`, or `Box<int>.make` where the project
+        specializes the class."""
+        written = strip_angle_type_arguments(
+            cpp_utils.callee_name(func) or "", strip_whitespace=True
+        )
+        scope = cpp_utils.extract_namespace_path(func)
+        target = None
+        if written and (specialized := cpp_utils.specialized_scope(func)):
+            absolute, _, name = written.rpartition(cs.SEPARATOR_DOUBLE_COLON)
+            target = self._cpp_stored_from(
+                f"{specialized}{cs.SEPARATOR_DOT}{name}",
+                [] if absolute.startswith(cs.SEPARATOR_DOUBLE_COLON) else scope,
+                ctx.module_qn,
+            )
+        target = target or self._cpp_scoped_target(
+            written, scope, ctx.module_qn, ctx.caller_qn
         )
         if target is None:
             return None
@@ -10786,6 +10794,12 @@ class CallProcessor:
             local = f"{caller_qn}{cs.SEPARATOR_DOT}{suffix}"
             if self._resolver.function_registry.get(local) == NodeType.METHOD:
                 return local
+        return self._cpp_stored_from(suffix, scope, module_qn)
+
+    def _cpp_stored_from(
+        self, suffix: str, scope: list[str], module_qn: str
+    ) -> str | None:
+        # What `suffix` names, looked for from the innermost namespace out.
         for depth in range(len(scope), -1, -1):
             path = cs.SEPARATOR_DOT.join((*scope[:depth], suffix))
             if target := self._resolver.cpp_stored_target(path, module_qn):

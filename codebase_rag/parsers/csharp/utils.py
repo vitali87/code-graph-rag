@@ -147,6 +147,22 @@ def array_element_text(type_text: str) -> str | None:
     return split[0] if split is not None else None
 
 
+def awaited_type_text(type_text: str) -> str | None:
+    """What `await` gives for a task type: `T` for `Task<T>`, `ValueTask<T>`
+    or what `ConfigureAwait` returns, qualified or not; None for a plain
+    `Task` and for any other type."""
+    text = type_text.strip().removesuffix(cs.CHAR_QUESTION_MARK)
+    head, _, rest = text.partition(cs.CHAR_ANGLE_OPEN)
+    name = head.strip().removeprefix(cs.CSHARP_GLOBAL_PREFIX)
+    if (
+        name not in cs.CSHARP_AWAITABLE_GENERICS
+        or not rest.endswith(cs.CHAR_ANGLE_CLOSE)
+        or generic_arity_of_type_text(text) != 1
+    ):
+        return None
+    return rest.removesuffix(cs.CHAR_ANGLE_CLOSE).strip() or None
+
+
 def collection_element_text(type_text: str) -> str | None:
     """The element type a `foreach` over a value of `type_text` binds: an
     array's element type, and `T` for a known one-argument collection
@@ -1055,9 +1071,12 @@ def extension_method_facts(method_node: Node) -> tuple[str, str, int] | None:
 
 def _stored_member_type(text: str) -> str:
     # The rehydrated field map must still know what a foreach enumerates
-    # (#3581). Preserve the arguments of collections and generic arrays,
-    # canonicalising whitespace so a tab cannot split a stored field entry.
-    if cs.CHAR_ANGLE_OPEN in text and collection_element_text(text) is not None:
+    # (#3581) and what an `await` gives. Preserve the arguments of
+    # collections, generic arrays and tasks, canonicalising whitespace so a
+    # tab cannot split a stored field entry.
+    if cs.CHAR_ANGLE_OPEN in text and (
+        collection_element_text(text) or awaited_type_text(text)
+    ):
         return signature_type_name(text)
     return annotate_type_ref(text)
 

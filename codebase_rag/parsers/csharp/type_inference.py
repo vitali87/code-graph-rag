@@ -87,12 +87,14 @@ from .utils import (
     accessed_value,
     annotate_type_ref,
     array_element_text,
+    awaited_type_text,
     binders_past_the_map_at,
     binds_local,
     block_locals,
     call_shape_lifts,
     collection_element_text,
     declared_namespace,
+    explicit_interface_name,
     extension_block_methods,
     generic_arity_of_type_text,
     held_by_type_map,
@@ -128,30 +130,7 @@ _TYPE_DECLS = (NodeType.CLASS, NodeType.INTERFACE, NodeType.ENUM)
 # edge onto an unrelated same-name first-party member.
 CSHARP_EXTERNAL_TARGET: tuple[str, str] = ("", "")
 
-_AWAITABLE_TYPES: frozenset[str] = frozenset(
-    {
-        "Task",
-        "ValueTask",
-        "ConfiguredTaskAwaitable",
-        "ConfiguredValueTaskAwaitable",
-        "System.Threading.Tasks.Task",
-        "System.Threading.Tasks.ValueTask",
-        "System.Runtime.CompilerServices.ConfiguredTaskAwaitable",
-        "System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable",
-    }
-)
 _CONFIGURE_AWAIT_METHOD = "ConfigureAwait"
-
-
-def _unwrap_awaitable_type(type_text: str) -> str | None:
-    # `Task<T>`, `ValueTask<T>`, `ConfiguredTaskAwaitable<T>` (qualified or
-    # bare, optionally nullable) -> `T`; non-generic `Task`/`ValueTask` -> None.
-    cleaned = type_text.strip().removesuffix(cs.CHAR_QUESTION_MARK)
-    core = strip_generic_arguments(cleaned).removeprefix("global::")
-    if core not in _AWAITABLE_TYPES:
-        return None
-    args = type_arguments(cleaned)
-    return args[0].strip() if len(args) == 1 and args[0].strip() else None
 
 
 def _strip_configure_await(expr: Node) -> Node:
@@ -4498,7 +4477,7 @@ class CSharpTypeInferenceEngine:
             )
             if nested is None:
                 return None
-            unwrapped = _unwrap_awaitable_type(nested.type)
+            unwrapped = awaited_type_text(nested.type)
             return _Awaited(unwrapped, nested.scoped) if unwrapped else None
         if operand.type == cs.TS_CSHARP_INVOCATION_EXPRESSION:
             return self._awaited_invocation_type(
@@ -4535,12 +4514,12 @@ class CSharpTypeInferenceEngine:
         if isinstance(bound, _Unread):
             return None
         if bound is not None:
-            unwrapped = _unwrap_awaitable_type(bound)
+            unwrapped = awaited_type_text(bound)
             return _Awaited(unwrapped, True) if unwrapped else None
         found = self._declared_return(inner[1])
         if found is None:
             return None
-        unwrapped = _unwrap_awaitable_type(found[0])
+        unwrapped = awaited_type_text(found[0])
         if not unwrapped or self._names_own_parameter(unwrapped, inner[1]):
             return None
         return _Awaited(unwrapped, found[1])
@@ -4559,7 +4538,7 @@ class CSharpTypeInferenceEngine:
             return None
         scope = self._scope_at(decl, module_qn)
         resolved = canonical_type(written, scope)
-        unwrapped = _unwrap_awaitable_type(resolved)
+        unwrapped = awaited_type_text(resolved)
         return _Awaited(unwrapped, True) if unwrapped else None
 
     def _awaited_identifier_type(
@@ -4572,7 +4551,7 @@ class CSharpTypeInferenceEngine:
         written = self._written_receiver_type(
             ident, self._containing_class_qn(caller_qn)
         )
-        if written and (unwrapped := _unwrap_awaitable_type(written)):
+        if written and (unwrapped := awaited_type_text(written)):
             return self._awaited_written_type(ident, unwrapped, module_qn)
         return self._awaited_initializer_type(
             ident, local_var_types, module_qn, caller_qn
@@ -4640,7 +4619,7 @@ class CSharpTypeInferenceEngine:
         ) or self._member_field_type(member, local_var_types, module_qn, caller_qn)
         if not ftype:
             return None
-        unwrapped = _unwrap_awaitable_type(ftype)
+        unwrapped = awaited_type_text(ftype)
         return _Awaited(unwrapped, False) if unwrapped else None
 
     def _awaited_field_type(
@@ -4667,7 +4646,7 @@ class CSharpTypeInferenceEngine:
         scope = self.member_scope(decl_owner, decl_owner)
         if scope is None:
             return None
-        unwrapped = _unwrap_awaitable_type(canonical_type(written, scope))
+        unwrapped = awaited_type_text(canonical_type(written, scope))
         if not unwrapped:
             return None
         if self._names_own_parameter(unwrapped, decl_owner):
@@ -7131,14 +7110,13 @@ class CSharpTypeInferenceEngine:
         )
         if body is None or isinstance(body, _Unread):
             return body
-        return next(
-            (
-                (member, name)
-                for member in body.named_children
-                if _declares_value(member, name)
-            ),
-            None,
-        )
+        declared = [
+            member for member in body.named_children if _declares_value(member, name)
+        ]
+        # An explicit interface implementation only where nothing else has
+        # the name, as a simple name's lookup has it (`name_lookup`).
+        own = [m for m in declared if explicit_interface_name(m) is None]
+        return next(((member, name) for member in own or declared), None)
 
     def _local_written_type(self, owner: Node) -> str | None:
         # The type a local or parameter an owner names is declared with: a
