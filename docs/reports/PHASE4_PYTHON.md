@@ -2001,9 +2001,14 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      damaged files and on every Python source the tests write. By hand, a
      sync of django after the `functional.py` edit, which re-parses 1,752
      files, takes 88 seconds on the preview and 490 on Python, on a machine
-     busy with other work.
-
-     `REALEDITS`
+     busy with other work. Real code was edited at random too, in nine
+     packages of attrs, itsdangerous, django and Python's own library: 305
+     edits that rename, drop and wrap functions, add and remove files and
+     change imports and bases, each synced by both engines, with a new updater
+     and a held one, or re-ingested. Held to a fresh index of the edited tree,
+     the preview's graph has no line wrong that Python's has right. A sync of
+     Python's is at times the one that is wrong: of django's 1,752 files,
+     about 80 lines.
    - What it leaves: no read-back for Python, and the files a class of
      another file dispatches to, which Python's trees still say.
 9. **The I/O group's view.**
