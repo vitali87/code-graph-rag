@@ -138,6 +138,27 @@ def test_a_question_that_fails_leaves_the_others_answerable() -> None:
     assert [reader(name) for name in program] == ["A", "A", "A"]
 
 
+def test_a_failure_below_put_off_questions_leaves_none_of_them_open() -> None:
+    depth = 2 * answers._MAX_NESTED
+    program: Program = {f"f{i}": [f"f{i + 1}"] for i in range(depth)}
+    program |= {f"f{depth}": ["A"], "other": ["B"]}
+
+    class Failing(_Reader):
+        fails = True
+
+        def _returns(self, name: str) -> str | None:
+            if name == f"f{depth}" and self.fails:
+                raise ValueError(name)
+            return super()._returns(name)
+
+    reader = Failing(program)
+    with pytest.raises(ValueError, match=f"f{depth}"):
+        reader("f0")
+    assert reader("other") == "B"
+    reader.fails = False
+    assert reader("f0") == "A"
+
+
 def test_types_by_name_are_learnt_one_by_one() -> None:
     """A member known in one round stays, one that is not yet may still be."""
     held = Answers()
