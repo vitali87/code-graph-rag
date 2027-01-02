@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: MIT
 //! Fuzz target: the types of a Python function's variables
-//! (`engine::py::types`) on any bytes, in two modules that import each other
-//! and in a test file, beside a small library and a `conftest.py`.
+//! (`engine::py::types`) and what its names mean (`engine::py::visible`) on any
+//! bytes, in two modules that import each other and in a test file, beside a
+//! small library and a `conftest.py`.
 //!
 //! What a function's variables hold is read from the annotations around it
 //! and from what the functions it calls return, in whichever file those are,
 //! and a question whose answer leans on itself is settled in rounds. A panic
 //! is a bug, and so is an endless round. Every function of every file, and
 //! each file as a whole, has an answer, which holds no empty name or type and
-//! is the same on one thread and on four, whoever asks first. The input is up
+//! is the same on one thread and on four, whoever asks first. So has every
+//! name of a file, asked about where it stands and from any function: one that
+//! may be several definitions names each once, all of them the project's. The input is up
 //! to 2,048 bytes of source for each file, raw or a run of the fragments that
 //! name, hand on and narrow the library's classes.
 #![no_main]
 
 use std::fs;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use cgr_graph_rs::engine::ignore::IgnoreRules;
@@ -26,11 +30,14 @@ use cgr_graph_rs::engine::py::resolve::{Layout, Project};
 use cgr_graph_rs::engine::py::stdlib::Library;
 use cgr_graph_rs::engine::py::types::view::View;
 use cgr_graph_rs::engine::py::types::{Caller, Types};
+use cgr_graph_rs::engine::py::visible::{Answer, Asked, Imports};
 use cgr_graph_rs::engine::py::{python_parser, Interpreter, Test, WalkRules};
 use cgr_graph_rs::engine::Engine;
 use cgr_graph_rs_fuzz::{require, rules, Input};
 use libfuzzer_sys::fuzz_target;
 
+/// How many names of a file are asked about.
+const NAMES: usize = 64;
 const MAX_SOURCE_BYTES: usize = 2048;
 const MAX_FRAGMENTS: usize = 128;
 const PYTHON: &str = "python";
@@ -317,6 +324,8 @@ fn linked(scratch: &Scratch, paths: &[&str], engine: &Engine) -> Linked {
         .expect("no pattern is refused");
     let run = Run {
         root: root.clone(),
+        project_name: "proj".to_owned(),
+        layout: Layout::default(),
         sources: Default::default(),
         library: LIBRARY.to_owned(),
     };
@@ -351,6 +360,45 @@ fn callers(scratch: &Scratch, path: &str) -> Vec<Caller> {
         );
     }
     found
+}
+
+/// Up to `NAMES` names of the file at `path` where each stands, as one of its
+/// functions' or as the module's own.
+fn names(scratch: &Scratch, path: &str, input: &mut Input<'_>) -> Vec<Asked> {
+    let source = fs::read(scratch.0.join(path)).expect("the file written");
+    let mut parser = python_parser().expect("the grammar");
+    let tree = parser.parse(&source, None).expect("no limit is set");
+    let module_qn = format!("proj.{}", path.trim_end_matches(".py"));
+    let mut callers = vec![None, Some(module_qn.clone())];
+    let mut found = Vec::new();
+    let mut pending = vec![(tree.root_node(), module_qn.clone())];
+    while let Some((node, around)) = pending.pop() {
+        let text = |bytes: Range<usize>| String::from_utf8_lossy(&source[bytes]).into_owned();
+        if node.kind() == "identifier" {
+            found.push((text(node.byte_range()), node.start_byte()));
+        }
+        let inside = match node.child_by_field_name("name") {
+            Some(name) if node.kind().ends_with("_definition") => {
+                let inside = format!("{around}.{}", text(name.byte_range()));
+                callers.push(Some(inside.clone()));
+                inside
+            }
+            _ => around,
+        };
+        let mut cursor = node.walk();
+        pending.extend(
+            node.children(&mut cursor)
+                .map(|child| (child, inside.clone())),
+        );
+    }
+    let asked = found.into_iter().take(NAMES).map(|(name, point)| Asked {
+        module_qn: module_qn.clone(),
+        name,
+        caller: callers[input.below(callers.len())].clone(),
+        point: (!input.bool()).then_some(point),
+        is_local: input.bool(),
+    });
+    asked.collect()
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -396,5 +444,34 @@ fuzz_target!(|data: &[u8]| {
             found.as_ref().is_some_and(|types| types.iter().all(known))
         }),
         "a caller without an answer, or a name or a type that is empty"
+    );
+
+    let mut asked: Vec<Asked> = Vec::new();
+    for path in &paths {
+        asked.extend(names(&scratch, path, &mut input));
+    }
+    let answer = |engine: &Engine, asked: &[Asked]| -> Vec<Answer> {
+        let view = View::new(&linked, &library, &Stub);
+        engine.python_imports(&Imports::new(&view), asked)
+    };
+    let one = answer(&serial, &asked);
+    require!(
+        one == answer(&pooled, &asked),
+        "one thread and four disagree on what a name means"
+    );
+    asked.reverse();
+    let mut other = answer(&serial, &asked);
+    other.reverse();
+    require!(one == other, "what a name means depends on who asks first");
+    let registry = &linked.index.registry;
+    require!(
+        one.iter().all(|answer| {
+            let possible = answer.possible.as_deref();
+            possible.is_none_or(|held| {
+                let in_order = held.windows(2).all(|pair| pair[0] < pair[1]);
+                !held.is_empty() && in_order && held.iter().all(|name| registry.contains(name))
+            })
+        }),
+        "a name that may be nothing, one definition twice or none of the project's"
     );
 });

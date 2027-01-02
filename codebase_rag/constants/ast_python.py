@@ -873,3 +873,56 @@ PYTEST_INDIRECT = "indirect"
 # `parametrize(argnames, argvalues, indirect)` by position.
 PYTEST_ARGNAMES_INDEX = 0
 PYTEST_INDIRECT_INDEX = 2
+
+# The nodes `ast` nodes are made from where `ast.parse` makes none
+# (parsers/py/grammar_ast.py).
+TS_PY_STRING_START = "string_start"
+TS_PY_FUTURE_IMPORT_STATEMENT = "future_import_statement"
+TS_PY_IMPORT_PREFIX = "import_prefix"
+TS_PY_WITH_CLAUSE = "with_clause"
+TS_PY_CLASS_PATTERN = "class_pattern"
+TS_PY_DICT_PATTERN = "dict_pattern"
+PY_FUTURE_MODULE = "__future__"
+PY_ASSIGNMENT_TYPES = frozenset({TS_PY_ASSIGNMENT, TS_PY_AUGMENTED_ASSIGNMENT})
+# What binds each name in it, and what binds the one thing in it.
+PY_TARGET_LIST_TYPES = frozenset(
+    {
+        TS_PY_EXPRESSION_LIST,
+        TS_PY_LIST,
+        TS_PY_LIST_PATTERN,
+        TS_PY_PATTERN_LIST,
+        TS_PY_TUPLE,
+        TS_PY_TUPLE_PATTERN,
+    }
+)
+PY_TARGET_WRAPPER_TYPES = frozenset(
+    {
+        TS_PY_AS_PATTERN_TARGET,
+        TS_PY_LIST_SPLAT,
+        TS_PY_LIST_SPLAT_PATTERN,
+        TS_PY_PARENTHESIZED_EXPRESSION,
+    }
+)
+PY_PARAMETER_TYPES = frozenset(
+    {
+        TS_PY_DEFAULT_PARAMETER,
+        TS_PY_TYPED_DEFAULT_PARAMETER,
+        TS_PY_TYPED_PARAMETER,
+    }
+)
+PY_PARAMETER_NAME_TYPES = frozenset(
+    {
+        TS_PY_DICTIONARY_SPLAT_PATTERN,
+        TS_PY_IDENTIFIER,
+        TS_PY_LIST_SPLAT_PATTERN,
+        TS_PY_TUPLE_PATTERN,
+    }
+)
+PY_PATTERN_LIST_TYPES = frozenset(
+    {
+        TS_PY_CASE_PATTERN,
+        TS_PY_LIST_PATTERN,
+        TS_PY_TUPLE_PATTERN,
+        TS_PY_UNION_PATTERN,
+    }
+)

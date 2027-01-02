@@ -1157,6 +1157,8 @@ impl PyEngine {
         let bases = fold.bases.clone();
         let run = python_engine::linked::Run {
             root: root.clone(),
+            project_name: project_name.clone(),
+            layout: layout.clone(),
             sources: sources.clone(),
             library: library.clone(),
         };
@@ -1623,6 +1625,50 @@ impl PyEngine {
             let library = Library::read(&linked.library);
             let view = python_engine::types::view::View::new(linked, &library, &interpreter);
             self.engine.python_local_types(&view, &callers)
+        });
+        interpreter.raised()?;
+        Ok(found)
+    }
+
+    /// What names mean where they stand in Python modules
+    /// (`engine::py::visible`): for each `(module, name, the definition it is
+    /// in, byte, whether that binds it)` of `asked`, in order, `(kind, target)` as
+    /// `_py_scope_visible_import` has it, the definitions it may be where that
+    /// is not one import for sure, what an import binds it to there, the class
+    /// it names there, and whether a call of it means different things in
+    /// different places. And for each of `imported`, a name some import has,
+    /// the definition it leads to. The interpreter lock is released meanwhile.
+    fn python_imports(
+        &self,
+        py: Python<'_>,
+        linked: &PyPythonLinked,
+        asked: Vec<PythonNameTuple>,
+        imported: Vec<String>,
+    ) -> PyResult<(Vec<PythonMeaningTuple>, Vec<Option<String>>)> {
+        let interpreter = Running::new(linked.decode.clone_ref(py));
+        let linked = &linked.linked;
+        let asked: Vec<python_engine::visible::Asked> = asked
+            .into_iter()
+            .map(
+                |(module_qn, name, caller, point, is_local)| python_engine::visible::Asked {
+                    module_qn,
+                    name,
+                    caller,
+                    point,
+                    is_local,
+                },
+            )
+            .collect();
+        let found = py.detach(|| {
+            let library = Library::read(&linked.library);
+            let view = python_engine::types::view::View::new(linked, &library, &interpreter);
+            let imports = python_engine::visible::Imports::new(&view);
+            let meanings = self.engine.python_imports(&imports, &asked);
+            let meanings = meanings.into_iter().map(python_meaning).collect();
+            (
+                meanings,
+                self.engine.python_direct_targets(&imports, &imported),
+            )
         });
         interpreter.raised()?;
         Ok(found)
@@ -3579,6 +3625,33 @@ fn python_groups((parameters, fields, variants, constants): PythonGroups) -> js_
         variants,
         constants,
     }
+}
+
+/// A name as it is asked about (`visible::Asked`): its module, the name, the
+/// definition it is in, the byte it stands at, and whether that definition
+/// binds it.
+type PythonNameTuple = (String, String, Option<String>, Option<usize>, bool);
+
+/// What a name means (`visible::Answer`).
+type PythonMeaningTuple = (
+    &'static str,
+    Option<String>,
+    Option<Vec<String>>,
+    Option<String>,
+    Option<String>,
+    bool,
+);
+
+fn python_meaning(answer: python_engine::visible::Answer) -> PythonMeaningTuple {
+    let (kind, target) = answer.meaning.parts();
+    (
+        kind,
+        target,
+        answer.possible,
+        answer.import,
+        answer.class,
+        answer.depends_on_place,
+    )
 }
 
 /// Where a repository keeps its Python packages (see `py::resolve::Layout`):

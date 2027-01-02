@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import bisect
+import codecs
 import re
 import sys
 from collections import OrderedDict, defaultdict, deque
@@ -62,6 +63,7 @@ from .js_ts import utils as js_ts_utils
 from .js_ts.commonjs_exports import is_js_binding_shadowed_at
 from .js_ts.reexports import js_ts_module_qn
 from .lua import utils as lua_utils
+from .notebook import NotebookSkipped, is_notebook_path, read_notebook
 from .overload_arity import default_minimums
 from .parameter_nodes import c_family_parameter_list
 from .php import class_names as php_class_names
@@ -77,6 +79,7 @@ from .php.utils import (
 from .py import (
     class_object_target,
     external_class_may_bind,
+    grammar_ast,
     module_assigns_name,
     module_binds_name,
     name_facts,
@@ -4497,7 +4500,11 @@ class CallResolver:
         )
 
     def python_import_at(
-        self, module_qn: str, name: str, caller_qn: str | None, call_point: int
+        self,
+        module_qn: str,
+        name: str,
+        caller_qn: str | None,
+        call_point: int | None,
     ) -> str | None:
         """What an import binds `name` to where a call stands. The import map
         holds one target per name for the whole file, which may be another
@@ -4510,7 +4517,11 @@ class CallResolver:
         return target if kind in ("local_import", "module_import") else None
 
     def python_class_at(
-        self, module_qn: str, written: str, caller_qn: str | None, call_point: int
+        self,
+        module_qn: str,
+        written: str,
+        caller_qn: str | None,
+        call_point: int | None,
     ) -> str | None:
         """The indexed class `Store` or `pkg.Store` names where a call stands.
         A name no import binds is the module's own: a foreign or unbound one
@@ -7046,17 +7057,18 @@ class CallResolver:
         file_path = self._python_module_path(module_qn)
         if file_path is None:
             return None
+        parsed: ast.Module | None = None
         line_starts: tuple[int, ...] | None = None
-        try:
-            raw = file_path.read_bytes()
-            parsed: ast.Module | None = ast.parse(raw)
-            view = grammar_bytes(raw, cs.SupportedLanguage.PYTHON, file_path)
+        if (view := self._python_view(module_qn, file_path)) is not None:
+            parsed = grammar_ast.parsed_module(
+                view, lambda: self._cached_module_root(module_qn)
+            )
             starts = _py_line_starts(view)
             line_starts = (
-                (3, *starts[1:]) if view.startswith(b"\xef\xbb\xbf") else starts
+                (len(codecs.BOM_UTF8), *starts[1:])
+                if view.startswith(codecs.BOM_UTF8)
+                else starts
             )
-        except (OSError, SyntaxError, ValueError, RecursionError):
-            parsed = None
         starts_cache = getattr(self, "_py_module_line_starts_cache", None)
         if isinstance(starts_cache, dict):
             starts_cache[module_qn] = line_starts
@@ -7067,6 +7079,23 @@ class CallResolver:
                 if isinstance(starts_cache, dict):
                     starts_cache.pop(unread, None)
         return parsed
+
+    def _python_view(self, module_qn: str, file_path: Path) -> bytes | None:
+        """The Python the grammar reads of a module, None for a module of
+        another language and a file that cannot be read."""
+        in_notebook = is_notebook_path(file_path)
+        if not in_notebook and (
+            self._module_language(module_qn) != cs.SupportedLanguage.PYTHON
+        ):
+            return None
+        try:
+            raw = file_path.read_bytes()
+        except OSError:
+            return None
+        if not in_notebook:
+            return grammar_bytes(raw, cs.SupportedLanguage.PYTHON, file_path)
+        notebook = read_notebook(raw)
+        return None if isinstance(notebook, NotebookSkipped) else notebook.source
 
     def _py_call_pos(
         self, module_qn: str, call_point: int | None
@@ -8127,6 +8156,22 @@ class CallResolver:
             call_name, caller_qn, module_qn, cs.SupportedLanguage.PYTHON
         ):
             return None
+        candidates = self._py_possible_import_targets(
+            call_name, module_qn, caller_qn, call_point
+        )
+        if candidates is None:
+            return None
+        return tuple((self.function_registry[qn], qn) for qn in candidates)
+
+    def _py_possible_import_targets(
+        self,
+        call_name: str,
+        module_qn: str,
+        caller_qn: str | None,
+        call_point: int | None = None,
+    ) -> list[str] | None:
+        """Every definition `call_name` may be where a call stands, sorted;
+        None where one import decides, or where there is nothing to say."""
         entries, entry_unresolved = self._py_ambiguous_entries(
             call_name, module_qn, caller_qn, call_point
         )
@@ -8141,7 +8186,7 @@ class CallResolver:
             candidates == {own_def} and entries == [own_def] and not entry_unresolved
         ):
             return None
-        return tuple((self.function_registry[qn], qn) for qn in sorted(candidates))
+        return sorted(candidates)
 
     @staticmethod
     def _import_site_line(module_sites: Mapping[str, object], key: str) -> int | None:

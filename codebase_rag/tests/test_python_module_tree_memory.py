@@ -81,7 +81,9 @@ def test_an_unreadable_module_is_asked_about_once(
     with patch.object(ast, "parse", wraps=ast.parse) as parse:
         trees = [resolver._python_module_ast(f"{prefix}broken") for _ in range(2)]
 
-    assert trees == [None, None]
+    # The grammar reads what the interpreter cannot.
+    assert trees[0] is not None
+    assert trees[1] is trees[0]
     assert parse.call_count == 1
 
 

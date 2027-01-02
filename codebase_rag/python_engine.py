@@ -34,7 +34,9 @@ is Python's. Where the project keeps its packages comes from the run
 
 Step 7 moves the calls. Its first part types the variables of a caller
 (`python_local_types`), as `TypeInferenceEngine.build_local_variable_type_map`
-does, from the fold and the files it was made of. No run asks for them yet.
+does, from the fold and the files it was made of. Its second says what a name
+means where a call stands (`python_imports`), as `CallResolver` reads the
+imports around it. No run asks for either yet.
 """
 
 from __future__ import annotations
@@ -442,6 +444,48 @@ def python_local_types(
         raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
     found = made.python_local_types(linked, list(callers.items()))
     return dict(zip(callers, found, strict=True))
+
+
+class PythonNameAsked(NamedTuple):
+    """A name of a Python module where it stands: the definition it is in, if
+    one, its byte in the source, and whether that definition binds it, or what
+    it begins with, itself (`CallResolver.python_local_names`)."""
+
+    module_qn: str
+    name: str
+    caller_qn: str | None
+    call_point: int | None
+    is_local: bool = False
+
+
+class PythonNameMeaning(NamedTuple):
+    """What a name means where it stands: the kind of import that binds it and
+    what to, as `CallResolver._py_scope_visible_import` says it; the
+    definitions it may be where that is not one import for sure; what an import
+    binds it to there and the class it names there; and whether a call of it
+    means different things in different places."""
+
+    kind: str
+    target: str | None
+    possible: list[str] | None
+    imported: str | None
+    class_qn: str | None
+    depends_on_place: bool
+
+
+def python_imports(
+    linked: PythonLinkedHandle,
+    asked: Sequence[PythonNameAsked],
+    imported: Sequence[str],
+) -> tuple[list[PythonNameMeaning], list[str | None]]:
+    """What each name of `asked` means where it stands, and the definition each
+    name of `imported`, which an import has, leads to, as Python's call pass
+    reads them. Raises `RuntimeError` when the extension holds none."""
+    made = engine_frame.engine()
+    if made is None or not hasattr(made, cs.EG_RUST_PYTHON_IMPORTS):
+        raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
+    meanings, targets = made.python_imports(linked, list(asked), list(imported))
+    return [PythonNameMeaning(*meaning) for meaning in meanings], targets
 
 
 def definition_rows(files: Iterable[PythonDefinitionFile]) -> list[JsTsDefinitionRows]:

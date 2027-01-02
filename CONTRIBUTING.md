@@ -341,7 +341,7 @@ drives and checks:
 | `python_source_decode` | the reading of a Python source that declares its encoding (`engine::read`) on any bytes: no panic, the declaration Python finds, and a decoded text with one character for each byte |
 | `python_notebook` | the reader of a Jupyter notebook (`engine::py::notebook`) on any bytes: no panic, and each line of a notebook's code on the line it is written on |
 | `python_extract` | the Python engine's read and extraction (`engine::py`) on any bytes as a `.py` file: no panic, a Module first, each definition under a name of its own, and the same summaries on one thread and on four, each file read by itself and all folded into one index, each imported name followed to where it leads, and each base of a class another class or outside the project |
-| `python_types` | the types of a Python function's variables (`engine::py::types`) on any bytes as two modules that import each other and a test file, beside a small library and a `conftest.py`: no panic, an answer for every function, and the same one on one thread and on four, whoever asks first |
+| `python_types` | the types of a Python function's variables (`engine::py::types`) and what its names mean (`engine::py::visible`) on any bytes as two modules that import each other and a test file, beside a small library and a `conftest.py`: no panic, an answer for every function and every name, and the same one on one thread and on four, whoever asks first |
 
 To run one locally, with a nightly toolchain and `cargo install cargo-fuzz`:
 

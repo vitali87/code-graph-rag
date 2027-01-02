@@ -39,6 +39,10 @@
 //!
 //! A notebook is read as the module its code cells make (`notebook`).
 //!
+//! Step 7 moves the calls. So far the engine types a caller's variables
+//! (`types`), and says what a name means where it stands (`visible`), by the
+//! statements that bind it (`statements`); nothing but the tests asks yet.
+//!
 //! Three answers only the interpreter running cgr has, which the read asks it
 //! for (`Interpreter`): the text of a file in an encoding the engine has no
 //! table of, the character a string literal names by its Unicode name, and
@@ -67,11 +71,13 @@ pub mod resolve;
 pub mod rows;
 pub mod runtime;
 pub mod scopes;
+pub mod statements;
 pub mod stdlib;
 pub mod syntax;
 #[cfg(test)]
 mod tests;
 pub mod types;
+pub mod visible;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
