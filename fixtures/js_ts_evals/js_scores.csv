@@ -1,0 +1,7 @@
+category,label,tp,fp,fn,precision,recall,f1
+node,Function,491,0,0,1.0,1.0,1.0
+node,ALL,491,0,0,1.0,1.0,1.0
+edge,DEFINES,491,0,0,1.0,1.0,1.0
+edge,ALL,491,0,0,1.0,1.0,1.0
+span,Function,491,0,0,1.0,1.0,1.0
+span,ALL,491,0,0,1.0,1.0,1.0

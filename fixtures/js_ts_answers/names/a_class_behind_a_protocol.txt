@@ -1,0 +1,42 @@
+definition	demo.a.Protocol	{"label":"Class"}
+definition	demo.a.Store	{"label":"Class"}
+definition	demo.a.Store.save	{"label":"Method"}
+definition	demo.a.StoreProtocol	{"label":"Class"}
+definition	demo.a.StoreProtocol.drop	{"label":"Method"}
+definition	demo.a.StoreProtocol.save	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+inherits	demo.a.StoreProtocol	["demo.a.Protocol"]
+module	demo.a	{"language":"typescript","path":"a.ts"}
+simple_name	Protocol	["demo.a.Protocol"]
+simple_name	Store	["demo.a.Store"]
+simple_name	StoreProtocol	["demo.a.StoreProtocol"]
+simple_name	drop	["demo.a.StoreProtocol.drop"]
+simple_name	f	["demo.a.f"]
+simple_name	save	["demo.a.Store.save","demo.a.StoreProtocol.save"]
+E	ACCEPTS	Function	"demo.a.f"	Class	"demo.a.StoreProtocol"	{"col":14,"end_col":27,"end_line":4,"line":4}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Store.save"	{"arg_count":0,"col":71,"end_col":77,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.StoreProtocol.drop"	{"arg_count":0,"col":43,"end_col":49,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.StoreProtocol.drop"	{"arg_count":0,"col":99,"end_col":105,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.StoreProtocol.save"	{"arg_count":0,"col":33,"end_col":39,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Protocol"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Store"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.StoreProtocol"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES_METHOD	Class	"demo.a.Store"	Method	"demo.a.Store.save"	{}
+E	DEFINES_METHOD	Class	"demo.a.StoreProtocol"	Method	"demo.a.StoreProtocol.drop"	{}
+E	DEFINES_METHOD	Class	"demo.a.StoreProtocol"	Method	"demo.a.StoreProtocol.save"	{}
+E	HAS_PARAMETER	Function	"demo.a.f"	Parameter	"demo.a.f.0"	{"index":0}
+E	INHERITS	Class	"demo.a.StoreProtocol"	Class	"demo.a.Protocol"	{"base_index":0,"col":28,"end_col":36,"end_line":2,"line":2}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.a.StoreProtocol"	{"arg_count":0,"col":51,"end_col":70,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	INSTANTIATES	Function	"demo.a.f"	Class	"demo.a.StoreProtocol"	{"arg_count":0,"col":79,"end_col":98,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	OF_TYPE	Parameter	"demo.a.f.0"	Class	"demo.a.StoreProtocol"	{}
+N	Class	"demo.a.Protocol"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:676307aca07bb4c89297eef6c2dffa9ce4e45e603d215d31c13784e79d8d435e","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"Protocol","path":"a.ts","start_col":0,"start_line":1}
+N	Class	"demo.a.Store"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:4767d12be0eb5bb4551bbc6e93c0c16f39468ec4fe2e6f5534128220f4fc22ca","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Store","path":"a.ts","start_col":0,"start_line":3}
+N	Class	"demo.a.StoreProtocol"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:6ba01cd04e935e282c12415f2138501eef80de12f607a9049795af58a802a043","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"StoreProtocol","path":"a.ts","start_col":0,"start_line":2}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:785cd0215c31bd7702cefa9e43d8f1e1558c33272e8d3b257930e56a928b005d","ast_branch_fingerprints":["1dcda3d7c47ba628","7b4b15104002b393"],"ast_fingerprint":"78ec5e2f8db7b2d4","ast_fingerprint_nodes":31,"decorators":[],"end_line":4,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":4,"param_types":["StoreProtocol"],"path":"a.ts","positional_params":["s"],"start_col":0,"start_line":4}
+N	Method	"demo.a.Store.save"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:22ab56082ca5e9114e243e6bed4c0b1591169be74783648c9fa9f30afb304834","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"save","name_start_col":14,"name_start_line":3,"param_types":[],"path":"a.ts","positional_params":[],"start_col":14,"start_line":3}
+N	Method	"demo.a.StoreProtocol.drop"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:31a70738caf1156c69cc62c8674b283ca782f01872249d0aec472be10dcb7e93","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"drop","name_start_col":49,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"start_col":49,"start_line":2}
+N	Method	"demo.a.StoreProtocol.save"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:22ab56082ca5e9114e243e6bed4c0b1591169be74783648c9fa9f30afb304834","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"save","name_start_col":39,"name_start_line":2,"param_types":[],"path":"a.ts","positional_params":[],"start_col":39,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"dd6d4a42937a76371574e13baaa0613a77b93ac8203efb97a3e58990e34fa047","name":"a.ts","path":"a.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.f.0"	{"absolute_path":"<root>/a.ts","has_default":false,"index":0,"is_variadic":false,"name":"s","path":"a.ts","start_col":11,"start_line":4,"type_name":"StoreProtocol"}

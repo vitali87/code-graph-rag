@@ -1,0 +1,77 @@
+definition	demo.src.app.run	{"label":"Function"}
+definition	demo.src.lib.add.add	{"label":"Function"}
+definition	demo.src.lib.mul.mul	{"label":"Function"}
+definition	demo.src.lib.ops.neg	{"label":"Function"}
+definition	demo.src.lib.sub.sub	{"label":"Function"}
+imports	demo.src.app	{"add":"demo.src.lib.index.add","minus":"demo.src.lib.index.minus","ops":"demo.src.lib.index.ops"}
+imports	demo.src.lib.index	{"*demo.Card.vue":"demo.Card.vue","*demo.src.lib.index":"demo.src.lib.index","minus":"demo.src.lib.sub.sub","plus":"demo.src.lib.index.default"}
+js_default_export	demo.src.app	{"binding":"demo.src.app.run"}
+js_default_export	demo.src.lib.add	{"binding":"demo.src.lib.add.add"}
+js_export	demo.src.app	{"binding":"demo.src.app.run","kind":"local","name":"default"}
+js_export	demo.src.lib.add	{"binding":"demo.src.lib.add.add","kind":"local","name":"add"}
+js_export	demo.src.lib.add	{"binding":"demo.src.lib.add.add","kind":"local","name":"default"}
+js_export	demo.src.lib.index	{"binding":"demo.src.lib.index.default","kind":"reexport","name":"plus"}
+js_export	demo.src.lib.index	{"binding":"demo.src.lib.ops","kind":"namespace","name":"ops"}
+js_export	demo.src.lib.index	{"binding":"demo.src.lib.sub.sub","kind":"reexport","name":"minus"}
+js_export	demo.src.lib.mul	{"binding":"demo.src.lib.mul.mul","kind":"local","name":"mul"}
+js_export	demo.src.lib.ops	{"binding":"demo.src.lib.ops.neg","kind":"local","name":"neg"}
+js_export	demo.src.lib.sub	{"binding":"demo.src.lib.sub.sub","kind":"local","name":"sub"}
+js_star_export	demo.src.lib.index	["demo.src.lib.index","demo.Card.vue"]
+module	demo.src.app	{"language":"typescript","path":"src/app.ts"}
+module	demo.src.lib.add	{"language":"typescript","path":"src/lib/add.ts"}
+module	demo.src.lib.index	{"language":"typescript","path":"src/lib/index.ts"}
+module	demo.src.lib.mul	{"language":"typescript","path":"src/lib/mul.ts"}
+module	demo.src.lib.ops	{"language":"typescript","path":"src/lib/ops.ts"}
+module	demo.src.lib.sub	{"language":"typescript","path":"src/lib/sub.ts"}
+simple_name	add	["demo.src.lib.add.add"]
+simple_name	mul	["demo.src.lib.mul.mul"]
+simple_name	neg	["demo.src.lib.ops.neg"]
+simple_name	run	["demo.src.app.run"]
+simple_name	sub	["demo.src.lib.sub.sub"]
+ts_overload	demo.src.lib.mul	[7,58]
+E	CALLS	Function	"demo.src.app.run"	Function	"demo.src.lib.add.add"	{"arg_count":2,"candidates":1,"col":23,"end_col":32,"end_line":4,"heuristic_kind":"unique_name","kwarg_names":[],"line":4,"resolution":"heuristic"}
+E	CALLS	Function	"demo.src.app.run"	Function	"demo.src.lib.ops.neg"	{"arg_count":1,"col":13,"end_col":37,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.src.app.run"	Function	"demo.src.lib.sub.sub"	{"arg_count":2,"col":17,"end_col":36,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.app"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/lib"	Module	"demo.src.lib.add"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/lib"	Module	"demo.src.lib.index"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/lib"	Module	"demo.src.lib.mul"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/lib"	Module	"demo.src.lib.ops"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src/lib"	Module	"demo.src.lib.sub"	{}
+E	DEFINES	Module	"demo.src.app"	Function	"demo.src.app.run"	{}
+E	DEFINES	Module	"demo.src.lib.add"	Function	"demo.src.lib.add.add"	{}
+E	DEFINES	Module	"demo.src.lib.mul"	Function	"demo.src.lib.mul.mul"	{}
+E	DEFINES	Module	"demo.src.lib.ops"	Function	"demo.src.lib.ops.neg"	{}
+E	DEFINES	Module	"demo.src.lib.sub"	Function	"demo.src.lib.sub.sub"	{}
+E	DEFINES_CONSTANT	Module	"demo.src.lib.sub"	Constant	"demo.src.lib.sub.sub"	{}
+E	HAS_PARAMETER	Function	"demo.src.lib.add.add"	Parameter	"demo.src.lib.add.add.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.lib.add.add"	Parameter	"demo.src.lib.add.add.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.src.lib.mul.mul"	Parameter	"demo.src.lib.mul.mul.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.lib.mul.mul"	Parameter	"demo.src.lib.mul.mul.1"	{"index":1}
+E	HAS_PARAMETER	Function	"demo.src.lib.ops.neg"	Parameter	"demo.src.lib.ops.neg.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.lib.sub.sub"	Parameter	"demo.src.lib.sub.sub.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.src.lib.sub.sub"	Parameter	"demo.src.lib.sub.sub.1"	{"index":1}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.lib.index"	{"alias":"add","col":0,"end_col":40,"end_line":1,"imported_name":"add","line":1}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.lib.index"	{"alias":"minus","col":0,"end_col":40,"end_line":1,"imported_name":"minus","line":1}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.lib.index"	{"alias":"ops","col":0,"end_col":40,"end_line":1,"imported_name":"ops","line":1}
+E	IMPORTS	Module	"demo.src.lib.index"	Module	"demo.src.lib.ops"	{"alias":"ops","col":0,"end_col":29,"end_line":4,"imported_name":"*","line":4}
+E	IMPORTS	Module	"demo.src.lib.index"	Module	"demo.src.lib.sub"	{"alias":"minus","col":0,"end_col":37,"end_line":3,"imported_name":"sub","line":3}
+N	Constant	"demo.src.lib.sub.sub"	{"absolute_path":"<root>/src/lib/sub.ts","name":"sub","path":"src/lib/sub.ts","start_col":13,"start_line":1,"value":"(a: number, b: number): number => a - b"}
+N	Function	"demo.src.app.run"	{"absolute_path":"<root>/src/app.ts","anchor_hash":"ah1:60d528060fd3326b884d9c9e530c72251bd10645a09ff91c1754d38b9e26adbf","ast_branch_fingerprints":["8a048e979d2110b3"],"ast_fingerprint":"36d6c4e1f61d34ee","ast_fingerprint_nodes":17,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["export","default"],"name":"run","name_start_col":24,"name_start_line":3,"param_types":[],"path":"src/app.ts","positional_params":[],"return_type":"number","start_col":15,"start_line":3}
+N	Function	"demo.src.lib.add.add"	{"absolute_path":"<root>/src/lib/add.ts","anchor_hash":"ah1:78a2642e97863c883c0177253b12a368614d60d534ba5f44b47bf64d5bb8da08","ast_branch_fingerprints":["7b6a1c0f20154b26"],"ast_fingerprint":"92adeb62694d4f96","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"add","name_start_col":16,"name_start_line":1,"param_types":["number","number"],"path":"src/lib/add.ts","positional_params":["a","b"],"return_type":"number","start_col":7,"start_line":1}
+N	Function	"demo.src.lib.mul.mul"	{"absolute_path":"<root>/src/lib/mul.ts","anchor_hash":"ah1:349b6517660b8e4fa203810b32200ff9a324bf216cc792910cade33d5c50c256","ast_branch_fingerprints":["a2ee223593cc8240"],"ast_fingerprint":"7cf8829e60386a60","ast_fingerprint_nodes":7,"decorators":[],"end_line":5,"is_exported":true,"modifiers":["export"],"name":"mul","name_start_col":16,"name_start_line":3,"param_types":["any","number"],"path":"src/lib/mul.ts","return_type":"any","start_col":7,"start_line":3}
+N	Function	"demo.src.lib.ops.neg"	{"absolute_path":"<root>/src/lib/ops.ts","anchor_hash":"ah1:fbf78219aebba1b32e7a0c25e9bf91118abe8122ec1e0aca81f59608fd23691a","ast_branch_fingerprints":["9c31a9c9d80f6c34"],"ast_fingerprint":"c37d1424620e8b99","ast_fingerprint_nodes":6,"decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"neg","name_start_col":16,"name_start_line":1,"param_types":["number"],"path":"src/lib/ops.ts","positional_params":["a"],"return_type":"number","start_col":7,"start_line":1}
+N	Function	"demo.src.lib.sub.sub"	{"absolute_path":"<root>/src/lib/sub.ts","anchor_hash":"ah1:22b94df05b537289454488f9ec53099d58bac31492c883ac08f724baf9a04046","ast_branch_fingerprints":[],"ast_fingerprint":"ead0271dce6d2663","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"sub","name_start_col":19,"name_start_line":1,"param_types":["number","number"],"path":"src/lib/sub.ts","positional_params":["a","b"],"return_type":"number","start_col":19,"start_line":1}
+N	Module	"demo.src.app"	{"absolute_path":"<root>/src/app.ts","flow_covered":true,"interface_fingerprint":"5414b9c91ba481ce62197ff64478b2d9867fce7f6bbc347c6733316c1ddcc657","name":"app.ts","path":"src/app.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.lib.add"	{"absolute_path":"<root>/src/lib/add.ts","flow_covered":true,"interface_fingerprint":"b1fe4bdc8a531382ce220775fd7180dcb31b1e9fb70276a49e092938ae997ade","name":"add.ts","path":"src/lib/add.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.lib.index"	{"absolute_path":"<root>/src/lib/index.ts","flow_covered":true,"interface_fingerprint":"d0e8ca6ce5bdff1d107a5a08fac3448245c6ed40cb59f4e47f412e9da61f10a2","name":"index.ts","path":"src/lib/index.ts","unresolved_references":["demo.Card.vue"],"unresolved_specifiers":[]}
+N	Module	"demo.src.lib.mul"	{"absolute_path":"<root>/src/lib/mul.ts","flow_covered":true,"interface_fingerprint":"33b2e61b373da33f90f599c6cf5f47d7f9493c16b7aa13d35861955e8c5e986e","name":"mul.ts","path":"src/lib/mul.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.lib.ops"	{"absolute_path":"<root>/src/lib/ops.ts","flow_covered":true,"interface_fingerprint":"d4cbb5ba25666d3819015df0530580f31d6fbd1ec0c8cd15700ce8fc73201f96","name":"ops.ts","path":"src/lib/ops.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.lib.sub"	{"absolute_path":"<root>/src/lib/sub.ts","flow_covered":true,"interface_fingerprint":"14b8ef8fa72fd12057169f7a08e968f298267f5002a76af1df4f8dfe02580069","name":"sub.ts","path":"src/lib/sub.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.src.lib.add.add.0"	{"absolute_path":"<root>/src/lib/add.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"src/lib/add.ts","start_col":20,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.lib.add.add.1"	{"absolute_path":"<root>/src/lib/add.ts","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"src/lib/add.ts","start_col":31,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.lib.mul.mul.0"	{"absolute_path":"<root>/src/lib/mul.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"src/lib/mul.ts","start_col":20,"start_line":3,"type_name":"any"}
+N	Parameter	"demo.src.lib.mul.mul.1"	{"absolute_path":"<root>/src/lib/mul.ts","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"src/lib/mul.ts","start_col":28,"start_line":3,"type_name":"number"}
+N	Parameter	"demo.src.lib.ops.neg.0"	{"absolute_path":"<root>/src/lib/ops.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"src/lib/ops.ts","start_col":20,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.lib.sub.sub.0"	{"absolute_path":"<root>/src/lib/sub.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"src/lib/sub.ts","start_col":20,"start_line":1,"type_name":"number"}
+N	Parameter	"demo.src.lib.sub.sub.1"	{"absolute_path":"<root>/src/lib/sub.ts","has_default":false,"index":1,"is_variadic":false,"name":"b","path":"src/lib/sub.ts","start_col":31,"start_line":1,"type_name":"number"}

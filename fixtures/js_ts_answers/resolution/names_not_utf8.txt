@@ -1,0 +1,8 @@
+["repo",0,"main.ts","@a",false,"@a",true,true,false]
+["repo",1,"main.ts","@a",true,"@a",true,true,false]
+["repo",2,"main.ts","s/a",false,"s.a",true,true,false]
+["repo",3,"main.ts","s/a",true,"s.a",true,true,false]
+["repo",4,"main.ts","hidden",false,"hidden",true,false,false]
+["repo",5,"main.ts","hidden",true,"hidden",true,false,false]
+["repo","js_package\ts\t{\"path\":\"packages/s\"}"]
+["repo","js_tsconfig\ttsconfig.json\t{\"base_url\":null,\"custom_conditions\":[],\"order\":0,\"paths\":[[\"@a\",\"./src/a\\udcff.ts\",false]]}"]

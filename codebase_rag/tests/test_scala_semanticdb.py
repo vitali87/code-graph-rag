@@ -15,8 +15,6 @@ from codebase_rag.config import settings
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.frontends import FRONTENDS, LanguageFrontend
-from codebase_rag.parsers.handlers import get_handler
-from codebase_rag.parsers.handlers.scala import ScalaHandler
 from codebase_rag.parsers.scala_frontend.frontend import analyze, scala_fingerprint
 from codebase_rag.tests.conftest import get_nodes, get_relationships, run_updater
 from codebase_rag.tests.test_incremental_deleted_dependents import _snapshot
@@ -119,25 +117,6 @@ object Run {
         for c in get_relationships(graph, "INHERITS")
     )
     assert len(get_relationships(graph, "IMPORTS")) == 3
-
-
-def test_scala_handler_distinguishes_members_and_local_defs() -> None:
-    handler = get_handler(_SCALA)
-    assert isinstance(handler, ScalaHandler)
-    parser = load_parsers()[0].get(_SCALA)
-    if parser is None:
-        pytest.skip("Scala parser unavailable")
-    root = parser.parse(
-        b"object Scope { extension(n: Int) def run(): Int = { def local() = n; local() } }"
-    ).root_node
-    stack = [root]
-    methods = {}
-    while stack:
-        node = stack.pop()
-        if node.type == cs.TS_SCALA_FUNCTION_DEFINITION:
-            methods[handler.extract_function_name(node)] = handler.is_class_method(node)
-        stack.extend(node.named_children)
-    assert methods == {"run": True, "local": False}
 
 
 _SOURCES = {

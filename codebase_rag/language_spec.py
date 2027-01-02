@@ -76,16 +76,16 @@ _python_file_to_module = partial(_file_to_module, package_marker=cs.INDEX_INIT)
 
 def _js_get_name(node: Node) -> str | None:
     if node.type in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):
-        from .parsers.js_ts.utils import named_expression_binding
+        from .parsers.js_bindings import named_expression_binding
 
         return named_expression_binding(node)
     if node.type == cs.TS_CLASS_EXPRESSION:
         # An anonymous class expression carries its name on the binding it is
         # the value of (`static Proxy = class {...}`); recover it so the class
         # and its methods get a real qn (issue #970).
-        from .parsers.js_ts import utils as js_ts_utils
+        from .parsers import js_bindings
 
-        return js_ts_utils.class_binding_name(node)
+        return js_bindings.class_binding_name(node)
     if node.type in cs.JS_NAME_NODE_TYPES:
         name_node = node.child_by_field_name(cs.FIELD_NAME)
         return (
@@ -96,7 +96,7 @@ def _js_get_name(node: Node) -> str | None:
 
 def _js_scope_name(node: Node) -> str | None:
     if node.type == cs.TS_ARROW_FUNCTION:
-        from .parsers.js_ts.utils import arrow_binding_name
+        from .parsers.js_bindings import arrow_binding_name
 
         return arrow_binding_name(node)
     if node.type in (cs.TS_FUNCTION_EXPRESSION, cs.TS_GENERATOR_FUNCTION):

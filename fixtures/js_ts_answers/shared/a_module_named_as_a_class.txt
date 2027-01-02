@@ -1,0 +1,41 @@
+definition	demo.p.a.b	{"label":"Class"}
+definition	demo.p.a.b.c	{"label":"Method"}
+definition	demo.p.a.b.c.d	{"label":"Function"}
+definition	demo.p.a.b.c.d@1	{"label":"Function"}
+definition	demo.p.a.b.js.c	{"label":"Function"}
+definition	demo.p.a.b.py.c	{"label":"Function"}
+definition	demo.p.a.b.py.c.d	{"label":"Function"}
+js_export	demo.p.a	{"binding":"demo.p.a.b","kind":"local","name":"b"}
+js_export	demo.p.a.b.js	{"binding":"demo.p.a.b.js.c","kind":"local","name":"c"}
+module	demo.p.a	{"language":"javascript","path":"p/a.js"}
+module	demo.p.a.b.c	{"language":"python","path":"p/a/b/c.py"}
+module	demo.p.a.b.js	{"language":"javascript","path":"p/a/b.js"}
+module	demo.p.a.b.py	{"language":"python","path":"p/a/b.py"}
+py_runtime	demo.p.a.b.c	{"paths":[[["d",null]]]}
+py_runtime	demo.p.a.b.py	{"paths":[[["c",null]]]}
+simple_name	b	["demo.p.a.b"]
+simple_name	c	["demo.p.a.b.c","demo.p.a.b.js.c","demo.p.a.b.py.c"]
+simple_name	d	["demo.p.a.b.c.d","demo.p.a.b.c.d@1","demo.p.a.b.py.c.d"]
+simple_name	d@1	["demo.p.a.b.c.d@1"]
+E	CONTAINS_MODULE	Folder	"<root>/p"	Module	"demo.p.a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p/a"	Module	"demo.p.a.b.js"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p/a"	Module	"demo.p.a.b.py"	{}
+E	CONTAINS_MODULE	Folder	"<root>/p/a/b"	Module	"demo.p.a.b.c"	{}
+E	DEFINES	Function	"demo.p.a.b.py.c"	Function	"demo.p.a.b.py.c.d"	{}
+E	DEFINES	Method	"demo.p.a.b.c"	Function	"demo.p.a.b.c.d"	{}
+E	DEFINES	Module	"demo.p.a"	Class	"demo.p.a.b"	{}
+E	DEFINES	Module	"demo.p.a.b.c"	Function	"demo.p.a.b.c.d@1"	{}
+E	DEFINES	Module	"demo.p.a.b.js"	Function	"demo.p.a.b.js.c"	{}
+E	DEFINES	Module	"demo.p.a.b.py"	Function	"demo.p.a.b.py.c"	{}
+E	DEFINES_METHOD	Class	"demo.p.a.b"	Method	"demo.p.a.b.c"	{}
+N	Class	"demo.p.a.b"	{"absolute_path":"<root>/p/a.js","anchor_hash":"ah1:051dd8dcb50ff8cebab4ed045087a58f786962552ebeca154dd242571ab5a5f7","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"b","path":"p/a.js","start_col":7,"start_line":1}
+N	Function	"demo.p.a.b.c.d"	{"absolute_path":"<root>/p/a.js","anchor_hash":"ah1:d487a2456a8d4f5b9de952ad65c2aa552e52c9fc06b545183fd8fc04145dc7f0","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"d","name_start_col":32,"name_start_line":1,"param_types":[],"path":"p/a.js","positional_params":[],"start_col":23,"start_line":1}
+N	Function	"demo.p.a.b.c.d@1"	{"absolute_path":"<root>/p/a/b/c.py","anchor_hash":"ah1:d8877dcf1a4a3afa1069806ba19a812223e33a60a123f6abb321320ad6949c54","ast_branch_fingerprints":[],"ast_fingerprint":"4054af3fea37c81f","ast_fingerprint_nodes":3,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"d","name_start_col":4,"name_start_line":1,"param_types":[],"path":"p/a/b/c.py","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.p.a.b.js.c"	{"absolute_path":"<root>/p/a/b.js","anchor_hash":"ah1:a62deb4c1a68ba6b76778f5c050044264d1c1351c32391947cc02230b7704927","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"c","name_start_col":16,"name_start_line":1,"param_types":[],"path":"p/a/b.js","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.p.a.b.py.c"	{"absolute_path":"<root>/p/a/b.py","anchor_hash":"ah1:fa9f7e79c39a5ce4aa50e6824ba155beb3c1228ffc9275654e105b15f73cbcf6","ast_branch_fingerprints":["0101dc23fa1440f2"],"ast_fingerprint":"c86e563b19147511","ast_fingerprint_nodes":8,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"c","name_start_col":4,"name_start_line":1,"param_types":[],"path":"p/a/b.py","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.p.a.b.py.c.d"	{"absolute_path":"<root>/p/a/b.py","anchor_hash":"ah1:d8877dcf1a4a3afa1069806ba19a812223e33a60a123f6abb321320ad6949c54","ast_branch_fingerprints":[],"ast_fingerprint":"4054af3fea37c81f","ast_fingerprint_nodes":3,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"d","name_start_col":8,"name_start_line":2,"param_types":[],"path":"p/a/b.py","positional_params":[],"start_col":4,"start_line":2}
+N	Method	"demo.p.a.b.c"	{"absolute_path":"<root>/p/a.js","anchor_hash":"ah1:fa461f8c7a0a6adb80c7eba6a2e4291a5dc37377256189545927371719de102f","ast_branch_fingerprints":["d77c9bdc932103f5"],"ast_fingerprint":"94c4bf4a294581ba","ast_fingerprint_nodes":6,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"c","name_start_col":17,"name_start_line":1,"param_types":[],"path":"p/a.js","positional_params":[],"start_col":17,"start_line":1}
+N	Module	"demo.p.a"	{"absolute_path":"<root>/p/a.js","flow_covered":true,"interface_fingerprint":"0c1ced246871f609be46950f00e544a2d137cf5eb1842af4bb64ab773f20656f","name":"a.js","path":"p/a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.p.a.b.c"	{"absolute_path":"<root>/p/a/b/c.py","flow_covered":true,"interface_fingerprint":"9499bdd630ecefaa73e06e47d304e4ef2202788c982dc3e867a5ec273d2ff457","name":"c.py","path":"p/a/b/c.py","unresolved_references":[]}
+N	Module	"demo.p.a.b.js"	{"absolute_path":"<root>/p/a/b.js","flow_covered":true,"interface_fingerprint":"59c51b5a113bdaad0befbbd130b8bb3106170f31d0b28e2c26d887ab453a8289","name":"b.js","path":"p/a/b.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.p.a.b.py"	{"absolute_path":"<root>/p/a/b.py","flow_covered":true,"interface_fingerprint":"5cc57935a89bdd74ade41889122eb24f68b58f8044de84ba91613acf5ba1c866","name":"b.py","path":"p/a/b.py","unresolved_references":[]}

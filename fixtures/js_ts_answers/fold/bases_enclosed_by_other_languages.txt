@@ -1,0 +1,60 @@
+definition	demo.core.x.Shape	{"label":"Class"}
+definition	demo.core.x.f	{"label":"Function"}
+definition	demo.core.x.y.B	{"label":"Class"}
+definition	demo.util.x	{"label":"Class"}
+definition	demo.util.x.Base	{"label":"Class"}
+definition	demo.util.x.f	{"label":"Function"}
+definition	demo.util.x.y.A	{"label":"Class"}
+definition	demo.zlib.shape.Shape	{"label":"Class"}
+inherits	demo.core.x.y.B	["demo.zlib.shape.Shape"]
+inherits	demo.util.x.y.A	["Base"]
+js_export	demo.core.x	{"binding":"demo.core.x.f","kind":"local","name":"f"}
+js_export	demo.util.x	{"binding":"demo.util.x.f","kind":"local","name":"f"}
+js_export	demo.zlib.shape	{"binding":"demo.zlib.shape.Shape","kind":"local","name":"Shape"}
+module	demo.core	{"language":"c_sharp","path":"core.cs"}
+module	demo.core.x	{"language":"typescript","path":"core/x.ts"}
+module	demo.core.x.y	{"language":"typescript","path":"core/x/y.ts"}
+module	demo.util	{"language":"python","path":"util.py"}
+module	demo.util.x	{"language":"typescript","path":"util/x.ts"}
+module	demo.util.x.y	{"language":"typescript","path":"util/x/y.ts"}
+module	demo.zlib.shape	{"language":"typescript","path":"zlib/shape.ts"}
+py_runtime	demo.util	{"paths":[[["x",null]]]}
+simple_name	A	["demo.util.x.y.A"]
+simple_name	B	["demo.core.x.y.B"]
+simple_name	Base	["demo.util.x.Base"]
+simple_name	Shape	["demo.core.x.Shape","demo.zlib.shape.Shape"]
+simple_name	f	["demo.core.x.f","demo.util.x.f"]
+simple_name	x	["demo.util.x"]
+E	CONTAINS_MODULE	Folder	"<root>/core"	Module	"demo.core.x"	{}
+E	CONTAINS_MODULE	Folder	"<root>/core/x"	Module	"demo.core.x.y"	{}
+E	CONTAINS_MODULE	Folder	"<root>/util"	Module	"demo.util.x"	{}
+E	CONTAINS_MODULE	Folder	"<root>/util/x"	Module	"demo.util.x.y"	{}
+E	CONTAINS_MODULE	Folder	"<root>/zlib"	Module	"demo.zlib.shape"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.core"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.util"	{}
+E	DEFINES	Module	"demo.core"	Class	"demo.core.x.Shape"	{}
+E	DEFINES	Module	"demo.core.x"	Function	"demo.core.x.f"	{}
+E	DEFINES	Module	"demo.core.x.y"	Class	"demo.core.x.y.B"	{}
+E	DEFINES	Module	"demo.util"	Class	"demo.util.x"	{}
+E	DEFINES	Module	"demo.util"	Class	"demo.util.x.Base"	{}
+E	DEFINES	Module	"demo.util.x"	Function	"demo.util.x.f"	{}
+E	DEFINES	Module	"demo.util.x.y"	Class	"demo.util.x.y.A"	{}
+E	DEFINES	Module	"demo.zlib.shape"	Class	"demo.zlib.shape.Shape"	{}
+E	INHERITS	Class	"demo.core.x.y.B"	Class	"demo.zlib.shape.Shape"	{"base_index":0,"col":16,"end_col":21,"end_line":1,"line":1}
+E	INHERITS	Class	"demo.util.x.y.A"	ExternalModule	"Base"	{"base_index":0,"col":16,"end_col":20,"end_line":1,"line":1}
+N	Class	"demo.core.x.Shape"	{"absolute_path":"<root>/core.cs","anchor_hash":"ah1:fc6614bca856e969e75084a39efef4cef5e19a95ae05b13cc27d7bd8fa3f0592","decorators":[],"end_line":2,"is_exported":true,"modifiers":["public"],"name":"Shape","namespace":"x","path":"core.cs","start_col":4,"start_line":2}
+N	Class	"demo.core.x.y.B"	{"absolute_path":"<root>/core/x/y.ts","anchor_hash":"ah1:d68708d9906a941011571fde2eafd5c53ef7b1a7940b4930bcd34be0828f07d0","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"B","path":"core/x/y.ts","start_col":0,"start_line":1}
+N	Class	"demo.util.x"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:601e54ac9ac3688f26205e7388ecde53e98111fc5821bfb0fa172b7501d900fa","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"x","path":"util.py","start_col":0,"start_line":1}
+N	Class	"demo.util.x.Base"	{"absolute_path":"<root>/util.py","anchor_hash":"ah1:b53185fc65576c0154b7b12822f9f2a590e02dd8bc8fc0697f03012b4237a36f","decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"Base","path":"util.py","start_col":4,"start_line":2}
+N	Class	"demo.util.x.y.A"	{"absolute_path":"<root>/util/x/y.ts","anchor_hash":"ah1:4a67e019524b10129115e0a67548ab6691d8aa429b148cf9f41c8bab832ec48b","decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"A","path":"util/x/y.ts","start_col":0,"start_line":1}
+N	Class	"demo.zlib.shape.Shape"	{"absolute_path":"<root>/zlib/shape.ts","anchor_hash":"ah1:971e81a50179e94388a25e8f3c17431cf2372eb332dca1b24c4cbb8d7fecf694","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Shape","path":"zlib/shape.ts","start_col":7,"start_line":1}
+N	ExternalModule	"Base"	{"name":"Base","path":"Base"}
+N	Function	"demo.core.x.f"	{"absolute_path":"<root>/core/x.ts","anchor_hash":"ah1:2fa31645325779db5312d13c1261c705a6c3d334f7f51e19b82d38592441755f","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"f","name_start_col":16,"name_start_line":1,"param_types":[],"path":"core/x.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.util.x.f"	{"absolute_path":"<root>/util/x.ts","anchor_hash":"ah1:2fa31645325779db5312d13c1261c705a6c3d334f7f51e19b82d38592441755f","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"f","name_start_col":16,"name_start_line":1,"param_types":[],"path":"util/x.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Module	"demo.core"	{"absolute_path":"<root>/core.cs","flow_covered":true,"name":"core.cs","path":"core.cs","unresolved_references":[]}
+N	Module	"demo.core.x"	{"absolute_path":"<root>/core/x.ts","flow_covered":true,"interface_fingerprint":"9a363a699fc1b37df2f0147c64331d03b19c4469323793ba6e5812e30d94ac69","name":"x.ts","path":"core/x.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.core.x.y"	{"absolute_path":"<root>/core/x/y.ts","flow_covered":true,"interface_fingerprint":"3a5b02eb2d8c72b57e9e3bf52bbada321ae9117c16257271f8b4f4b1ee75c6e0","name":"y.ts","path":"core/x/y.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.util"	{"absolute_path":"<root>/util.py","flow_covered":true,"interface_fingerprint":"687e0b8d4b6e21b01218d38a095956a96e8c534ae949f0e2085e7f661e35bb0f","name":"util.py","path":"util.py","unresolved_references":[]}
+N	Module	"demo.util.x"	{"absolute_path":"<root>/util/x.ts","flow_covered":true,"interface_fingerprint":"9a363a699fc1b37df2f0147c64331d03b19c4469323793ba6e5812e30d94ac69","name":"x.ts","path":"util/x.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.util.x.y"	{"absolute_path":"<root>/util/x/y.ts","flow_covered":true,"interface_fingerprint":"128d79d5787186b45fcd4dba84f119da882baf33cf60ebd6dbad5cafbe63a2de","name":"y.ts","path":"util/x/y.ts","unresolved_references":["Base"],"unresolved_specifiers":[]}
+N	Module	"demo.zlib.shape"	{"absolute_path":"<root>/zlib/shape.ts","flow_covered":true,"interface_fingerprint":"a867b1fe442ecd0a5997161112e02751b4d47af44ef3bcf4260bf48a2ade8765","name":"shape.ts","path":"zlib/shape.ts","unresolved_references":[],"unresolved_specifiers":[]}

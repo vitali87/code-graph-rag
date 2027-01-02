@@ -1,0 +1,30 @@
+definition	demo.a.A	{"label":"Class"}
+definition	demo.a.A.	{"label":"Method"}
+definition	demo.a.A.m	{"label":"Method"}
+definition	demo.a.run	{"label":"Function"}
+definition	demo.a.run@3	{"label":"Function"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name		["demo.a.A."]
+simple_name	A	["demo.a.A"]
+simple_name	m	["demo.a.A.m"]
+simple_name	run	["demo.a.run","demo.a.run@3"]
+simple_name	run@3	["demo.a.run@3"]
+E	CALLS	Function	"demo.a.run@3"	Function	"demo.a.run"	{"arg_count":1,"col":32,"end_col":38,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Method	"demo.a.A.m"	Function	"demo.a.run"	{"arg_count":1,"col":33,"end_col":39,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.A"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.run"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.run@3"	{}
+E	DEFINES_CONSTANT	Module	"demo.a"	Constant	"demo.a.table"	{}
+E	DEFINES_METHOD	Class	"demo.a.A"	Method	"demo.a.A."	{}
+E	DEFINES_METHOD	Class	"demo.a.A"	Method	"demo.a.A.m"	{}
+E	HAS_PARAMETER	Method	"demo.a.A."	Parameter	"demo.a.A..0"	{"index":0}
+E	REFERENCES	Module	"demo.a"	Function	"demo.a.run@3"	{"col":16,"end_col":41,"end_line":3,"line":3,"resolution":"exact"}
+N	Class	"demo.a.A"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:f774ebf20438576d40b8ab76a7a0ec7ef9705d38d694dec58834c28974f4166c","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"A","path":"a.js","start_col":0,"start_line":2}
+N	Constant	"demo.a.table"	{"absolute_path":"<root>/a.js","name":"table","path":"a.js","start_col":6,"start_line":3,"value":"{ run, { open() { run(3); } }"}
+N	Function	"demo.a.run"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:fa079a9d82fe8d6a19ebab133c5b2bf4ec54399b3febe4310b0e35df8b8c2e32","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"run","name_start_col":9,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":1}
+N	Function	"demo.a.run@3"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:c36cf5545a0ec215fc710acc70c305b02660b8bcea74728899ace765a40a58ed","ast_branch_fingerprints":["de751a105495775e"],"ast_fingerprint":"adc3e46f228b057d","ast_fingerprint_nodes":6,"decorators":[],"end_line":3,"is_exported":true,"is_object_member":true,"modifiers":[],"name":"run","name_start_col":16,"name_start_line":3,"object_binding":"demo.a.table","param_types":[],"path":"a.js","positional_params":[],"start_col":16,"start_line":3}
+N	Method	"demo.a.A."	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:af5e10ee95eea882ad4508a8b10209addc5c51c9a20b6b271abf765e75680ea3","ast_branch_fingerprints":["de751a105495775e"],"ast_fingerprint":"adc3e46f228b057d","ast_fingerprint_nodes":6,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"","name_start_col":9,"name_start_line":2,"param_types":[""],"path":"a.js","positional_params":["at"],"start_col":9,"start_line":2}
+N	Method	"demo.a.A.m"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:04e8fd58bd3385dd55afde46c74a2aea58f9c3da72f3baecdb988c3ba7d3a005","ast_branch_fingerprints":["de751a105495775e"],"ast_fingerprint":"adc3e46f228b057d","ast_fingerprint_nodes":6,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"m","name_start_col":27,"name_start_line":2,"param_types":[],"path":"a.js","positional_params":[],"start_col":27,"start_line":2}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"152e3f12630f044a4675c3d66e7b4a54646d6480619c0d4b7d3f9ce649da3291","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.A..0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"at","path":"a.js","start_col":11,"start_line":2}

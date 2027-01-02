@@ -1,0 +1,57 @@
+definition	demo.a.Kit	{"label":"Class"}
+definition	demo.a.Kit.join	{"label":"Method"}
+definition	demo.a.Kit.read	{"label":"Method"}
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.read2	{"label":"Function"}
+definition	demo.b.Net	{"label":"Class"}
+definition	demo.b.Net.join	{"label":"Method"}
+definition	demo.b.gone	{"label":"Function"}
+definition	demo.b.late	{"label":"Function"}
+imports	demo.a	{"gone":"demo.gone.gone","late":"@.late.late","out":"out","path":"path.default","put":"fs.write","read":"fs.read"}
+js_export	demo.b	{"binding":"demo.b.Net","kind":"local","name":"Net"}
+js_export	demo.b	{"binding":"demo.b.gone","kind":"local","name":"gone"}
+js_export	demo.b	{"binding":"demo.b.late","kind":"local","name":"late"}
+module	demo.a	{"language":"typescript","path":"a.ts"}
+module	demo.b	{"language":"typescript","path":"b.ts"}
+simple_name	Kit	["demo.a.Kit"]
+simple_name	Net	["demo.b.Net"]
+simple_name	f	["demo.a.f"]
+simple_name	gone	["demo.b.gone"]
+simple_name	join	["demo.a.Kit.join","demo.b.Net.join"]
+simple_name	late	["demo.b.late"]
+simple_name	read	["demo.a.Kit.read"]
+simple_name	read2	["demo.a.read2"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.b.gone"	{"arg_count":0,"candidates":1,"col":43,"end_col":49,"end_line":8,"heuristic_kind":"unique_name","kwarg_names":[],"line":8,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.join"	{"arg_count":0,"candidates":1,"col":35,"end_col":41,"end_line":8,"heuristic_kind":"unique_name","kwarg_names":[],"line":8,"resolution":"heuristic"}
+E	CALLS	Function	"demo.a.f"	Method	"demo.a.Kit.join"	{"arg_count":0,"candidates":1,"col":63,"end_col":69,"end_line":8,"heuristic_kind":"unique_name","kwarg_names":[],"line":8,"resolution":"heuristic"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.b"	{}
+E	DEFINES	Module	"demo.a"	Class	"demo.a.Kit"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.read2"	{}
+E	DEFINES	Module	"demo.b"	Class	"demo.b.Net"	{}
+E	DEFINES	Module	"demo.b"	Function	"demo.b.gone"	{}
+E	DEFINES	Module	"demo.b"	Function	"demo.b.late"	{}
+E	DEFINES_METHOD	Class	"demo.a.Kit"	Method	"demo.a.Kit.join"	{}
+E	DEFINES_METHOD	Class	"demo.a.Kit"	Method	"demo.a.Kit.read"	{}
+E	DEFINES_METHOD	Class	"demo.b.Net"	Method	"demo.b.Net.join"	{}
+E	IMPORTS	Module	"demo.a"	ExternalModule	"@.late"	{"alias":"late","col":0,"end_col":30,"end_line":4,"imported_name":"late","line":4}
+E	IMPORTS	Module	"demo.a"	ExternalModule	"fs"	{"alias":"put","col":0,"end_col":40,"end_line":1,"imported_name":"write","line":1}
+E	IMPORTS	Module	"demo.a"	ExternalModule	"fs"	{"alias":"read","col":0,"end_col":40,"end_line":1,"imported_name":"read","line":1}
+E	IMPORTS	Module	"demo.a"	ExternalModule	"out"	{"alias":"out","col":0,"end_col":30,"end_line":5,"imported_name":"*","line":5}
+E	IMPORTS	Module	"demo.a"	ExternalModule	"path"	{"alias":"path","col":0,"end_col":24,"end_line":2,"imported_name":"default","line":2}
+N	Class	"demo.a.Kit"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:2f96fd9065ce4060b1887b54e69631de76e456058625066bfdacb17b3094dc5e","decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"Kit","path":"a.ts","start_col":0,"start_line":7}
+N	Class	"demo.b.Net"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:985b4e616d6cec67dfc0c0e274564e99f4a31c791a2f87793a9df6ef09e7fd5b","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"Net","path":"b.ts","start_col":7,"start_line":3}
+N	ExternalModule	"@.late"	{"name":"late","path":"@.late"}
+N	ExternalModule	"fs"	{"name":"fs","path":"fs"}
+N	ExternalModule	"out"	{"name":"out","path":"out"}
+N	ExternalModule	"path"	{"name":"path","path":"path"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:a460df73aadaa574c5c95ef8ef4b4d283c9b80ea15bb03cff378f8691543b0ce","ast_branch_fingerprints":["7b4b15104002b393"],"ast_fingerprint":"11b77059963ee808","ast_fingerprint_nodes":35,"decorators":[],"end_line":8,"is_exported":false,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":8,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":8}
+N	Function	"demo.a.read2"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:6b8193afd6bda51d5ed511d35714e22edf438b6842aa09c5e0f540b26334592e","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"read2","name_start_col":9,"name_start_line":6,"param_types":[],"path":"a.ts","positional_params":[],"start_col":0,"start_line":6}
+N	Function	"demo.b.gone"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:87af1d21278757a2234c4e80e316f8b292e6257a62916399151cfa6644d59e90","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"gone","name_start_col":16,"name_start_line":1,"param_types":[],"path":"b.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Function	"demo.b.late"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:d6c3402ac6395ba14181545aa18caaebd94b38f924a71d2869c122969195f988","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"late","name_start_col":16,"name_start_line":2,"param_types":[],"path":"b.ts","positional_params":[],"start_col":7,"start_line":2}
+N	Method	"demo.a.Kit.join"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:c32c67fb30ebd5a964ed4c9071c742a528eb98398363b21cd4ada343b254d8fd","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"join","name_start_col":22,"name_start_line":7,"param_types":[],"path":"a.ts","positional_params":[],"start_col":22,"start_line":7}
+N	Method	"demo.a.Kit.read"	{"absolute_path":"<root>/a.ts","anchor_hash":"ah1:19da2964685d5027527d203bed8b50136f1ebb15925ba9b50f6d004f512c4dc5","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":7,"is_exported":false,"modifiers":[],"name":"read","name_start_col":12,"name_start_line":7,"param_types":[],"path":"a.ts","positional_params":[],"start_col":12,"start_line":7}
+N	Method	"demo.b.Net.join"	{"absolute_path":"<root>/b.ts","anchor_hash":"ah1:c32c67fb30ebd5a964ed4c9071c742a528eb98398363b21cd4ada343b254d8fd","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"join","name_start_col":19,"name_start_line":3,"param_types":[],"path":"b.ts","positional_params":[],"start_col":19,"start_line":3}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.ts","flow_covered":true,"interface_fingerprint":"07386783af9cac02b6caf9c4329eecd16cd5bdc4d05bbc69326c4d30d2a7e2cc","name":"a.ts","path":"a.ts","unresolved_references":["demo.gone.gone"],"unresolved_specifiers":["./gone"]}
+N	Module	"demo.b"	{"absolute_path":"<root>/b.ts","flow_covered":true,"interface_fingerprint":"0f01a80dfbc0be8878154e859669e3dab9aac84b6ce4057bf2ff528385043f52","name":"b.ts","path":"b.ts","unresolved_references":[],"unresolved_specifiers":[]}

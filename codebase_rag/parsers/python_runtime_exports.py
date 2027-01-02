@@ -23,8 +23,9 @@ dropping a branch and making an earlier binding look exact.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import NamedTuple
 
 from tree_sitter import Node
 
@@ -132,19 +133,83 @@ class PythonRuntimeExports:
         return PythonRuntimeExports(updated)
 
 
+@dataclass(slots=True)
+class _FlowCollectors:
+    aborts: list[RuntimePath] | None = None
+    breaks: list[RuntimePath] | None = None
+    continues: list[RuntimePath] | None = None
+
+
+# The number of an alias read below a wildcard (`_DeferredNumbers`), or a name's
+# own target.
+type _NumberedValue = str | int
+type _ReachedPath = tuple[tuple[str, _NumberedValue], ...]
+
+
+class _DeferredNumbers:
+    """Aliases read below a wildcard, numbered by what they are, so equal ones
+    have one number. Each holds the aliases before it, so hashing one whole
+    would go as deep as their chain is long, past what the stack takes."""
+
+    def __init__(self) -> None:
+        self._by_content: dict[tuple[_ReachedPath, str, str | None], int] = {}
+        # By identity, the binding held with its number: freed, its id could
+        # be another's.
+        self._by_id: dict[int, tuple[DeferredRuntimeBinding, int]] = {}
+
+    def of_path(self, path: RuntimePath) -> _ReachedPath:
+        return self._numbered(path.items())
+
+    def _numbered(
+        self, items: Iterable[tuple[str, RuntimeBindingValue]]
+    ) -> _ReachedPath:
+        return tuple(
+            (name, value if isinstance(value, str) else self._number(value))
+            for name, value in items
+        )
+
+    def _number(self, binding: DeferredRuntimeBinding) -> int:
+        waiting = [] if id(binding) in self._by_id else [binding]
+        while waiting:
+            current = waiting[-1]
+            before = [
+                value
+                for _name, value in current.snapshot
+                if not isinstance(value, str) and id(value) not in self._by_id
+            ]
+            if before:
+                waiting.extend(before)
+                continue
+            waiting.pop()
+            content = (self._numbered(current.snapshot), current.name, current.attr)
+            number = self._by_content.setdefault(content, len(self._by_content))
+            self._by_id[id(current)] = current, number
+        return self._by_id[id(binding)][1]
+
+
+class _LoopReached(NamedTuple):
+    """A loop inside another and all that decides how paths leave it. The body
+    of one `with` may run both with and without a collector for aborts."""
+
+    node_id: int
+    finally_split_depth: int
+    collects_aborts: bool
+    paths: tuple[_ReachedPath, ...]
+
+
+class _LoopLeft(NamedTuple):
+    live: list[RuntimePath]
+    exits: _FlowCollectors
+
+
 @dataclass(frozen=True, slots=True)
 class _EvalCtx:
     imports_by_start: Mapping[tuple[int, int], Sequence[tuple[str, str]]]
     is_type_checking: Callable[[Node | None], bool]
     is_negated_type_checking: Callable[[Node | None], bool]
     finally_split_depth: int = 0
-
-
-@dataclass(slots=True)
-class _FlowCollectors:
-    aborts: list[RuntimePath] | None = None
-    breaks: list[RuntimePath] | None = None
-    continues: list[RuntimePath] | None = None
+    followed_loops: dict[_LoopReached, _LoopLeft] = field(default_factory=dict)
+    deferred: _DeferredNumbers = field(default_factory=_DeferredNumbers)
 
 
 def eval_python_runtime_exports(
@@ -711,12 +776,7 @@ def _apply_finally(
         return result
     groups = _group_finally_exits(exits, ctx.finally_split_depth)
     next_ctx = (
-        _EvalCtx(
-            ctx.imports_by_start,
-            ctx.is_type_checking,
-            ctx.is_negated_type_checking,
-            ctx.finally_split_depth + 1,
-        )
+        replace(ctx, finally_split_depth=ctx.finally_split_depth + 1)
         if len(groups) > 1
         else ctx
     )
@@ -907,6 +967,44 @@ def _prepare_loop_iter_paths(
 
 
 def _eval_loop_statement(
+    stmt: Node,
+    paths: list[RuntimePath],
+    ctx: _EvalCtx,
+    flow: _FlowCollectors,
+) -> list[RuntimePath]:
+    """Follow a loop, once for all the rounds of the loops around it that reach
+    it alike: each round of a loop follows those in its body for two rounds or
+    more of their own, so the time would double with every level."""
+    if flow.breaks is None:
+        return _follow_loop(stmt, paths, ctx, flow)
+    reached = _LoopReached(
+        stmt.id,
+        ctx.finally_split_depth,
+        flow.aborts is not None,
+        tuple(ctx.deferred.of_path(path) for path in paths),
+    )
+    left = ctx.followed_loops.get(reached)
+    if left is None:
+        exits = _FlowCollectors(
+            aborts=None if flow.aborts is None else [], breaks=[], continues=[]
+        )
+        live = _follow_loop(stmt, paths, ctx, exits)
+        left = _LoopLeft(
+            live,
+            _FlowCollectors(
+                aborts=_shortened_exits(exits.aborts),
+                breaks=_shortened_exits(exits.breaks),
+                continues=_shortened_exits(exits.continues),
+            ),
+        )
+        ctx.followed_loops[reached] = left
+    _record_exit(flow.aborts, left.exits.aborts or [])
+    _record_exit(flow.breaks, left.exits.breaks or [])
+    _record_exit(flow.continues, left.exits.continues or [])
+    return _clone_paths(left.live)
+
+
+def _follow_loop(
     stmt: Node,
     paths: list[RuntimePath],
     ctx: _EvalCtx,
@@ -1197,6 +1295,25 @@ def _merge_paths(paths: Sequence[RuntimePath]) -> list[RuntimePath]:
     if len(merged) > _MAX_LIVE_PATHS:
         return [_collapse_conservative(merged)]
     return merged
+
+
+def _shortened_exits(paths: list[RuntimePath] | None) -> list[RuntimePath] | None:
+    """Paths that `_merge_paths` merges to what it makes of `paths`, whatever
+    stands before and after them. Every level of loops collects what the one
+    inside it does once per round, so whole lists would grow with each level.
+
+    Several paths of one signature become the one they join to, twice: it
+    merges a lone path as it is and the names of several in their order."""
+    if paths is None or len(paths) <= 2:
+        return paths
+    grouped: dict[_PathSignature, list[RuntimePath]] = {}
+    for path in paths:
+        grouped.setdefault(_path_signature(path), []).append(path)
+    short: list[RuntimePath] = []
+    for sig, group in grouped.items():
+        joined = _join_same_signature(sig, group)
+        short.extend([joined] if len(group) == 1 else [joined, joined])
+    return short
 
 
 _FLOW_STMT_HANDLERS: Mapping[

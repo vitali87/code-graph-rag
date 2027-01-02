@@ -251,13 +251,6 @@ GO_ENV_APPLE_CONFIG_PARTS = ("Library", "Application Support")
 GO_REPLACE_TARGET_MAX_ENTRIES = 100_000
 
 
-# JS/TS import specifier schemes naming genuinely external code (node
-# builtins, registries, URLs). Any OTHER scheme (`ext:` deno aliases,
-# bundler virtual modules) points at first-party code under a non-file-path
-# name, so its unresolved calls defer to the trie.
-JS_EXTERNAL_IMPORT_SCHEMES: frozenset[str] = frozenset(
-    {"node", "npm", "jsr", "bun", "http", "https", "data", "file", "blob"}
-)
 # Module extensions stripped when turning a tsconfig `paths` target into a
 # module qn (`src/util.ts` -> `src/util`), longest first so `.d.ts`-like
 # suffixes match before the bare `.ts`.
@@ -311,28 +304,6 @@ CONTRACT_OPERATION_METHODS: frozenset[str] = frozenset(
 CONTRACT_MAX_FILE_BYTES = 8 * 1024 * 1024
 
 JS_INDEX_STEM = "index"
-JS_PACKAGE_NAME_KEY = "name"
-JS_PACKAGE_EXPORTS_KEY = "exports"
-JS_PACKAGE_ENTRY_KEYS: tuple[str, ...] = ("main", "module", "types")
-JS_EXPORTS_WILDCARD = "*"
-# The conditions of an `exports` entry an ESM import is allowed to select.
-# Which of them wins is decided by the manifest, which lists them in the
-# order it wants them tried; these sets only say which keys are on offer to
-# a request this analysis can make. `require` is absent on purpose: the two
-# module systems can name different modules, so a request never selects the
-# other system's. `types` is absent too: it names the declaration module,
-# which no runtime selects and which therefore is not what a call graph
-# follows.
-JS_EXPORT_CONDITIONS: frozenset[str] = frozenset({"import", "module", "default"})
-# The same map read from the CommonJS side.
-JS_REQUIRE_CONDITIONS: frozenset[str] = frozenset({"require", "default"})
-# A manifest points at the PUBLISHED build, which is never indexed; dropping
-# one of these leading directories reaches the source it was built from
-# (`./dist/src/a.js` -> `src/a.ts`).
-JS_BUILD_OUTPUT_DIRS: frozenset[str] = frozenset({"dist", "build", "out", "lib"})
-JS_SOURCE_DIR = "src"
-SVELTE_LIB_PREFIX = "$lib/"
-SVELTE_LIB_DIRECTORY = "lib/"
 TS_COMPILER_OPTIONS_KEY = "compilerOptions"
 TS_PATHS_KEY = "paths"
 TS_BASE_URL_KEY = "baseUrl"

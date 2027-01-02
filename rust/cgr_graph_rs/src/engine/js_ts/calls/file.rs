@@ -28,8 +28,9 @@ use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::syntax as sx;
 use crate::engine::js_ts::{read_source, Grammar, Parsers, Sources};
 
-/// How many bytes of source the trees a run keeps for later may hold.
-const KEPT_BYTES: usize = 32 << 20;
+/// How many bytes of source the trees a run keeps for later may hold. A tree
+/// takes some twenty times its source, so that these take 200 MB at most.
+const KEPT_BYTES: usize = 8 << 20;
 
 /// A file's bytes, as its grammar reads them, their md5 and their tree.
 pub struct Source {

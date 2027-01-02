@@ -2,15 +2,16 @@
 //! at one place of its source, by the caller's kind and the name; and the
 //! getters and setters their member accesses run, what their calls resolve
 //! to and the edges a whole file writes.
-//! `codebase_rag/tests/test_js_ts_engine_types.py` and its neighbours up to
-//! `test_js_ts_engine_files.py` hold the same answers to Python's on
-//! every JS/TS source the tests write and on generated ones.
+//! `codebase_rag/tests/test_js_ts_engine_recorded.py` holds the same answers
+//! to Python's, recorded on written and on generated sources.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::asked::{AccessorCaller, CallerNode, CallsQuery, NameQuery};
 use super::bindings::{applied, is_name, type_text};
 use super::edges::{CallEdges, Edge};
 use super::file::{Arena, Store};
@@ -20,8 +21,9 @@ use super::nodes::{preorder, CALLABLES};
 use super::reach::{guarded_regions, write_reach};
 use super::resolver::{Receiver, Resolved, Verdict};
 use super::view::{method_parts, Facts, Linked, ModuleTables};
-use super::{file::File, AccessorCaller, CallerNode, CallerTypes, CallsQuery, NameQuery};
-use crate::engine::go::calls::Property;
+use super::walk::FileEdges;
+use super::{file::File, CallerTypes};
+use crate::engine::go::calls::{Property, Row};
 use crate::engine::go::extract::text;
 use crate::engine::js_ts::extract::kind_in;
 use crate::engine::js_ts::facts::Groups;
@@ -1513,19 +1515,33 @@ fn many_calls_of_names_written_again_and_again_write_their_edges_in_time() {
 }
 
 impl Project {
+    /// What the walk of `proj.a` alone gives, and the rows after it.
+    fn file_edges(&self, io: bool) -> (FileEdges, Vec<Row>) {
+        let mut files = Vec::new();
+        let (rows, _) = Engine::new(1)
+            .unwrap()
+            .js_ts_file_edges(
+                &self.linked,
+                &Facts::default(),
+                &["proj.a".to_owned()],
+                &Flows::default(),
+                io,
+                |_, file| {
+                    files.push(file);
+                    Ok::<(), Infallible>(())
+                },
+            )
+            .unwrap();
+        (files.remove(0), rows)
+    }
+
     /// What the module `proj.a` writes: each caller with the ends of its
     /// edges, in the order the file writes them.
     fn file_rows(&self) -> Vec<String> {
-        let (mut files, ..) = Engine::new(1).unwrap().js_ts_file_edges(
-            &self.linked,
-            &Facts::default(),
-            &["proj.a".to_owned()],
-            &Flows::default(),
-            false,
-        );
+        let (file, _) = self.file_edges(false);
         let short = |name: &str| name.trim_start_matches("proj.").to_owned();
         let mut callers: Vec<(String, Vec<String>)> = Vec::new();
-        for row in files.remove(0).rows {
+        for row in file.rows {
             let start = short(&row.start.1);
             let end = format!("{}{}", mark(row.rel_type), short(&row.end.1));
             match callers.last_mut().filter(|(caller, _)| *caller == start) {
@@ -1544,16 +1560,10 @@ impl Project {
     /// The callers of `proj.a` as the I/O group's walks take them, each with
     /// the text of the calls listed for it and what they reach.
     fn io_callers(&self, source: &str) -> Vec<String> {
-        let (files, ..) = Engine::new(1).unwrap().js_ts_file_edges(
-            &self.linked,
-            &Facts::default(),
-            &["proj.a".to_owned()],
-            &Flows::default(),
-            true,
-        );
-        assert_eq!(files[0].digest, Some(md5_bytes(source.as_bytes())));
+        let (file, _) = self.file_edges(true);
+        assert_eq!(file.digest, Some(md5_bytes(source.as_bytes())));
         let short = |name: &str| name.trim_start_matches("proj.").to_owned();
-        let shown = files[0].io.iter().map(|caller| {
+        let shown = file.io.iter().map(|caller| {
             let calls = caller.callees.iter().map(|((start, end), callee)| {
                 let reached = callee.as_ref().map_or_else(
                     || "nothing".to_owned(),
@@ -1744,13 +1754,17 @@ impl Project {
     /// known. And what the next run starts from.
     fn followed(&self, modules: &[&str], before: &Flows) -> (Vec<String>, Flows) {
         let modules: Vec<String> = (modules.iter().map(|name| format!("proj.{name}"))).collect();
-        let (_, rows, flows) = Engine::new(1).unwrap().js_ts_file_edges(
-            &self.linked,
-            &Facts::default(),
-            &modules,
-            before,
-            false,
-        );
+        let (rows, flows) = Engine::new(1)
+            .unwrap()
+            .js_ts_file_edges(
+                &self.linked,
+                &Facts::default(),
+                &modules,
+                before,
+                false,
+                |_, _| Ok::<(), Infallible>(()),
+            )
+            .unwrap();
         let short = |name: &str| name.trim_start_matches("proj.").to_owned();
         let shown = rows.into_iter().map(|row| {
             let line = row.properties.iter().find_map(|(key, value)| match value {
@@ -2115,5 +2129,43 @@ fn aliases_that_name_each_other_type_nothing_in_time() {
 
     let elapsed = started.elapsed();
     assert_eq!(rows, ["a.f: a.Box.size a.Box.size a.Box.size"]);
+    assert!(elapsed < BUDGET, "{elapsed:?}");
+}
+
+#[test]
+fn a_member_many_classes_have_is_looked_up_in_all_imports_at_once() {
+    // Compared with every import one by one, each of the file's calls would
+    // go through the classes as often as the file imports a name.
+    const MANY: usize = 1_000;
+    let classes: String = (0..MANY)
+        .map(|at| format!("export class C{at} {{ render() {{}} }}\n"))
+        .collect();
+    let helpers: String = (0..MANY)
+        .map(|at| format!("export const h{at} = {at};\n"))
+        .collect();
+    let imports: String = (0..MANY)
+        .map(|at| format!("import {{ h{at} }} from './helpers';\n"))
+        .collect();
+    let calls: String = (0..MANY)
+        .map(|at| format!("function f{at}(x) {{ x.render(); }}\n"))
+        .collect();
+    let one = "export class One { render() {} }\n";
+    let source = format!("import {{ One }} from './one';\n{imports}{calls}");
+    let project = Project::new(
+        "members-in-sight",
+        &[
+            ("a.ts", &source),
+            ("classes.ts", &classes),
+            ("helpers.ts", &helpers),
+            ("one.ts", one),
+        ],
+    );
+    let started = Instant::now();
+
+    let rows = project.file_rows();
+
+    let elapsed = started.elapsed();
+    assert_eq!(rows.len(), MANY);
+    assert_eq!(rows[0], "a.f0: one.One.render");
     assert!(elapsed < BUDGET, "{elapsed:?}");
 }

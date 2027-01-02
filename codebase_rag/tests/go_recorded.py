@@ -1,11 +1,9 @@
-"""The repositories the Go tests index, and what cgr answered on each.
+"""The repositories the Go tests index, and what cgr answered on each
+(`recorded_answers.py`).
 
-`fixtures/go_answers` holds a file for each repository: the lines of its
-project index (`index.txt`) but its header, and those of its stored graph
-with every capture group on, as `canonical_graph.py` writes them, but for the
-folders, files and patterns, which no Go code writes. They were recorded from Python's Go code
-before it was deleted, while it still ran beside the Rust engine, and hold
-the engine to it (docs/reports/PHASE3_GO.md, section 6).
+`fixtures/go_answers` was recorded from Python's Go code before it was
+deleted, with every capture group on, while it still ran beside the Rust
+engine, and holds the engine to it (docs/reports/PHASE3_GO.md, section 6).
 `sources.json` holds the Go files of the `corpus` repository: every Go source
 the Go tests wrote when the answers were recorded, declarations generated
 from the pieces a definition's properties are read from, and sources that are
@@ -20,14 +18,10 @@ pull request says why the lines moved:
 
 from __future__ import annotations
 
-import base64
-import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from codebase_rag import constants as cs
-from codebase_rag.canonical_graph import read_graph, write_graph
-from codebase_rag.tests.go_engine_corpus import ANSWERS
+from codebase_rag.tests.recorded_answers import GO_ANSWERS, write_files
 from codebase_rag.tests.test_go_engine_calls import CALL_CORNERS
 from codebase_rag.tests.test_go_engine_definition_facts import FACTS_CORNERS
 from codebase_rag.tests.test_go_engine_definition_props import PROPS_CORNERS
@@ -37,9 +31,7 @@ from codebase_rag.tests.test_go_engine_index import _GO_MOD, _MODULE, CORNERS
 from codebase_rag.tests.test_go_engine_interfaces import HELD_CORNERS, LINK_CORNERS
 from codebase_rag.tests.test_go_engine_io_view import IO_CORNERS
 
-_SOURCES = ANSWERS / "sources.json"
 CORPUS = "corpus"
-_BYTES = "base64"
 
 
 def _after(files: Mapping[str, str], edit: Mapping[str, str | None]) -> dict[str, str]:
@@ -110,42 +102,10 @@ TYPE_CHECKED: dict[str, Mapping[str, str]] = {
 
 
 def write_repository(root: Path, name: str) -> Path:
-    """The repository `name` at `root`, byte for byte the recorded one: its
-    text keeps its line ends on Windows too, as the hashes and spans in the
-    answers are of its bytes."""
+    """The repository `name` at `root`, byte for byte the recorded one."""
     files: Mapping[str, str | bytes] = (
-        corpus_sources() if name == CORPUS else {**REPOSITORIES, **TYPE_CHECKED}[name]
+        GO_ANSWERS.sources()
+        if name == CORPUS
+        else {**REPOSITORIES, **TYPE_CHECKED}[name]
     )
-    for rel, source in {_GO_MOD: _MODULE, **files}.items():
-        path = root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(
-            source if isinstance(source, bytes) else source.encode(cs.ENCODING_UTF8)
-        )
-    return root
-
-
-def corpus_sources() -> dict[str, str | bytes]:
-    held = json.loads(_SOURCES.read_text(encoding=cs.ENCODING_UTF8))
-    return {
-        rel: source if isinstance(source, str) else base64.b64decode(source[_BYTES])
-        for rel, source in held.items()
-    }
-
-
-def recorded() -> set[str]:
-    """The repositories an answer is held for."""
-    return {
-        path.relative_to(ANSWERS).with_suffix("").as_posix()
-        for path in ANSWERS.rglob("*.txt")
-    }
-
-
-def answer(name: str) -> list[str]:
-    return read_graph(ANSWERS / f"{name}.txt")
-
-
-def record(name: str, lines: list[str]) -> None:
-    path = ANSWERS / f"{name}.txt"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_graph(path, lines)
+    return write_files(root, {_GO_MOD: _MODULE, **files})

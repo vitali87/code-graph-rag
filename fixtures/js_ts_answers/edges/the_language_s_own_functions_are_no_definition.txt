@@ -1,0 +1,13 @@
+definition	demo.a.f	{"label":"Function"}
+definition	demo.a.parseInt	{"label":"Function"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+simple_name	f	["demo.a.f"]
+simple_name	parseInt	["demo.a.parseInt"]
+E	CALLS	Function	"demo.a.f"	Function	"demo.a.parseInt"	{"arg_count":1,"col":15,"end_col":28,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.f"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.parseInt"	{}
+E	REFERENCES	Function	"demo.a.f"	Function	"demo.a.f"	{"col":76,"end_col":77,"end_line":2,"line":2,"resolution":"exact"}
+N	Function	"demo.a.f"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:54600676752c392fb4b84a32a6a1d00003e96a85ac4225bcec0e5480466dfb29","ast_branch_fingerprints":["10e9410a4e135204","21368ffc9a95da5d","6af20568ef1aa647","de751a105495775e"],"ast_fingerprint":"813478d824dc4649","ast_fingerprint_nodes":34,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"f","name_start_col":9,"name_start_line":2,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":2}
+N	Function	"demo.a.parseInt"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:3ef26ba06e4999bf46008100d085f04306c20b565991d01e3586e8415624ccf9","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":[],"name":"parseInt","name_start_col":9,"name_start_line":1,"param_types":[],"path":"a.js","positional_params":[],"start_col":0,"start_line":1}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"5e26b65ef52d4a672e80a9196dcb3dc9129a48bc6567f1fe1b520d2c6c20a2a4","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}

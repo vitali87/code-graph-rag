@@ -1,0 +1,55 @@
+definition	demo.index.run	{"label":"Function"}
+definition	demo.lib.legacy.helper	{"label":"Function"}
+definition	demo.lib.legacy.main	{"label":"Function"}
+definition	demo.lib.tools.hidden	{"label":"Function"}
+definition	demo.lib.tools.twice	{"label":"Function"}
+imports	demo.index	{"twice":"demo.lib.tools.twice"}
+imports	demo.lib.tools	{"legacy":"demo.lib.legacy"}
+js_commonjs_export	demo.lib.legacy	{"binding":"demo.lib.legacy.main"}
+js_export	demo.index	{"binding":"demo.index.run","kind":"local","name":"run"}
+js_export	demo.lib.tools	{"binding":"demo.lib.legacy","kind":"reexport","name":"legacy"}
+js_export	demo.lib.tools	{"binding":"demo.lib.tools.twice","kind":"local","name":"twice"}
+module	demo.index	{"language":"javascript","path":"index.js"}
+module	demo.lib.legacy	{"language":"javascript","path":"lib/legacy.js"}
+module	demo.lib.tools	{"language":"javascript","path":"lib/tools.js"}
+simple_name	helper	["demo.lib.legacy.helper"]
+simple_name	hidden	["demo.lib.tools.hidden"]
+simple_name	main	["demo.lib.legacy.main"]
+simple_name	run	["demo.index.run"]
+simple_name	twice	["demo.lib.tools.twice"]
+E	CALLS	Function	"demo.index.run"	Function	"demo.lib.tools.twice"	{"arg_count":1,"col":9,"end_col":17,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.lib.legacy.main"	Function	"demo.lib.legacy.helper"	{"arg_count":1,"col":9,"end_col":18,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CALLS	Function	"demo.lib.tools.twice"	Function	"demo.lib.legacy.main"	{"arg_count":1,"col":21,"end_col":30,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.lib.tools.twice"	Function	"demo.lib.legacy.main"	{"arg_count":1,"col":9,"end_col":18,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/lib"	Module	"demo.lib.legacy"	{}
+E	CONTAINS_MODULE	Folder	"<root>/lib"	Module	"demo.lib.tools"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.index"	{}
+E	DEFINES	Module	"demo.index"	Function	"demo.index.run"	{}
+E	DEFINES	Module	"demo.lib.legacy"	Function	"demo.lib.legacy.helper"	{}
+E	DEFINES	Module	"demo.lib.legacy"	Function	"demo.lib.legacy.main"	{}
+E	DEFINES	Module	"demo.lib.tools"	Function	"demo.lib.tools.hidden"	{}
+E	DEFINES	Module	"demo.lib.tools"	Function	"demo.lib.tools.twice"	{}
+E	DEFINES_CONSTANT	Module	"demo.index"	Constant	"demo.index.twice"	{}
+E	DEFINES_CONSTANT	Module	"demo.lib.tools"	Constant	"demo.lib.tools.legacy"	{}
+E	HAS_PARAMETER	Function	"demo.lib.legacy.helper"	Parameter	"demo.lib.legacy.helper.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.lib.legacy.main"	Parameter	"demo.lib.legacy.main.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.lib.tools.twice"	Parameter	"demo.lib.tools.twice.0"	{"index":0}
+E	IMPORTS	Module	"demo.index"	Module	"demo.lib.tools"	{"alias":"twice","col":0,"end_col":41,"end_line":1,"imported_name":"twice","line":1}
+E	IMPORTS	Module	"demo.lib.tools"	Module	"demo.lib.legacy"	{"alias":"legacy","col":0,"end_col":35,"end_line":1,"line":1}
+E	REFERENCES	Module	"demo.index"	Function	"demo.index.run"	{"col":19,"end_col":22,"end_line":7,"line":7,"resolution":"exact"}
+E	REFERENCES	Module	"demo.lib.legacy"	Function	"demo.lib.legacy.main"	{"col":17,"end_col":1,"end_line":9,"line":7,"resolution":"exact"}
+E	REFERENCES	Module	"demo.lib.tools"	Function	"demo.lib.legacy.main"	{"col":26,"end_col":32,"end_line":11,"line":11,"resolution":"exact"}
+E	REFERENCES	Module	"demo.lib.tools"	Function	"demo.lib.tools.twice"	{"col":19,"end_col":24,"end_line":11,"line":11,"resolution":"exact"}
+N	Constant	"demo.index.twice"	{"absolute_path":"<root>/index.js","name":"twice","path":"index.js","start_col":8,"start_line":1}
+N	Constant	"demo.lib.tools.legacy"	{"absolute_path":"<root>/lib/tools.js","name":"legacy","path":"lib/tools.js","start_col":6,"start_line":1,"value":"require(\"./legacy\")"}
+N	Function	"demo.index.run"	{"absolute_path":"<root>/index.js","anchor_hash":"ah1:9f5622ecf4bbdd66d89816cae52ecf8ed5e03f8ca00b1b00739065cbe13bd53b","ast_branch_fingerprints":["de7d4d8e234d745e"],"ast_fingerprint":"ab900897c13645cd","ast_fingerprint_nodes":7,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"run","name_start_col":9,"name_start_line":3,"param_types":[],"path":"index.js","positional_params":[],"start_col":0,"start_line":3}
+N	Function	"demo.lib.legacy.helper"	{"absolute_path":"<root>/lib/legacy.js","anchor_hash":"ah1:ab6bb0dcf828a38350f91b9734d4f1a87ae25145bd242c263ae801586596946d","ast_branch_fingerprints":["05a7882258bdf1d3"],"ast_fingerprint":"11dbdfb6b6ea4c7f","ast_fingerprint_nodes":7,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"helper","name_start_col":9,"name_start_line":3,"param_types":[""],"path":"lib/legacy.js","positional_params":["x"],"start_col":0,"start_line":3}
+N	Function	"demo.lib.legacy.main"	{"absolute_path":"<root>/lib/legacy.js","anchor_hash":"ah1:0497c73c33d8bcc6c05311f440eb4c738c7dae3f46c3c19a8530731e2f3124f0","ast_branch_fingerprints":["d052dc4b72dfda46"],"ast_fingerprint":"6e9103cb604aba62","ast_fingerprint_nodes":7,"decorators":[],"end_line":9,"is_exported":true,"modifiers":[],"name":"main","name_start_col":26,"name_start_line":7,"param_types":[""],"path":"lib/legacy.js","positional_params":["y"],"start_col":17,"start_line":7}
+N	Function	"demo.lib.tools.hidden"	{"absolute_path":"<root>/lib/tools.js","anchor_hash":"ah1:cbb2a74d6ba3ef8dfc8c677f5740d7b98f019954f9bcc48a8ddbfb9995f085c4","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":9,"is_exported":false,"modifiers":[],"name":"hidden","name_start_col":9,"name_start_line":7,"param_types":[],"path":"lib/tools.js","positional_params":[],"start_col":0,"start_line":7}
+N	Function	"demo.lib.tools.twice"	{"absolute_path":"<root>/lib/tools.js","anchor_hash":"ah1:3671be3255daa62bb9478569986f466fbc7e9caca8067881ea42c7fa40926500","ast_branch_fingerprints":["55db66887be3e07a"],"ast_fingerprint":"c922f998ac3f0057","ast_fingerprint_nodes":13,"decorators":[],"end_line":5,"is_exported":true,"modifiers":[],"name":"twice","name_start_col":9,"name_start_line":3,"param_types":[""],"path":"lib/tools.js","positional_params":["x"],"start_col":0,"start_line":3}
+N	Module	"demo.index"	{"absolute_path":"<root>/index.js","flow_covered":true,"interface_fingerprint":"0c5b9f7dee76c8f6accf9dea92658e8f742e9ee540d985fcf8bb80bc80da40f3","name":"index.js","path":"index.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lib.legacy"	{"absolute_path":"<root>/lib/legacy.js","flow_covered":true,"interface_fingerprint":"3ef6972f908e46c6ad347f5eddceca63fb54bb37ce50524a58c16ded559461ec","name":"legacy.js","path":"lib/legacy.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.lib.tools"	{"absolute_path":"<root>/lib/tools.js","flow_covered":true,"interface_fingerprint":"ec641da899d6bfe7fb747cbec2c3c618026b7c3e988722868dbe5279c651eddc","name":"tools.js","path":"lib/tools.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.lib.legacy.helper.0"	{"absolute_path":"<root>/lib/legacy.js","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"lib/legacy.js","start_col":16,"start_line":3}
+N	Parameter	"demo.lib.legacy.main.0"	{"absolute_path":"<root>/lib/legacy.js","has_default":false,"index":0,"is_variadic":false,"name":"y","path":"lib/legacy.js","start_col":31,"start_line":7}
+N	Parameter	"demo.lib.tools.twice.0"	{"absolute_path":"<root>/lib/tools.js","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"lib/tools.js","start_col":15,"start_line":3}

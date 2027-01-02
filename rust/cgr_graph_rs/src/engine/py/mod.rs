@@ -53,7 +53,8 @@ use std::collections::BTreeSet;
 use tree_sitter::{Language, Parser};
 
 use super::go::props::NodeRow;
-use super::read::{joined, python_source, read_head, PythonSource};
+use super::checkout_read::read_checkout_head;
+use super::read::{joined, python_source, PythonSource};
 use super::{md5_bytes, Engine};
 use crate::grammars;
 use crate::trees::interface::InterfaceRules;
@@ -144,7 +145,8 @@ impl Engine {
         interpreter: &dyn Interpreter,
     ) -> Vec<Option<PythonFile>> {
         self.map_init_ordered(claims, python_parser, |parser, claim| {
-            let read = read_head(&joined(project.files.root(), &claim.path), usize::MAX)?;
+            let root = project.files.root();
+            let read = read_checkout_head(root, &joined(root, &claim.path), true, usize::MAX)?;
             let digest = md5_bytes(&read);
             let source = grammar_source(&claim.path, &read, interpreter)?;
             let tree = parser.as_mut()?.parse(&source, None)?;

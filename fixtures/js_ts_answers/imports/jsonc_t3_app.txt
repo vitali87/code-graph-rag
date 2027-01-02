@@ -1,0 +1,15 @@
+definition	demo.src.util.helper	{"label":"Function"}
+imports	demo.src.app	{"helper":"demo.src.util.helper"}
+js_export	demo.src.util	{"binding":"demo.src.util.helper","kind":"local","name":"helper"}
+js_tsconfig	tsconfig.json	{"base_url":"","custom_conditions":[],"order":0,"paths":[["~/","./src/",true]]}
+module	demo.src.app	{"language":"typescript","path":"src/app.ts"}
+module	demo.src.util	{"language":"typescript","path":"src/util.ts"}
+simple_name	helper	["demo.src.util.helper"]
+E	CALLS	Module	"demo.src.app"	Function	"demo.src.util.helper"	{"arg_count":0,"col":0,"end_col":8,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.app"	{}
+E	CONTAINS_MODULE	Folder	"<root>/src"	Module	"demo.src.util"	{}
+E	DEFINES	Module	"demo.src.util"	Function	"demo.src.util.helper"	{}
+E	IMPORTS	Module	"demo.src.app"	Module	"demo.src.util"	{"alias":"helper","col":0,"end_col":32,"end_line":1,"imported_name":"helper","line":1}
+N	Function	"demo.src.util.helper"	{"absolute_path":"<root>/src/util.ts","anchor_hash":"ah1:a63fa1e8c37c647288dc7e007fd0147b3e176fd8975112c437573aec8ee4ac57","ast_branch_fingerprints":[],"ast_fingerprint":"ffbef12fd5731d1f","ast_fingerprint_nodes":4,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"helper","name_start_col":16,"name_start_line":1,"param_types":[],"path":"src/util.ts","positional_params":[],"start_col":7,"start_line":1}
+N	Module	"demo.src.app"	{"absolute_path":"<root>/src/app.ts","flow_covered":true,"interface_fingerprint":"975cfbb34e01071729245351af00011c4dcadcdc8add5e8908f2ef5169476546","name":"app.ts","path":"src/app.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.src.util"	{"absolute_path":"<root>/src/util.ts","flow_covered":true,"interface_fingerprint":"4eb58e348ace742f1b48f62c5fce6067fe207986863e47a8e0fd890c4f869a65","name":"util.ts","path":"src/util.ts","unresolved_references":[],"unresolved_specifiers":[]}

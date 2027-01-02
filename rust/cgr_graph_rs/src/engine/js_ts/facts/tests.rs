@@ -33,6 +33,7 @@ const ALL: Groups = Groups {
     fields: true,
     variants: true,
     constants: Some(LIMIT),
+    no_local_methods: false,
 };
 
 /// Everything the extraction reads of `source`, asking for `groups`.

@@ -1,0 +1,21 @@
+definition	demo.tools.start.script.keep	{"label":"Function"}
+imports	demo.tools.start.script	{"writeFileSync":"fs.writeFileSync"}
+module	demo.tools.start.script	{"language":"javascript","path":"tools/start"}
+simple_name	keep	["demo.tools.start.script.keep"]
+E	CALLS	Module	"demo.tools.start.script"	Function	"demo.tools.start.script.keep"	{"arg_count":1,"col":0,"end_col":25,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CONTAINS_MODULE	Folder	"<root>/tools"	Module	"demo.tools.start.script"	{}
+E	DEFINES	Module	"demo.tools.start.script"	Function	"demo.tools.start.script.keep"	{}
+E	DEFINES_CONSTANT	Module	"demo.tools.start.script"	Constant	"demo.tools.start.script.writeFileSync"	{}
+E	FLOWS_TO	Module	"demo.tools.start.script"	Function	"demo.tools.start.script.keep"	{"kind":"arg","via":"arg:0"}
+E	FLOWS_TO	Resource	"resource::ENV::STARTED"	Resource	"resource::FILE::kept.txt"	{"kind":"resource","scope":"demo.tools.start.script","through":["demo.tools.start.script.keep"]}
+E	HAS_PARAMETER	Function	"demo.tools.start.script.keep"	Parameter	"demo.tools.start.script.keep.0"	{"index":0}
+E	IMPORTS	Module	"demo.tools.start.script"	ExternalModule	"fs"	{"alias":"writeFileSync","col":0,"end_col":40,"end_line":2,"imported_name":"writeFileSync","line":2}
+E	READS_FROM	Module	"demo.tools.start.script"	Resource	"resource::ENV::STARTED"	{}
+E	WRITES_TO	Function	"demo.tools.start.script.keep"	Resource	"resource::FILE::kept.txt"	{}
+N	Constant	"demo.tools.start.script.writeFileSync"	{"absolute_path":"<root>/tools/start","name":"writeFileSync","path":"tools/start","start_col":8,"start_line":2}
+N	ExternalModule	"fs"	{"name":"fs","path":"fs"}
+N	Function	"demo.tools.start.script.keep"	{"absolute_path":"<root>/tools/start","anchor_hash":"ah1:feb3959d1b52fd7c62f7e53b59a7977f8de2b9b84f9938469af90053e31dee57","ast_branch_fingerprints":["c917fd848710e6ff"],"ast_fingerprint":"69dc929176aa159f","ast_fingerprint_nodes":7,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"keep","name_start_col":9,"name_start_line":3,"param_types":[""],"path":"tools/start","positional_params":["value"],"start_col":0,"start_line":3}
+N	Module	"demo.tools.start.script"	{"absolute_path":"<root>/tools/start","flow_covered":true,"interface_fingerprint":"f4bf58b610a59ad0ac4e276873cb7e311bfbe6bac0aae83e24d6b0d7d9444275","name":"start","path":"tools/start","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.tools.start.script.keep.0"	{"absolute_path":"<root>/tools/start","has_default":false,"index":0,"is_variadic":false,"name":"value","path":"tools/start","start_col":14,"start_line":3}
+N	Resource	"resource::ENV::STARTED"	{"kind":"ENV","name":"STARTED"}
+N	Resource	"resource::FILE::kept.txt"	{"kind":"FILE","name":"kept.txt"}

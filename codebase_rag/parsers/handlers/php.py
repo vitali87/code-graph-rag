@@ -13,24 +13,6 @@ if TYPE_CHECKING:
 class PhpHandler(BaseLanguageHandler):
     __slots__ = ()
 
-    _CLASS_LIKE_TYPES = frozenset(
-        {
-            cs.TS_CLASS_DECLARATION,
-            cs.TS_INTERFACE_DECLARATION,
-            cs.TS_PHP_TRAIT_DECLARATION,
-            cs.TS_ENUM_DECLARATION,
-            cs.TS_PHP_ANONYMOUS_CLASS,
-        }
-    )
-
-    def is_class_method(self, node: ASTNode) -> bool:
-        parent = node.parent
-        while parent:
-            if parent.type in self._CLASS_LIKE_TYPES:
-                return True
-            parent = parent.parent
-        return False
-
     def extract_function_name(self, node: ASTNode) -> str | None:
         if node.type == cs.TS_PHP_ANONYMOUS_FUNCTION:
             return f"anonymous_{node.start_point[0]}_{node.start_point[1]}"

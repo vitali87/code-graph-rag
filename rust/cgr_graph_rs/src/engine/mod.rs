@@ -33,6 +33,7 @@
 //! languages.
 
 pub mod callable_flow;
+pub(crate) mod checkout_read;
 pub mod cut_names;
 pub mod discover;
 pub mod go;
@@ -51,9 +52,12 @@ pub mod structure;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 
 use md5::{Digest, Md5};
 use rayon::prelude::*;
@@ -70,6 +74,10 @@ const THREAD_NAME: &str = "cgr-engine";
 /// runs on. Either way each item is the same work and the results keep
 /// their order, so the output does not change.
 const POOLED_FROM: usize = 16;
+
+/// How many results `each_ordered`'s workers may be ahead of the thread that
+/// takes them, for each worker.
+const AHEAD: usize = 4;
 
 /// The frame's thread pool, of its own: the engine never shares rayon's
 /// global pool, so its size is exactly what the caller asked for.
@@ -125,6 +133,62 @@ impl Engine {
             return items.iter().map(work).collect();
         }
         self.pool.install(|| items.par_iter().map(work).collect())
+    }
+
+    /// `work` applied to every item on the pool, and each result given to
+    /// `take` on the calling thread, in the items' order, as soon as those
+    /// before it are: what a repository's files come to is never held at
+    /// once, and what `take` does with one goes on beside the work on the
+    /// next. The first error of `take` ends the work and is returned.
+    pub fn each_ordered<T, R, E, F>(
+        &self,
+        items: &[T],
+        work: F,
+        mut take: impl FnMut(&T, R) -> Result<(), E>,
+    ) -> Result<(), E>
+    where
+        T: Sync,
+        R: Send,
+        F: Fn(&T) -> R + Sync + Send,
+    {
+        if items.len() < self.pooled_from {
+            return items.iter().try_for_each(|item| take(item, work(item)));
+        }
+        let next = AtomicUsize::new(0);
+        let (made, results) = mpsc::sync_channel(self.threads() * AHEAD);
+        std::thread::scope(|scope| {
+            // The items are handed out one by one from the first, so that the
+            // workers are never far ahead of the result that is due.
+            let working = scope.spawn(|| {
+                let made = made;
+                self.pool.broadcast(|_| loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(at) else { break };
+                    // Nobody takes them any more.
+                    if made.send((at, work(item))).is_err() {
+                        break;
+                    }
+                });
+            });
+            let mut early = BTreeMap::new();
+            let mut due = items.iter().enumerate();
+            let mut expected = due.next();
+            for (at, result) in results {
+                early.insert(at, result);
+                while let Some((at, item)) = expected {
+                    let Some(result) = early.remove(&at) else {
+                        break;
+                    };
+                    take(item, result)?;
+                    expected = due.next();
+                }
+            }
+            // The workers are done, or one of them panicked.
+            working
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            Ok(())
+        })
     }
 
     /// `map_ordered` with a state each worker makes with `init` and lends to
@@ -193,6 +257,18 @@ impl Engine {
     pub fn md5_files<P: AsRef<Path> + Sync>(&self, paths: &[P]) -> Vec<Option<String>> {
         self.map_ordered(paths, |path| md5_file(path.as_ref()))
     }
+
+    /// Each file's md5, confined beneath `root` via `checkout_read`.
+    pub fn md5_files_in_root<P: AsRef<Path> + Sync>(
+        &self,
+        root: &Path,
+        paths: &[P],
+        allow_in_root_symlinks: bool,
+    ) -> Vec<Option<String>> {
+        self.map_ordered(paths, |path| {
+            md5_file_in_root(root, path.as_ref(), allow_in_root_symlinks)
+        })
+    }
 }
 
 /// `bytes`' md5 as lowercase hex, as `md5_file` gives a file's.
@@ -200,9 +276,7 @@ pub(crate) fn md5_bytes(bytes: &[u8]) -> String {
     hex(&Md5::digest(bytes))
 }
 
-/// `path`'s md5 as lowercase hex, or `None` when it cannot be read whole.
-pub fn md5_file(path: &Path) -> Option<String> {
-    let mut file = File::open(path).ok()?;
+fn md5_open_file(mut file: File) -> Option<String> {
     let mut hasher = Md5::new();
     let mut chunk = vec![0u8; READ_CHUNK];
     loop {
@@ -214,6 +288,22 @@ pub fn md5_file(path: &Path) -> Option<String> {
         }
     }
     Some(hex(&hasher.finalize()))
+}
+
+/// `path`'s md5 as lowercase hex, opened safely beneath `root`.
+pub(crate) fn md5_file_in_root(
+    root: &Path,
+    path: &Path,
+    allow_in_root_symlinks: bool,
+) -> Option<String> {
+    let file = checkout_read::open_checkout_file(root, path, allow_in_root_symlinks).ok()?;
+    md5_open_file(file)
+}
+
+/// `path`'s md5 as lowercase hex, or `None` when it cannot be read whole.
+pub fn md5_file(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    md5_open_file(file)
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -1,0 +1,38 @@
+definition	demo.app.A	{"label":"Class"}
+definition	demo.app.B	{"label":"Class"}
+definition	demo.lib.gone.a.Base	{"label":"Class"}
+definition	demo.lib.gone.b.Shape	{"label":"Class"}
+definition	demo.zlib.gone.b.Shape	{"label":"Class"}
+imports	demo.app	{"Base":"demo.gone.a.Base","Shape":"demo.gone.b.Shape"}
+inherits	demo.app.A	["demo.gone.a.Base"]
+inherits	demo.app.B	["demo.zlib.gone.b.Shape"]
+js_export	demo.zlib.gone.b	{"binding":"demo.zlib.gone.b.Shape","kind":"local","name":"Shape"}
+module	demo.app	{"language":"typescript","path":"app.ts"}
+module	demo.lib.gone.a	{"language":"python","path":"lib/gone/a.py"}
+module	demo.lib.gone.b	{"language":"python","path":"lib/gone/b.py"}
+module	demo.zlib.gone.b	{"language":"typescript","path":"zlib/gone/b.ts"}
+py_runtime	demo.lib.gone.a	{"paths":[[["Base",null]]]}
+py_runtime	demo.lib.gone.b	{"paths":[[["Shape",null]]]}
+simple_name	A	["demo.app.A"]
+simple_name	B	["demo.app.B"]
+simple_name	Base	["demo.lib.gone.a.Base"]
+simple_name	Shape	["demo.lib.gone.b.Shape","demo.zlib.gone.b.Shape"]
+E	CONTAINS_MODULE	Folder	"<root>/lib/gone"	Module	"demo.lib.gone.a"	{}
+E	CONTAINS_MODULE	Folder	"<root>/lib/gone"	Module	"demo.lib.gone.b"	{}
+E	CONTAINS_MODULE	Folder	"<root>/zlib/gone"	Module	"demo.zlib.gone.b"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.app"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.A"	{}
+E	DEFINES	Module	"demo.app"	Class	"demo.app.B"	{}
+E	DEFINES	Module	"demo.lib.gone.a"	Class	"demo.lib.gone.a.Base"	{}
+E	DEFINES	Module	"demo.lib.gone.b"	Class	"demo.lib.gone.b.Shape"	{}
+E	DEFINES	Module	"demo.zlib.gone.b"	Class	"demo.zlib.gone.b.Shape"	{}
+E	INHERITS	Class	"demo.app.B"	Class	"demo.zlib.gone.b.Shape"	{"base_index":0,"col":16,"end_col":21,"end_line":4,"line":4}
+N	Class	"demo.app.A"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:4a67e019524b10129115e0a67548ab6691d8aa429b148cf9f41c8bab832ec48b","decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"A","path":"app.ts","start_col":0,"start_line":3}
+N	Class	"demo.app.B"	{"absolute_path":"<root>/app.ts","anchor_hash":"ah1:d68708d9906a941011571fde2eafd5c53ef7b1a7940b4930bcd34be0828f07d0","decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"B","path":"app.ts","start_col":0,"start_line":4}
+N	Class	"demo.lib.gone.a.Base"	{"absolute_path":"<root>/lib/gone/a.py","anchor_hash":"ah1:b53185fc65576c0154b7b12822f9f2a590e02dd8bc8fc0697f03012b4237a36f","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Base","path":"lib/gone/a.py","start_col":0,"start_line":1}
+N	Class	"demo.lib.gone.b.Shape"	{"absolute_path":"<root>/lib/gone/b.py","anchor_hash":"ah1:ba09c21f4a8511ce870172ef3eb201c619ad2d23ec462f86e563da401af96473","decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"Shape","path":"lib/gone/b.py","start_col":0,"start_line":1}
+N	Class	"demo.zlib.gone.b.Shape"	{"absolute_path":"<root>/zlib/gone/b.ts","anchor_hash":"ah1:971e81a50179e94388a25e8f3c17431cf2372eb332dca1b24c4cbb8d7fecf694","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Shape","path":"zlib/gone/b.ts","start_col":7,"start_line":1}
+N	Module	"demo.app"	{"absolute_path":"<root>/app.ts","flow_covered":true,"interface_fingerprint":"1aa6c64b8f4abb033a7974b27d14ca0ae1c53ded1e5bfd7d6f4823719742a1ae","name":"app.ts","path":"app.ts","unresolved_references":["Base","demo.gone.a.Base","demo.gone.b.Shape"],"unresolved_specifiers":["./gone/a","./gone/b"]}
+N	Module	"demo.lib.gone.a"	{"absolute_path":"<root>/lib/gone/a.py","flow_covered":true,"interface_fingerprint":"67906e686731242b9b4da4703bae8688ffd94de1d6917353a18bc061337e5dab","name":"a.py","path":"lib/gone/a.py","unresolved_references":[]}
+N	Module	"demo.lib.gone.b"	{"absolute_path":"<root>/lib/gone/b.py","flow_covered":true,"interface_fingerprint":"0f88d105816b700ca1dff7558a511905fadf04b905341135999b1315ff3b86f7","name":"b.py","path":"lib/gone/b.py","unresolved_references":[]}
+N	Module	"demo.zlib.gone.b"	{"absolute_path":"<root>/zlib/gone/b.ts","flow_covered":true,"interface_fingerprint":"a867b1fe442ecd0a5997161112e02751b4d47af44ef3bcf4260bf48a2ade8765","name":"b.ts","path":"zlib/gone/b.ts","unresolved_references":[],"unresolved_specifiers":[]}

@@ -270,6 +270,33 @@ def test_a_class_its_module_binds_when_asked_is_listed(path: str, member: str) -
     assert not external_class_may_bind(path, "of_its_own")
 
 
+def test_a_class_is_listed_as_it_was_before_a_later_module_changed_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `tkinter.tix` adds a base to `tkinter.Widget` when it is imported, and
+    # 155 classes of 3.12's library had its members (CodeRabbit, PR #4422).
+    (tmp_path / "shapes_home.py").write_text(
+        "class Plain: pass\nclass Widget(Plain): pass\n", encoding="utf-8"
+    )
+    (tmp_path / "shapes_tix.py").write_text(
+        "import shapes_home\n"
+        "class Form:\n    def check(self): pass\n"
+        "shapes_home.Widget.__bases__ += (Form,)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(tmp_path)
+    homes = {"shapes_home", "shapes_tix"}
+    monkeypatch.setattr(generator, "_library_modules", lambda: set(homes))
+    try:
+        classes = generator.dump()["classes"]
+    finally:
+        for name in homes:
+            sys.modules.pop(name, None)
+
+    assert classes["shapes_home.Widget"]["bases"] == ["shapes_home.Plain"]
+    assert classes["shapes_tix.Form"]["names"] == ["check"]
+
+
 def test_no_package_without_classes_is_imported(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

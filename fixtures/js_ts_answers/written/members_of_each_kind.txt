@@ -1,0 +1,102 @@
+definition	demo.m.Box	{"label":"Class"}
+definition	demo.m.Box.constructor	{"label":"Method"}
+definition	demo.m.Box.grow	{"label":"Method"}
+definition	demo.m.Color	{"label":"Enum"}
+definition	demo.m.Shape	{"label":"Interface"}
+definition	demo.m.make	{"label":"Function"}
+definition	demo.m.make.inner	{"label":"Function"}
+definition	demo.p.Animal	{"label":"Function"}
+definition	demo.p.Animal.speak	{"label":"Function"}
+definition	demo.p.Dog	{"label":"Function"}
+definition	demo.p.iife_func_4_18	{"label":"Function"}
+inherits	demo.p.Dog	["demo.p.Animal"]
+js_export	demo.m	{"binding":"demo.m.Box","kind":"local","name":"Box"}
+js_export	demo.m	{"binding":"demo.m.Color","kind":"local","name":"Color"}
+js_export	demo.m	{"binding":"demo.m.FIRST","kind":"local","name":"FIRST"}
+js_export	demo.m	{"binding":"demo.m.Shape","kind":"local","name":"Shape"}
+js_export	demo.m	{"binding":"demo.m.make","kind":"local","name":"make"}
+module	demo.m	{"language":"typescript","path":"m.ts"}
+module	demo.p	{"language":"javascript","path":"p.js"}
+simple_name	Animal	["demo.p.Animal"]
+simple_name	Box	["demo.m.Box"]
+simple_name	Color	["demo.m.Color"]
+simple_name	Dog	["demo.p.Dog"]
+simple_name	Shape	["demo.m.Shape"]
+simple_name	constructor	["demo.m.Box.constructor"]
+simple_name	grow	["demo.m.Box.grow"]
+simple_name	iife_func_4_18	["demo.p.iife_func_4_18"]
+simple_name	inner	["demo.m.make.inner"]
+simple_name	make	["demo.m.make"]
+simple_name	speak	["demo.p.Animal.speak"]
+E	CALLS	Function	"demo.m.make"	Function	"demo.m.make.inner"	{"arg_count":1,"col":9,"end_col":17,"end_line":11,"kwarg_names":[],"line":11,"resolution":"exact"}
+E	CALLS	Function	"demo.p.Dog"	Function	"demo.p.Animal"	{"arg_count":2,"col":28,"end_col":44,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Module	"demo.m"	Method	"demo.m.Box.constructor"	{"arg_count":1,"col":28,"end_col":38,"end_line":14,"kwarg_names":[],"line":14,"resolution":"exact"}
+E	CALLS	Module	"demo.p"	Function	"demo.p.iife_func_4_18"	{"arg_count":0,"col":17,"end_col":48,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Module	"demo.p"	Function	"demo.p.iife_func_4_18"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.m"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.p"	{}
+E	DEFINES	Function	"demo.m.make"	Function	"demo.m.make.inner"	{}
+E	DEFINES	Function	"demo.p.Animal"	Function	"demo.p.Animal.speak"	{}
+E	DEFINES	Module	"demo.m"	Class	"demo.m.Box"	{}
+E	DEFINES	Module	"demo.m"	Enum	"demo.m.Color"	{}
+E	DEFINES	Module	"demo.m"	Function	"demo.m.make"	{}
+E	DEFINES	Module	"demo.m"	Interface	"demo.m.Shape"	{}
+E	DEFINES	Module	"demo.p"	Function	"demo.p.Animal"	{}
+E	DEFINES	Module	"demo.p"	Function	"demo.p.Dog"	{}
+E	DEFINES	Module	"demo.p"	Function	"demo.p.iife_func_4_18"	{}
+E	DEFINES_CONSTANT	Module	"demo.m"	Constant	"demo.m.FIRST"	{}
+E	DEFINES_METHOD	Class	"demo.m.Box"	Method	"demo.m.Box.constructor"	{}
+E	DEFINES_METHOD	Class	"demo.m.Box"	Method	"demo.m.Box.grow"	{}
+E	HAS_FIELD	Class	"demo.m.Box"	Field	"demo.m.Box.area"	{}
+E	HAS_FIELD	Class	"demo.m.Box"	Field	"demo.m.Box.count"	{}
+E	HAS_FIELD	Class	"demo.m.Box"	Field	"demo.m.Box.h"	{}
+E	HAS_FIELD	Class	"demo.m.Box"	Field	"demo.m.Box.w"	{}
+E	HAS_FIELD	Interface	"demo.m.Shape"	Field	"demo.m.Shape.area"	{}
+E	HAS_FIELD	Interface	"demo.m.Shape"	Field	"demo.m.Shape.name"	{}
+E	HAS_PARAMETER	Function	"demo.m.make"	Parameter	"demo.m.make.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.m.make.inner"	Parameter	"demo.m.make.inner.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.Animal"	Parameter	"demo.p.Animal.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.p.Dog"	Parameter	"demo.p.Dog.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.m.Box.constructor"	Parameter	"demo.m.Box.constructor.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.m.Box.constructor"	Parameter	"demo.m.Box.constructor.1"	{"index":1}
+E	HAS_PARAMETER	Method	"demo.m.Box.grow"	Parameter	"demo.m.Box.grow.0"	{"index":0}
+E	HAS_PARAMETER	Method	"demo.m.Box.grow"	Parameter	"demo.m.Box.grow.1"	{"index":1}
+E	HAS_VARIANT	Enum	"demo.m.Color"	EnumVariant	"demo.m.Color.Green"	{"index":1}
+E	HAS_VARIANT	Enum	"demo.m.Color"	EnumVariant	"demo.m.Color.Red"	{"index":0}
+E	IMPLEMENTS	Class	"demo.m.Box"	Interface	"demo.m.Shape"	{"col":28,"end_col":33,"end_line":3,"line":3}
+E	INHERITS	Function	"demo.p.Dog"	Function	"demo.p.Animal"	{"base_index":0,"col":30,"end_col":36,"end_line":4,"line":4}
+E	INSTANTIATES	Module	"demo.m"	Class	"demo.m.Box"	{"arg_count":1,"col":28,"end_col":38,"end_line":14,"kwarg_names":[],"line":14,"resolution":"exact"}
+E	OF_TYPE	Constant	"demo.m.FIRST"	Interface	"demo.m.Shape"	{}
+E	REFERENCES	Module	"demo.p"	Function	"demo.p.Animal.speak"	{"col":25,"end_col":57,"end_line":2,"line":2,"resolution":"exact"}
+E	REFERENCES	Module	"demo.p"	Function	"demo.p.Dog"	{"col":39,"end_col":42,"end_line":5,"line":5,"resolution":"exact"}
+E	RETURNS	Method	"demo.m.Box.grow"	Class	"demo.m.Box"	{"col":39,"end_col":42,"end_line":7,"line":7}
+N	Class	"demo.m.Box"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:decf97df22c35237193ffa90395a28c0e7dec15a26666c8b4dc95b714061dfc3","decorators":[],"end_line":8,"is_exported":true,"modifiers":["export","implements"],"name":"Box","path":"m.ts","start_col":7,"start_line":3}
+N	Constant	"demo.m.FIRST"	{"absolute_path":"<root>/m.ts","docstring":"The first.","name":"FIRST","path":"m.ts","start_col":13,"start_line":14,"type_name":"Shape","value":"new Box(1)"}
+N	Enum	"demo.m.Color"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:e3316d5d03750aba1e39d4bd276c9688e9bc61818637edc9af8f6dc670c1572a","decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"Color","path":"m.ts","start_col":7,"start_line":1}
+N	EnumVariant	"demo.m.Color.Green"	{"absolute_path":"<root>/m.ts","index":1,"name":"Green","path":"m.ts","start_col":25,"start_line":1,"value":"3"}
+N	EnumVariant	"demo.m.Color.Red"	{"absolute_path":"<root>/m.ts","index":0,"name":"Red","path":"m.ts","start_col":20,"start_line":1}
+N	Field	"demo.m.Box.area"	{"absolute_path":"<root>/m.ts","is_static":false,"modifiers":[],"name":"area","path":"m.ts","start_col":2,"start_line":4}
+N	Field	"demo.m.Box.count"	{"absolute_path":"<root>/m.ts","is_static":true,"modifiers":["static"],"name":"count","path":"m.ts","start_col":9,"start_line":5}
+N	Field	"demo.m.Box.h"	{"absolute_path":"<root>/m.ts","is_static":false,"modifiers":["private"],"name":"h","path":"m.ts","start_col":40,"start_line":6}
+N	Field	"demo.m.Box.w"	{"absolute_path":"<root>/m.ts","is_static":false,"modifiers":["public"],"name":"w","path":"m.ts","start_col":21,"start_line":6,"type_name":"number"}
+N	Field	"demo.m.Shape.area"	{"absolute_path":"<root>/m.ts","is_static":false,"modifiers":[],"name":"area","path":"m.ts","start_col":25,"start_line":2,"type_name":"number"}
+N	Field	"demo.m.Shape.name"	{"absolute_path":"<root>/m.ts","is_static":false,"modifiers":[],"name":"name","path":"m.ts","start_col":39,"start_line":2,"type_name":"string"}
+N	Function	"demo.m.make"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:e23cdb507900161f4bcb3731fd5c7b860dbbf4381a062cf4721e211e1279df7f","ast_branch_fingerprints":["8e047208692b2ba5","de7d4d8e234d745e"],"ast_fingerprint":"0ae5b8abb50a1589","ast_fingerprint_nodes":20,"decorators":[],"end_line":12,"is_exported":true,"modifiers":["export"],"name":"make","name_start_col":16,"name_start_line":9,"param_types":["string","{ b: number }"],"path":"m.ts","positional_params":["a","{ b }?"],"start_col":7,"start_line":9}
+N	Function	"demo.m.make.inner"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:2dc29ad9ef9b7aa2d41ec604697deef9f26a9e7f4d24e0cc98fa98cf15397abf","ast_branch_fingerprints":[],"ast_fingerprint":"c69ff498870d363e","ast_fingerprint_nodes":1,"decorators":[],"end_line":10,"is_exported":false,"modifiers":[],"name":"inner","name_start_col":16,"name_start_line":10,"param_types":["number"],"path":"m.ts","positional_params":["x"],"start_col":16,"start_line":10}
+N	Function	"demo.p.Animal"	{"absolute_path":"<root>/p.js","anchor_hash":"ah1:ec68c9289053f2fb53d1d1f633de03a7922f5d6d37021c057f392e41dfb1d8c6","ast_branch_fingerprints":["f953d90d98e935e3"],"ast_fingerprint":"db1a0406a32a1a31","ast_fingerprint_nodes":8,"decorators":[],"end_line":1,"is_exported":false,"modifiers":[],"name":"Animal","name_start_col":9,"name_start_line":1,"param_types":[""],"path":"p.js","positional_params":["name"],"start_col":0,"start_line":1}
+N	Function	"demo.p.Animal.speak"	{"absolute_path":"<root>/p.js","anchor_hash":"ah1:3e36e0227361c318bf13f52401482acb1f57608b6b420165fdf1724bb2ea0eae","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"speak","name_start_col":25,"name_start_line":2,"path":"p.js","positional_params":["loud"],"start_col":25,"start_line":2}
+N	Function	"demo.p.Dog"	{"absolute_path":"<root>/p.js","anchor_hash":"ah1:39c3093587c78902133e00c5a0c99201aa6a3d09a9e2fc7b037f8d26039be2ca","ast_branch_fingerprints":["40261da5736cba29"],"ast_fingerprint":"27e234533c8817e2","ast_fingerprint_nodes":9,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"Dog","name_start_col":9,"name_start_line":3,"param_types":[""],"path":"p.js","positional_params":["name"],"start_col":0,"start_line":3}
+N	Function	"demo.p.iife_func_4_18"	{"absolute_path":"<root>/p.js","anchor_hash":"ah1:c4ff62ee35ef717cdaa35f089540f393135681d665aaae66fb511b30d79e33d2","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"iife_func_4_18","name_start_col":18,"name_start_line":5,"param_types":[],"path":"p.js","positional_params":[],"start_col":18,"start_line":5}
+N	Interface	"demo.m.Shape"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:88adb7edb4d95251d39d7059420c091e95a8ce68979a6a8b0ac9375c48cd150c","decorators":[],"end_line":2,"is_exported":true,"modifiers":["export"],"name":"Shape","path":"m.ts","start_col":7,"start_line":2}
+N	Method	"demo.m.Box.constructor"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:ca672786e0293099782d0e58c607447dacd8286d700211fd39c21e7af3f0c349","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":6,"is_exported":true,"modifiers":["public","private"],"name":"constructor","name_start_col":2,"name_start_line":6,"param_types":["number",""],"path":"m.ts","positional_params":["w","h?"],"start_col":2,"start_line":6}
+N	Method	"demo.m.Box.grow"	{"absolute_path":"<root>/m.ts","anchor_hash":"ah1:105abb61141ae51cdd20337cf9893fcc22f2d4aed2d4a3d1672bc87fbbb419ab","ast_branch_fingerprints":[],"ast_fingerprint":"0a5a8b1cd10c7060","ast_fingerprint_nodes":4,"decorators":[],"end_line":7,"is_exported":true,"modifiers":[],"name":"grow","name_start_col":2,"name_start_line":7,"param_types":["number","number[]"],"path":"m.ts","positional_params":["by","...rest"],"return_type":"Box","start_col":2,"start_line":7}
+N	Module	"demo.m"	{"absolute_path":"<root>/m.ts","flow_covered":true,"interface_fingerprint":"eb6928213be683b76bf102f9d80b19bbc90653e0971fb7f169a1f9a09ccc3d30","name":"m.ts","path":"m.ts","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.p"	{"absolute_path":"<root>/p.js","flow_covered":true,"interface_fingerprint":"1ac28f196183345a106ac63b861db41fe015b7686c080a295631f92a939843b5","name":"p.js","path":"p.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.m.Box.constructor.0"	{"absolute_path":"<root>/m.ts","has_default":false,"index":0,"is_variadic":false,"name":"w","path":"m.ts","start_col":21,"start_line":6,"type_name":"number"}
+N	Parameter	"demo.m.Box.constructor.1"	{"absolute_path":"<root>/m.ts","has_default":true,"index":1,"is_variadic":false,"name":"h","path":"m.ts","start_col":40,"start_line":6}
+N	Parameter	"demo.m.Box.grow.0"	{"absolute_path":"<root>/m.ts","has_default":false,"index":0,"is_variadic":false,"name":"by","path":"m.ts","start_col":7,"start_line":7,"type_name":"number"}
+N	Parameter	"demo.m.Box.grow.1"	{"absolute_path":"<root>/m.ts","has_default":false,"index":1,"is_variadic":true,"name":"rest","path":"m.ts","start_col":22,"start_line":7,"type_name":"number[]"}
+N	Parameter	"demo.m.make.0"	{"absolute_path":"<root>/m.ts","has_default":false,"index":0,"is_variadic":false,"name":"a","path":"m.ts","start_col":21,"start_line":9,"type_name":"string"}
+N	Parameter	"demo.m.make.inner.0"	{"absolute_path":"<root>/m.ts","has_default":false,"index":0,"is_variadic":false,"name":"x","path":"m.ts","start_col":17,"start_line":10,"type_name":"number"}
+N	Parameter	"demo.p.Animal.0"	{"absolute_path":"<root>/p.js","has_default":false,"index":0,"is_variadic":false,"name":"name","path":"p.js","start_col":16,"start_line":1}
+N	Parameter	"demo.p.Dog.0"	{"absolute_path":"<root>/p.js","has_default":false,"index":0,"is_variadic":false,"name":"name","path":"p.js","start_col":13,"start_line":3}

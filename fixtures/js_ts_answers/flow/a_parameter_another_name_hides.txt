@@ -1,0 +1,96 @@
+definition	demo.a.block	{"label":"Function"}
+definition	demo.a.caught	{"label":"Function"}
+definition	demo.a.loop	{"label":"Function"}
+definition	demo.a.own	{"label":"Function"}
+definition	demo.a.own.run	{"label":"Function"}
+definition	demo.a.seen	{"label":"Function"}
+definition	demo.kit.Panel	{"label":"Class"}
+definition	demo.kit.Panel.open	{"label":"Method"}
+definition	demo.kit.Panel.size	{"label":"Method"}
+definition	demo.kit.apply	{"label":"Function"}
+definition	demo.kit.hide	{"label":"Function"}
+definition	demo.kit.show	{"label":"Function"}
+imports	demo.a	{"Panel":"demo.kit.Panel","apply":"demo.kit.apply","hide":"demo.kit.hide","show":"demo.kit.show"}
+js_export	demo.kit	{"binding":"demo.kit.Panel","kind":"local","name":"Panel"}
+js_export	demo.kit	{"binding":"demo.kit.apply","kind":"local","name":"apply"}
+js_export	demo.kit	{"binding":"demo.kit.hide","kind":"local","name":"hide"}
+js_export	demo.kit	{"binding":"demo.kit.show","kind":"local","name":"show"}
+module	demo.a	{"language":"javascript","path":"a.js"}
+module	demo.kit	{"language":"javascript","path":"kit.js"}
+simple_name	Panel	["demo.kit.Panel"]
+simple_name	apply	["demo.kit.apply"]
+simple_name	block	["demo.a.block"]
+simple_name	caught	["demo.a.caught"]
+simple_name	hide	["demo.kit.hide"]
+simple_name	loop	["demo.a.loop"]
+simple_name	open	["demo.kit.Panel.open"]
+simple_name	own	["demo.a.own"]
+simple_name	run	["demo.a.own.run"]
+simple_name	seen	["demo.a.seen"]
+simple_name	show	["demo.kit.show"]
+simple_name	size	["demo.kit.Panel.size"]
+E	CALLS	Function	"demo.a.block"	Function	"demo.kit.apply"	{"arg_count":1,"col":35,"end_col":44,"end_line":3,"kwarg_names":[],"line":3,"resolution":"exact"}
+E	CALLS	Function	"demo.a.caught"	Function	"demo.kit.apply"	{"arg_count":1,"col":42,"end_col":51,"end_line":5,"kwarg_names":[],"line":5,"resolution":"exact"}
+E	CALLS	Function	"demo.a.loop"	Function	"demo.kit.apply"	{"arg_count":1,"col":41,"end_col":50,"end_line":4,"kwarg_names":[],"line":4,"resolution":"exact"}
+E	CALLS	Function	"demo.a.own.run"	Function	"demo.kit.apply"	{"arg_count":1,"col":39,"end_col":48,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}
+E	CALLS	Function	"demo.a.seen"	Function	"demo.kit.apply"	{"arg_count":1,"col":36,"end_col":45,"end_line":6,"kwarg_names":[],"line":6,"resolution":"exact"}
+E	CALLS	Function	"demo.kit.apply"	Function	"demo.kit.hide"	{"col":28,"end_col":32,"end_line":4,"line":4,"resolution":"exact","via_param":"fn"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.block"	{"arg_count":1,"col":0,"end_col":11,"end_line":8,"kwarg_names":[],"line":8,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.caught"	{"arg_count":1,"col":0,"end_col":12,"end_line":10,"kwarg_names":[],"line":10,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.loop"	{"arg_count":1,"col":0,"end_col":10,"end_line":9,"kwarg_names":[],"line":9,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.own"	{"arg_count":1,"col":0,"end_col":9,"end_line":7,"kwarg_names":[],"line":7,"resolution":"exact"}
+E	CALLS	Module	"demo.a"	Function	"demo.a.seen"	{"arg_count":1,"col":0,"end_col":10,"end_line":11,"kwarg_names":[],"line":11,"resolution":"exact"}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}
+E	CONTAINS_MODULE	Project	"demo"	Module	"demo.kit"	{}
+E	DEFINES	Function	"demo.a.own"	Function	"demo.a.own.run"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.block"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.caught"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.loop"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.own"	{}
+E	DEFINES	Module	"demo.a"	Function	"demo.a.seen"	{}
+E	DEFINES	Module	"demo.kit"	Class	"demo.kit.Panel"	{}
+E	DEFINES	Module	"demo.kit"	Function	"demo.kit.apply"	{}
+E	DEFINES	Module	"demo.kit"	Function	"demo.kit.hide"	{}
+E	DEFINES	Module	"demo.kit"	Function	"demo.kit.show"	{}
+E	DEFINES_CONSTANT	Module	"demo.kit"	Constant	"demo.kit.hide"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Panel"	Method	"demo.kit.Panel.open"	{}
+E	DEFINES_METHOD	Class	"demo.kit.Panel"	Method	"demo.kit.Panel.size"	{}
+E	HAS_PARAMETER	Function	"demo.a.block"	Parameter	"demo.a.block.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.caught"	Parameter	"demo.a.caught.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.loop"	Parameter	"demo.a.loop.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.own"	Parameter	"demo.a.own.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.own.run"	Parameter	"demo.a.own.run.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.a.seen"	Parameter	"demo.a.seen.0"	{"index":0}
+E	HAS_PARAMETER	Function	"demo.kit.apply"	Parameter	"demo.kit.apply.0"	{"index":0}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"Panel","col":0,"end_col":49,"end_line":1,"imported_name":"Panel","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"apply","col":0,"end_col":49,"end_line":1,"imported_name":"apply","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"hide","col":0,"end_col":49,"end_line":1,"imported_name":"hide","line":1}
+E	IMPORTS	Module	"demo.a"	Module	"demo.kit"	{"alias":"show","col":0,"end_col":49,"end_line":1,"imported_name":"show","line":1}
+E	REFERENCES	Method	"demo.kit.Panel.size"	Function	"demo.kit.show"	{"col":51,"end_col":55,"end_line":3,"line":3,"resolution":"exact"}
+E	REFERENCES	Module	"demo.a"	Function	"demo.kit.hide"	{"col":5,"end_col":9,"end_line":11,"line":11,"resolution":"exact"}
+E	REFERENCES	Module	"demo.a"	Function	"demo.kit.show"	{"col":4,"end_col":8,"end_line":7,"line":7,"resolution":"exact"}
+E	REFERENCES	Module	"demo.a"	Function	"demo.kit.show"	{"col":5,"end_col":9,"end_line":9,"line":9,"resolution":"exact"}
+E	REFERENCES	Module	"demo.a"	Function	"demo.kit.show"	{"col":6,"end_col":10,"end_line":8,"line":8,"resolution":"exact"}
+E	REFERENCES	Module	"demo.a"	Function	"demo.kit.show"	{"col":7,"end_col":11,"end_line":10,"line":10,"resolution":"exact"}
+N	Class	"demo.kit.Panel"	{"absolute_path":"<root>/kit.js","anchor_hash":"ah1:50b6decacc0f514eae464d2e5346deb001798477a667e1c7ee1d2f573acce32b","decorators":[],"end_line":3,"is_exported":true,"modifiers":["export"],"name":"Panel","path":"kit.js","start_col":7,"start_line":3}
+N	Constant	"demo.kit.hide"	{"absolute_path":"<root>/kit.js","name":"hide","path":"kit.js","start_col":13,"start_line":2,"value":"() => {}"}
+N	Function	"demo.a.block"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:0554c70ecb7b7a16a25e9a4d19747d8ddcab00b2fc9e2e795f32a84c2634397e","ast_branch_fingerprints":["21368ffc9a95da5d","7a642ab9c8ae3be4","c4dfefe901f3dc23"],"ast_fingerprint":"240d91a1c2762400","ast_fingerprint_nodes":13,"decorators":[],"end_line":3,"is_exported":false,"modifiers":[],"name":"block","name_start_col":9,"name_start_line":3,"param_types":[""],"path":"a.js","positional_params":["cb"],"start_col":0,"start_line":3}
+N	Function	"demo.a.caught"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:b0f3c4d4baef1abb2fb4387905a4b97cbce282c2de1e70ac3494eec26ad54957","ast_branch_fingerprints":["21368ffc9a95da5d","3c31f8f97df104da"],"ast_fingerprint":"0caa76a72daf79c0","ast_fingerprint_nodes":13,"decorators":[],"end_line":5,"is_exported":false,"modifiers":[],"name":"caught","name_start_col":9,"name_start_line":5,"param_types":[""],"path":"a.js","positional_params":["cb"],"start_col":0,"start_line":5}
+N	Function	"demo.a.loop"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:4f52532a4f5cd356ecea2921d8b195f4dcc7ab14a61c1dcecf0220d3038bb86e","ast_branch_fingerprints":["792aebc57c4dd851"],"ast_fingerprint":"64bec093b373be2f","ast_fingerprint_nodes":12,"decorators":[],"end_line":4,"is_exported":false,"modifiers":[],"name":"loop","name_start_col":9,"name_start_line":4,"param_types":[""],"path":"a.js","positional_params":["cb"],"start_col":0,"start_line":4}
+N	Function	"demo.a.own"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:a243e9de6114a383754658355f559d8191a4061829b3833df899c6bbde7e08ea","ast_branch_fingerprints":["09f41872ecc8baf5"],"ast_fingerprint":"ba09d8fa642a92d2","ast_fingerprint_nodes":13,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"own","name_start_col":9,"name_start_line":2,"param_types":[""],"path":"a.js","positional_params":["cb"],"start_col":0,"start_line":2}
+N	Function	"demo.a.own.run"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:66d3c599b0cbc8ce35ad4f228c680f5f94874849e1525ec3ba846a1881d18ed9","ast_branch_fingerprints":[],"ast_fingerprint":"43d60c8acdda32fa","ast_fingerprint_nodes":4,"decorators":[],"end_line":2,"is_exported":false,"modifiers":[],"name":"run","name_start_col":31,"name_start_line":2,"param_types":[""],"path":"a.js","positional_params":["cb"],"start_col":31,"start_line":2}
+N	Function	"demo.a.seen"	{"absolute_path":"<root>/a.js","anchor_hash":"ah1:44de551239560aea7cc6c7aadf23567582f1e411c455a853c40476dc6f7f0a20","ast_branch_fingerprints":["21368ffc9a95da5d","99dfef404e4e79d6","c4dfefe901f3dc23"],"ast_fingerprint":"6e05238f00b677d3","ast_fingerprint_nodes":13,"decorators":[],"end_line":6,"is_exported":false,"modifiers":[],"name":"seen","name_start_col":9,"name_start_line":6,"param_types":[""],"path":"a.js","positional_params":["cb"],"start_col":0,"start_line":6}
+N	Function	"demo.kit.apply"	{"absolute_path":"<root>/kit.js","anchor_hash":"ah1:132b5691dfd8a77e9e0b95550f6e1eff9f8ba0a7e776aa0cbbf341b0f2fcb1d8","ast_branch_fingerprints":[],"ast_fingerprint":"ae499ef43e340231","ast_fingerprint_nodes":5,"decorators":[],"end_line":4,"is_exported":true,"modifiers":["export"],"name":"apply","name_start_col":16,"name_start_line":4,"param_types":[""],"path":"kit.js","positional_params":["fn"],"start_col":7,"start_line":4}
+N	Function	"demo.kit.hide"	{"absolute_path":"<root>/kit.js","anchor_hash":"ah1:b6d30532a7e1ef3e0a7eae5b01bbb08c5877859eaed7838d26807564f89d3d4c","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":2,"is_exported":true,"modifiers":[],"name":"hide","name_start_col":20,"name_start_line":2,"param_types":[],"path":"kit.js","positional_params":[],"start_col":20,"start_line":2}
+N	Function	"demo.kit.show"	{"absolute_path":"<root>/kit.js","anchor_hash":"ah1:accc16d7daefdc7547503b078d7b83e4a85d019b0bacdb6f50f0ff109f27c2e9","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":1,"is_exported":true,"modifiers":["export"],"name":"show","name_start_col":16,"name_start_line":1,"param_types":[],"path":"kit.js","positional_params":[],"start_col":7,"start_line":1}
+N	Method	"demo.kit.Panel.open"	{"absolute_path":"<root>/kit.js","anchor_hash":"ah1:fb6f488cced9543df546aa4c015aee638647595a687f19b96e2aee564a9b49f7","ast_branch_fingerprints":[],"ast_fingerprint":"c73c00149d164b71","ast_fingerprint_nodes":1,"decorators":[],"end_line":3,"is_exported":true,"modifiers":[],"name":"open","name_start_col":21,"name_start_line":3,"param_types":[],"path":"kit.js","positional_params":[],"start_col":21,"start_line":3}
+N	Method	"demo.kit.Panel.size"	{"absolute_path":"<root>/kit.js","anchor_hash":"ah1:3b2a3aecf65b3123956ce65060630fd21e3de13da9571f8d4ce9392aaf5b2d41","ast_branch_fingerprints":[],"ast_fingerprint":"6fc2727835420d76","ast_fingerprint_nodes":4,"decorators":[],"end_line":3,"is_exported":true,"is_property":true,"modifiers":["get"],"name":"size","name_start_col":35,"name_start_line":3,"param_types":[],"path":"kit.js","positional_params":[],"start_col":31,"start_line":3}
+N	Module	"demo.a"	{"absolute_path":"<root>/a.js","flow_covered":true,"interface_fingerprint":"79823652c17426df67d1ef0402d9cf4849c64d8e29eb1bbfadb75659fe1ade6c","name":"a.js","path":"a.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Module	"demo.kit"	{"absolute_path":"<root>/kit.js","flow_covered":true,"interface_fingerprint":"856ef36708d6e2963f377347ea040974e0778d264de93543ddb33caa783dfc46","name":"kit.js","path":"kit.js","unresolved_references":[],"unresolved_specifiers":[]}
+N	Parameter	"demo.a.block.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"cb","path":"a.js","start_col":15,"start_line":3}
+N	Parameter	"demo.a.caught.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"cb","path":"a.js","start_col":16,"start_line":5}
+N	Parameter	"demo.a.loop.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"cb","path":"a.js","start_col":14,"start_line":4}
+N	Parameter	"demo.a.own.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"cb","path":"a.js","start_col":13,"start_line":2}
+N	Parameter	"demo.a.own.run.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"cb","path":"a.js","start_col":32,"start_line":2}
+N	Parameter	"demo.a.seen.0"	{"absolute_path":"<root>/a.js","has_default":false,"index":0,"is_variadic":false,"name":"cb","path":"a.js","start_col":14,"start_line":6}
+N	Parameter	"demo.kit.apply.0"	{"absolute_path":"<root>/kit.js","has_default":false,"index":0,"is_variadic":false,"name":"fn","path":"kit.js","start_col":22,"start_line":4}

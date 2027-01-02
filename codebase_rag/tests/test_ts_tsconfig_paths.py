@@ -6,10 +6,10 @@ from unittest.mock import patch
 import pytest
 
 from codebase_rag import constants as cs
+from codebase_rag import js_ts_engine
 from codebase_rag.editing import import_paths
 from codebase_rag.editing.import_paths import ScriptConfigs
 from codebase_rag.parser_loader import load_parsers
-from codebase_rag.parsers.import_processor import ImportProcessor
 from codebase_rag.parsers.js_configs import load_tsconfig_index, tsconfig_inputs
 from codebase_rag.tests.conftest import entry_denied, needs_binding_permissions
 from codebase_rag.tests.test_symlink_policy import _make_undecodable
@@ -193,11 +193,11 @@ def test_an_alias_to_a_file_that_is_not_utf8_names_no_module(tmp_path: Path) -> 
         '{"compilerOptions": {"paths": {"@admin": ["./src/admin\\udcff.ts"]}}}',
         encoding="utf-8",
     )
-    processor = ImportProcessor(
-        repo_path=tmp_path, project_name="proj", ingestor=None, function_registry=None
-    )
+    asked = [("app.ts", "@admin", False)]
 
-    assert processor._js_bare_module_rel("@admin", "proj.app", require=False) is None
+    (answer,) = js_ts_engine.js_ts_resolve(tmp_path, "proj", asked).answers
+
+    assert not answer.module_qn.startswith("proj.")
 
 
 def _write_configs(root: Path, configs: dict[str, dict[str, JsonValue]]) -> None:
