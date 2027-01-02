@@ -97035,6 +97035,7 @@ replaced_by = ["codebase_rag/tests/test_python_engine_fold.py::TestTheRunsThatFo
 reason = "Checked that Python's own re-ingest drops the fold of the run before it. The engine re-ingests now: the replacement checks that it folds the tree as edited."
 pull_request = 4472
 
+[[removed]]
 test = "codebase_rag/tests/test_engine_merge.py::TestNaming::test_a_later_claim_takes_its_last_suffix_over_what_holds_that_name"
 replaced_by = ["codebase_rag/tests/test_engine_merge.py::TestNaming::test_a_later_claim_takes_its_last_suffix_until_the_name_is_free"]
 reason = "Checked that a file told apart by its extension takes a name another file holds, which put two files into one module. The renamed test checks that each keeps a name of its own."
