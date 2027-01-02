@@ -401,14 +401,18 @@ fn a_later_claim_appends_its_last_suffix() {
 }
 
 #[test]
-fn a_suffixed_claim_overwrites_what_holds_that_name_as_python_s_map_does() {
+fn a_claim_takes_its_suffix_again_until_the_name_is_free() {
     // `d.x.h.c` claims `proj.d.x.h` first; `d/x.h` loses `proj.d.x` to
-    // `d/x.c` and is suffixed to `proj.d.x.h`, which is not asked again.
-    let scratch = tree("merge-overwrite", &["d.x.h.c", "d/x.c", "d/x.h"]);
+    // `d/x.c`, and the name its suffix makes is taken too.
+    let scratch = tree("merge-again", &["d.x.h.c", "d/x.c", "d/x.h"]);
 
     assert_eq!(
         names(&scratch.0),
-        expected(&[("d/x.c", "proj.d.x"), ("d/x.h", "proj.d.x.h")])
+        expected(&[
+            ("d.x.h.c", "proj.d.x.h"),
+            ("d/x.c", "proj.d.x"),
+            ("d/x.h", "proj.d.x.h.h"),
+        ])
     );
 }
 

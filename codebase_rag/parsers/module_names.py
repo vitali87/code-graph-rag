@@ -86,11 +86,13 @@ def disambiguate_module_qn(
     # foo.cpp) strip to the same module qn. Append the extension to the
     # later one so their module nodes and all derived class/method qns stay
     # distinct instead of colliding under the qualified_name constraint.
-    existing = claimed.get(module_qn)
-    if existing is None or existing == file_path:
-        return module_qn
+    # A name told apart so may be taken as well (`a.py.py` holds `proj.a.py`
+    # when `a/__init__.py` comes to it beside `a.py`), so the extension goes on
+    # until the name is free.
     own = file_path.suffix.lstrip(cs.SEPARATOR_DOT) or cs.SCRIPT_MODULE_SEGMENT
-    return f"{module_qn}{cs.SEPARATOR_DOT}{own}"
+    while claimed.get(module_qn, file_path) != file_path:
+        module_qn = f"{module_qn}{cs.SEPARATOR_DOT}{own}"
+    return module_qn
 
 
 def build_module_qn_map(

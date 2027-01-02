@@ -250,6 +250,18 @@ fn else_of(node: Tree<'_>) -> Option<Tree<'_>> {
         .child_by_field_name(py::FIELD_BODY)
 }
 
+/// What the escape `spelled` writes, where that is a character of `__all__`, or
+/// none, as a line end behind a backslash does (`cs.PY_DUNDER_ALL_ESCAPES`).
+fn escaped(spelled: &str) -> Option<&'static str> {
+    match spelled.to_lowercase().as_str() {
+        r"\x5f" | r"\u005f" | r"\u0000005f" | r"\137" | r"\n{low line}" => Some("_"),
+        r"\x61" | r"\u0061" | r"\u00000061" | r"\141" | r"\n{latin small letter a}" => Some("a"),
+        r"\x6c" | r"\u006c" | r"\u0000006c" | r"\154" | r"\n{latin small letter l}" => Some("l"),
+        "\\\n" | "\\\r\n" | "\\\r" => Some(""),
+        _ => None,
+    }
+}
+
 /// Whether `_Lowering.statements` has a method for the kind.
 fn is_statement(kind: &str) -> bool {
     STATEMENTS.contains(&kind)
@@ -458,7 +470,7 @@ impl<'t> Lowering<'t> {
                 py::STRING_START if self.text(Some(child)).contains(BYTES_PREFIXES) => {
                     return false;
                 }
-                py::STRING_CONTENT => held.push_str(&self.text(Some(child))),
+                py::STRING_CONTENT => self.all_in(child, &mut held),
                 py::INTERPOLATION => {
                     if held == DUNDER_ALL {
                         // `{name=}` writes the name into the text before it.
@@ -470,6 +482,23 @@ impl<'t> Lowering<'t> {
             }
         }
         held == DUNDER_ALL
+    }
+
+    /// `_all_in`: what a piece of a string holds, with the escapes that write
+    /// a character of `__all__` read, added to `held`.
+    fn all_in(&self, content: Tree<'t>, held: &mut String) {
+        let mut past = content.start_byte();
+        for escape in named_children(content) {
+            let spelled = self.text(Some(escape));
+            held.push_str(&String::from_utf8_lossy(
+                &self.source[past..escape.start_byte()],
+            ));
+            held.push_str(escaped(&spelled).unwrap_or(&spelled));
+            past = escape.end_byte();
+        }
+        held.push_str(&String::from_utf8_lossy(
+            &self.source[past..content.end_byte()],
+        ));
     }
 
     /// What an assignment, a loop, a `with` or a `del` binds or deletes, and

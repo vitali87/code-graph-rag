@@ -97022,3 +97022,15 @@ test = "rust/cgr_graph_rs/src/engine/py/fold/tests.rs::a_file_of_another_languag
 replaced_by = ["rust/cgr_graph_rs/src/engine/py/fold/tests.rs::a_file_of_another_language_claims_a_module_and_a_notebook_is_read_as_one"]
 reason = "The engine reads notebooks now. The renamed test checks the same claims, and that the notebook's own definitions are registered."
 pull_request = 4453
+
+[[removed]]
+test = "codebase_rag/tests/test_engine_merge.py::TestNaming::test_a_later_claim_takes_its_last_suffix_over_what_holds_that_name"
+replaced_by = ["codebase_rag/tests/test_engine_merge.py::TestNaming::test_a_later_claim_takes_its_last_suffix_until_the_name_is_free"]
+reason = "Checked that a file told apart by its extension takes a name another file holds, which put two files into one module. The renamed test checks that each keeps a name of its own."
+pull_request = 4471
+
+[[removed]]
+test = "rust/cgr_graph_rs/src/engine/merge/tests.rs::a_suffixed_claim_overwrites_what_holds_that_name_as_python_s_map_does"
+replaced_by = ["rust/cgr_graph_rs/src/engine/merge/tests.rs::a_claim_takes_its_suffix_again_until_the_name_is_free"]
+reason = "Checked that a file told apart by its extension takes a name another file holds, as Python's map did. The renamed test checks that each keeps a name of its own."
+pull_request = 4471

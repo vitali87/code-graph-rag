@@ -91,7 +91,8 @@ fn bytes(input: &mut Input<'_>) -> Vec<u8> {
     }
     let mut out = Vec::new();
     for _ in 0..input.below(MAX_PIECES) {
-        out.extend_from_slice(input.pick(PIECES));
+        let piece: &&[u8] = input.pick(PIECES);
+        out.extend_from_slice(piece);
     }
     out
 }
