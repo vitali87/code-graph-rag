@@ -1875,7 +1875,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      Superset (6,984), attrs, itsdangerous, generated files, and
      damaged copies of attrs and of generated files.
 
-   - A whole file at once (#PFILE): the edges that the call pass writes for
+   - A whole file at once (#4470): the edges that the call pass writes for
      a file, without being told its callers (`engine::py::calls::file`, asked
      through `Engine.python_files`). In the pass's order:
      - its functions, by the name the definition pass gave each where it
