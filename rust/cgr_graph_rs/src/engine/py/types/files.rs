@@ -13,6 +13,7 @@ use tree_sitter::{Node, Tree};
 use super::arena::Arena;
 use super::definitions::Definitions;
 use super::syntax_node::Syn;
+use super::walks::single_module_bindings;
 use crate::engine::checkout_read::read_checkout_head;
 use crate::engine::held_trees::HeldTrees;
 use crate::engine::js_ts::ancestry::Ancestry;
@@ -74,6 +75,7 @@ pub struct File<'f> {
     ancestry: OnceCell<Ancestry<'f>>,
     pub(super) definitions: OnceCell<Definitions<'f>>,
     pub(super) scopes: RefCell<HashMap<usize, Rc<ScopeFacts>>>,
+    bindings: OnceCell<HashMap<String, Syn<'f>>>,
 }
 
 impl<'f> File<'f> {
@@ -85,11 +87,18 @@ impl<'f> File<'f> {
             ancestry: OnceCell::new(),
             definitions: OnceCell::new(),
             scopes: RefCell::default(),
+            bindings: OnceCell::new(),
         }
     }
 
     pub fn root(&'f self) -> Syn<'f> {
         self.at(self.root)
+    }
+
+    /// `_module_bindings`: what alone binds each name of the module.
+    pub fn bindings(&'f self) -> &'f HashMap<String, Syn<'f>> {
+        self.bindings
+            .get_or_init(|| single_module_bindings(self.root()))
     }
 
     /// `node` of this file.

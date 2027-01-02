@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::calls::properties::Properties;
 use super::fold::{Base, PythonIndex};
 use super::props::{MEMBER_ALIASES, NON_METHOD_MEMBERS};
 use super::reexports::Tables;
@@ -13,6 +14,7 @@ use super::resolve::Layout;
 use super::{Claim, PythonFile};
 use crate::engine::base_search::Others;
 use crate::engine::go::props::{NodeRow, Value, DECORATORS};
+use crate::engine::js_ts::props::IS_PROPERTY;
 use crate::engine::merge::registry::container_of;
 use crate::engine::merge::{Label, ProjectIndex};
 use crate::engine::read::Sources;
@@ -78,6 +80,7 @@ pub struct Linked {
     pub member_aliases: HashMap<String, Vec<String>>,
     /// The methods that only say what a class below has (`mark_abstract`).
     pub abstract_methods: HashSet<String>,
+    pub properties: Properties,
 }
 
 impl Linked {
@@ -96,6 +99,7 @@ impl Linked {
         let mut non_methods = HashMap::new();
         let mut member_aliases: HashMap<String, Vec<String>> = HashMap::new();
         let mut abstract_methods = HashSet::new();
+        let mut properties = Properties::default();
         for row in fold.files.iter().flat_map(|file| &file.rows) {
             let name = &row.qualified_name;
             let members = strings(row, NON_METHOD_MEMBERS);
@@ -109,11 +113,15 @@ impl Linked {
                     targets.push(name.clone());
                 }
             }
-            let is_method = row.label == Label::Method.name();
-            let mut decorators = strings(row, DECORATORS).iter();
-            if is_method && decorators.any(|decorator| is_abstract(decorator)) {
+            if row.label != Label::Method.name() {
+                continue;
+            }
+            let decorators = strings(row, DECORATORS);
+            if decorators.iter().any(|decorator| is_abstract(decorator)) {
                 abstract_methods.insert(name.clone());
             }
+            let is_property = (IS_PROPERTY, Value::Bool(true));
+            properties.mark(name, row.properties.contains(&is_property), decorators);
         }
         let linked = Linked {
             root: run.root,
@@ -131,6 +139,7 @@ impl Linked {
             non_methods,
             member_aliases,
             abstract_methods,
+            properties,
         };
         (linked, fold.files)
     }

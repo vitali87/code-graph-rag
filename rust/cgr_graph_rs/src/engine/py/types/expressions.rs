@@ -65,18 +65,25 @@ fn called_callee(text: &str) -> Option<&str> {
     None
 }
 
-/// `marker_line`: the line a name that several definitions share is marked
-/// with (`Box@12`, `Box@12_5`).
-fn marked_line(name: &str) -> Option<usize> {
+/// `marker_position`: the line a name that several definitions share is marked
+/// with, and the column after that (`Box@12`, `Box@12_5`), 0 for none.
+pub fn marked_place(name: &str) -> Option<(usize, usize)> {
     let (_, marker) = name.rsplit_once(LINE_MARKER)?;
     let (line, column) = match marker.split_once(COLUMN_MARKER) {
         Some((line, column)) => (line, Some(column)),
         None => (marker, None),
     };
-    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    (is_number(line) && column.is_none_or(is_number))
-        .then(|| line.parse().ok())
-        .flatten()
+    let number = |text: &str| -> Option<usize> {
+        let is_one = text.bytes().all(|byte| byte.is_ascii_digit());
+        is_one.then(|| text.parse().ok()).flatten()
+    };
+    let column = column.map_or(Some(0), |column| number(column).map(|column| column + 1));
+    Some((number(line)?, column?))
+}
+
+/// `marker_line`.
+fn marked_line(name: &str) -> Option<usize> {
+    marked_place(name).map(|(line, _)| line)
 }
 
 /// `str.capitalize`: the first letter in title case, the rest small.

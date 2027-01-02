@@ -203,7 +203,12 @@ impl<'f> Body<'f, '_> {
     }
 
     /// A name where it stands, for the rules that resolve it.
-    fn site<'s>(&'s self, name: &'s str, types: &'s Types, point: Option<usize>) -> Site<'s> {
+    pub(super) fn site<'s>(
+        &'s self,
+        name: &'s str,
+        types: &'s Types,
+        point: Option<usize>,
+    ) -> Site<'s> {
         Site {
             name,
             module_qn: self.module_qn,
@@ -365,7 +370,7 @@ impl<'f> Body<'f, '_> {
 
     // What the caller's own variables hold.
 
-    fn writes(&self, name: &str) -> usize {
+    pub(super) fn writes(&self, name: &str) -> usize {
         if let Some(known) = self.assigned.borrow().get(name) {
             return *known;
         }
@@ -655,7 +660,7 @@ impl<'f> Body<'f, '_> {
     /// `_resolve_python_callee`.
     fn callee_by(&self, call: &Called<'f, '_>, types: &Types) -> Option<Hit<'f>> {
         let classes = self.resolver.classes();
-        if let Some(class) = self.receiver_as_class(call) {
+        if let Some(class) = self.receiver_as_class(call.node, call.name) {
             self.resolver.is(Verdict::Exact);
             return Some(Hit {
                 label: Label::Class.name(),
@@ -678,18 +683,18 @@ impl<'f> Body<'f, '_> {
     }
 
     /// `_python_class_receiver`: the class that `cls()` makes an instance of.
-    fn receiver_as_class(&self, call: &Called<'f, '_>) -> Option<&str> {
+    pub(super) fn receiver_as_class(&self, call: Syn<'f>, name: &str) -> Option<&str> {
         let class = self.class?;
         let caller = self.resolver.entered(self.name)?;
-        let receiver = caller.receiver_at(call.node.start());
-        if receiver != Some(call.name) || !receiver_is_the_class(self.node) {
+        let receiver = caller.receiver_at(call.start());
+        if receiver != Some(name) || !receiver_is_the_class(self.node) {
             return None;
         }
-        let is_rebound = caller.rebinds(call.name);
-        if is_rebound || !RECEIVERS.contains(&call.name) {
+        let is_rebound = caller.rebinds(name);
+        if is_rebound || !RECEIVERS.contains(&name) {
             let flow = self.flow();
-            let is_held = || flow.at(call.node).is_some_and(|held| !held.is_empty());
-            if is_rebound && !flow.tracks(call.name) || is_held() {
+            let is_held = || flow.at(call).is_some_and(|held| !held.is_empty());
+            if is_rebound && !flow.tracks(name) || is_held() {
                 return None;
             }
         }

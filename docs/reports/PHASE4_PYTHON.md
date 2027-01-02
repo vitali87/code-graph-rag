@@ -1839,6 +1839,42 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      are the same on django (169,381 calls), Superset (39,680), attrs,
      itsdangerous, 17,500 calls of generated files, and damaged copies of
      attrs and of generated files.
+   - The edges a caller writes (#4469): what a def, a class or a module
+     writes once it is known what its calls can reach (`engine::py::calls`,
+     asked through `Engine.python_edges`), with each edge's properties: where
+     what writes it stands, what it passes, and how sure its target is. In
+     Python's order:
+     - its properties (`properties.rs`): an attribute that is one runs its
+       getter, its setter or its deleter, by what its place does to it;
+     - its operators (`operators.rs`): an operator, a subscript, a comparison,
+       a loop, `len()` and a test of a value run the method of the operand's
+       class that Python names for them;
+     - what it hands on without calling it (`references.rs`): a REFERENCES to
+       the function or the class that an assignment stores, a parameter
+       defaults to, a `return` gives back, a list or a dictionary holds, or a
+       call is given;
+     - its calls (`edges.rs`, `dispatch.rs`): a class that is called gets an
+       INSTANTIATES and its `__init__` a CALLS, on every way through the file
+       that defines it, and `cls()` those of the classes below. `self.run()`
+       reaches the methods of the classes below, a `Protocol`'s method those
+       of the classes that have all it asks for, a name of a class's body each
+       method it stands for, and a name that an import may fail to bind the
+       module's own function too;
+     - its `with` statements (`managers.rs`), which run their manager's two
+       methods.
+
+     Which callers a file has, and what it writes outside of them (its
+     decorators, its module's tables), comes with the next part, and what a
+     callback writes where it is called with the one after. Nothing calls it
+     yet but the tests.
+     *Tests:* `test_python_engine_edges.py` holds every caller's edges, with
+     all of their properties, to those the call pass writes, on the same kinds
+     of sources as the parts before. `test_python_engine_operators.py` and
+     `test_python_engine_references.py` spell out the edges of a corner for
+     each of their rules, and the `python_types` fuzz target asks for the edges
+     of any bytes. By hand, they are the same on django (136,953 edges),
+     Superset (6,984), attrs, itsdangerous, generated files, and
+     damaged copies of attrs and of generated files.
 
    *Tests of the whole step:* itsdangerous's,
    attrs's and cJSON's graphs and answers on the preview equal the

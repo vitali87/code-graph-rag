@@ -366,7 +366,7 @@ pub fn names_bound_by_others(
 }
 
 /// `_call_bound_by`: the call a plain `p = call()` binds to its whole target.
-fn call_bound_by(binder: Syn<'_>) -> Option<Syn<'_>> {
+pub fn call_bound_by(binder: Syn<'_>) -> Option<Syn<'_>> {
     let target = binder
         .is(py::ASSIGNMENT)
         .then(|| binder.field(py::FIELD_LEFT));
@@ -513,7 +513,7 @@ pub fn comprehension_names(comprehension: Syn<'_>) -> BTreeSet<String> {
 
 /// `_inner_scope_bindings`: what a comprehension's `for` targets or a
 /// lambda's parameters bind.
-fn inner_scope_bindings(scope: Syn<'_>) -> Vec<String> {
+pub fn inner_scope_bindings(scope: Syn<'_>) -> Vec<String> {
     if scope.is(py::LAMBDA) {
         return parameter_names(scope);
     }
@@ -683,7 +683,7 @@ fn deleted_names(statement: Syn<'_>) -> Vec<Syn<'_>> {
 /// every way through it; a name written again, deleted, or declared `global`
 /// in a def has none. Nor has one a def declares `nonlocal`, which is none of
 /// the module's, where the file holds the word `global` too.
-fn single_module_bindings(root: Syn<'_>) -> HashMap<String, Syn<'_>> {
+pub(super) fn single_module_bindings(root: Syn<'_>) -> HashMap<String, Syn<'_>> {
     let mut bound = bindings_in(root);
     let mut pending = root.children();
     while let Some(node) = pending.pop() {
@@ -783,7 +783,7 @@ pub fn own_typevar_bound(function: Syn<'_>, name: &str) -> Option<String> {
     {
         return None;
     }
-    let bindings = single_module_bindings(scope);
+    let bindings = scope.file.bindings();
     let call = call_bound_by(*bindings.get(name)?)?;
     if !makes_a_typevar(call, &bindings) {
         return None;

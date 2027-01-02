@@ -18,7 +18,7 @@ use crate::engine::py::PYTHON_LANGUAGE;
 const STAR: char = '*';
 /// What the parts of a name that no search by a prefix looks into start with
 /// (`cs.TRIE_INTERNAL_PREFIX`).
-const INTERNAL: &str = "__";
+pub const INTERNAL: &str = "__";
 /// The definitions whose own are seen only inside them
 /// (`_SCOPING_PARENT_TYPES`).
 pub const SCOPING: [Label; 2] = [Label::Function, Label::Method];
@@ -132,7 +132,7 @@ impl<'a> Names<'a> {
 
     /// `function_registry.find_ending_with(name)`, for a name without a dot,
     /// in no order.
-    fn named(&self, name: &str) -> impl Iterator<Item = &str> {
+    pub fn named(&self, name: &str) -> impl Iterator<Item = &str> {
         let registry = &self.classes.view.linked.index.registry;
         let own = registry.named(name).map(String::as_str);
         own.chain(self.foreign.get(name).into_iter().flatten().copied())

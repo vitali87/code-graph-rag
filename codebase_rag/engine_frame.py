@@ -65,6 +65,7 @@ from .types_defs import (
     JsTsCompilerCalls,
     JsTsCompilerLinks,
     NodeIdentifier,
+    PropertyDict,
     PropertyValue,
     TreeRules,
 )
@@ -671,6 +672,9 @@ type RawPythonReach = tuple[
     tuple[list[str | None], bool] | None,
     tuple[str, bool] | None,
 ]
+# `Engine.python_edges`: an edge's type, the label and the qualified name of what
+# it leads to, and its properties.
+type RawPythonEdge = tuple[str, str, str, PropertyDict]
 # One JS/TS caller as the I/O group's walks read it, as
 # `Engine.js_ts_file_edges` hands it back: `JsTsCaller`'s fields, its callees
 # as `((start byte, end byte), (label, qn) or None)`.
@@ -1199,6 +1203,14 @@ class Engine(Protocol):
         foreign_bases: Mapping[str, list[str]],
         asked: Sequence[tuple[str, Sequence[RawPythonPlacedCaller]]],
     ) -> list[list[list[RawPythonReach | None] | None]]: ...
+
+    # What the same calls write, and the `with` statements of each caller.
+    def python_edges(
+        self,
+        linked: PythonLinkedHandle,
+        foreign_bases: Mapping[str, list[str]],
+        asked: Sequence[tuple[str, Sequence[RawPythonPlacedCaller]]],
+    ) -> list[list[list[RawPythonEdge] | None]]: ...
 
     # What JS/TS files write of their calls and of what they refer to, handed
     # to `written` by their modules, in the order asked, while the next are

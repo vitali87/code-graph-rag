@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Fuzz target: the types of a Python function's variables
-//! (`engine::py::types`), what its names mean (`engine::py::visible`), and
-//! what its calls lead to and can reach (`engine::py::calls`) on any bytes, in
-//! two modules that import each other and in a test file, beside a small
-//! library and a `conftest.py`.
+//! (`engine::py::types`), what its names mean (`engine::py::visible`), what
+//! its calls lead to and can reach, and the edges they write
+//! (`engine::py::calls`) on any bytes, in two modules that import each other
+//! and in a test file, beside a small library and a `conftest.py`.
 //!
 //! What a function's variables hold is read from the annotations around it
 //! and from what the functions it calls return, in whichever file those are,
@@ -651,5 +651,34 @@ fuzz_target!(|data: &[u8]| {
                 !name.is_empty() && reached.callees.iter().all(is_known)
             }),
         "a call that reaches none of the project's"
+    );
+    type Writes = Vec<Vec<Option<Vec<calls::Edge>>>>;
+    let answer = |engine: &Engine, asked: &[(String, Vec<Calls<Placed>>)]| -> Writes {
+        let view = View::new(&linked, &library, &Stub);
+        engine.python_edges(&view, &ForeignBases::new(), asked)
+    };
+    let one = answer(&serial, &asked);
+    require!(
+        one == answer(&pooled, &asked),
+        "one thread and four disagree on the edges a call writes"
+    );
+    let asked: Vec<_> = asked.into_iter().rev().collect();
+    let mut other = answer(&serial, &asked);
+    other.reverse();
+    require!(
+        one == other,
+        "the edges a call writes depend on which module asks first"
+    );
+    require!(
+        one.iter().flatten().flatten().flatten().all(|edge| {
+            let is_class = edge.label == "Class";
+            let fits = match edge.rel_type {
+                "CALLS" => !is_class,
+                "INSTANTIATES" => is_class,
+                _ => edge.rel_type == "REFERENCES",
+            };
+            registry.contains(&edge.target) && fits
+        }),
+        "an edge to none of the project's, or one of another kind than its target's"
     );
 });

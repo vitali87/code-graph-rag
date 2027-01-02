@@ -83,17 +83,17 @@ def spelled(answer: PythonCallee) -> str | None:
 
 
 class MarkedLines:
-    """The lines of a source that end with a comment of one word, by where a
-    byte of theirs stands."""
+    """The lines of a source that end with a comment of one word: `labels` by
+    their number, which starts at 0."""
 
     def __init__(self, source: str) -> None:
         lines = source.encode().splitlines(keepends=True)
         self._ends = [sum(map(len, lines[: at + 1])) for at in range(len(lines))]
-        self._labels = {
+        self.labels = {
             source.count("\n", 0, mark.start()): mark["label"]
             for mark in _MARKED.finditer(source)
         }
 
     def label_at(self, byte: int) -> str | None:
         line = next(at for at, end in enumerate(self._ends) if byte < end)
-        return self._labels.get(line)
+        return self.labels.get(line)

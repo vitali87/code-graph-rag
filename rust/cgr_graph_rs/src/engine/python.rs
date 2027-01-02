@@ -1694,6 +1694,41 @@ impl PyEngine {
         Ok(found)
     }
 
+    /// The edges that each caller writes, those of its properties and
+    /// operators, of the functions it hands on, of its calls and of its `with`
+    /// statements, asked and answered as `python_reached` is: the edge's type,
+    /// the label and the name of what it leads to, and its properties.
+    fn python_edges<'py>(
+        &self,
+        py: Python<'py>,
+        linked: &PyPythonLinked,
+        foreign_bases: python_engine::calls::ForeignBases,
+        asked: Vec<(String, Vec<PythonCallerTuple<PythonPlacedTuple>>)>,
+    ) -> PyResult<Vec<Vec<Option<Vec<PythonEdgeTuple<'py>>>>>> {
+        let interpreter = Running::new(linked.decode.clone_ref(py));
+        let asked = python_callers(asked, python_placed);
+        let found = py.detach(|| {
+            let linked = &linked.linked;
+            let library = Library::read(&linked.library);
+            let view = python_engine::types::view::View::new(linked, &library, &interpreter);
+            self.engine.python_edges(&view, &foreign_bases, &asked)
+        });
+        interpreter.raised()?;
+        let written = |edges: Vec<python_engine::calls::Edge>| {
+            let edges = edges.into_iter().map(|edge| python_edge(py, edge));
+            edges.collect::<PyResult<Vec<_>>>()
+        };
+        found
+            .into_iter()
+            .map(|callers| {
+                let callers = callers
+                    .into_iter()
+                    .map(|edges| edges.map(written).transpose());
+                callers.collect::<PyResult<Vec<_>>>()
+            })
+            .collect()
+    }
+
     /// What each JS/TS file of `modules` writes of its calls and of what it
     /// refers to (`engine::js_ts::calls::walk`), `compiler` as Python's
     /// `RawCompilerCalls`. `written` is called with each module and
@@ -3674,6 +3709,15 @@ fn python_reach((name, reached): (String, python_engine::calls::Reached)) -> Pyt
     )
 }
 
+/// An edge as Python writes it: its type, the label and the name of what it
+/// leads to, and its properties.
+type PythonEdgeTuple<'py> = (&'static str, String, String, Bound<'py, PyDict>);
+
+fn python_edge(py: Python<'_>, edge: python_engine::calls::Edge) -> PyResult<PythonEdgeTuple<'_>> {
+    let properties = edge_properties(py, &edge.properties)?;
+    Ok((edge.rel_type, edge.label, edge.target, properties))
+}
+
 fn python_callee((found, verdict): python_engine::calls::Answer) -> PythonCalleeTuple {
     let label = verdict.label();
     let nearest = match verdict {
@@ -4324,6 +4368,17 @@ fn compiler_facts((expression_types, calls, members): RawCompilerCalls) -> js_ts
             .collect(),
         strings: StringCalls::default(),
     }
+}
+
+fn edge_properties<'py>(
+    py: Python<'py>,
+    properties: &[(&'static str, calls::Property)],
+) -> PyResult<Bound<'py, PyDict>> {
+    let held = PyDict::new(py);
+    for (key, value) in properties {
+        held.set_item(key, call_property(py, value)?)?;
+    }
+    Ok(held)
 }
 
 /// The fold's index as it crosses to Python (see `js_ts_index`).

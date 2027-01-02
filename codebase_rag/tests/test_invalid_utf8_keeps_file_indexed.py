@@ -25,6 +25,9 @@ What each test pins:
   replacement decode has altered ordinary well-formed input.
 * `test_the_io_group_still_traces_the_file` is the same rule for the I/O group:
   a write beside the bad byte is still in the graph.
+* `test_a_bad_byte_in_an_attribute_does_not_drop_the_calls` is the same for the
+  call pass of Python: the file's calls were lost where a property was looked
+  for, a name stands for another, or a decorator is written without a call.
 """
 
 from __future__ import annotations
@@ -131,6 +134,34 @@ def test_the_call_pass_still_links_the_file(
 # independently of the two above -- and Python is the repo's primary
 # language, so this is the most likely way a real repository hits #1797.
 _BAD_DECORATOR = b"@deco\xffr\ndef f(): pass\ndef other(): pass\n"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b"kept = [one.size for one in sel\xff.jobs]",
+        b"kept = sel\xff.jobs\nkept()",
+        b"kept = sel\xff.jobs if other else None\nkept()",
+        b"@sel\xff.jobs\ndef decorated(): ...",
+    ],
+    ids=["property", "alias", "conditional_alias", "decorator"],
+)
+def test_a_bad_byte_in_an_attribute_does_not_drop_the_calls(
+    temp_repo: Path, mock_ingestor: MagicMock, line: bytes
+) -> None:
+    (temp_repo / "shop.py").write_bytes(
+        b"class Shop:\n    @property\n    def jobs(self): ...\n"
+        b"def other(): ...\n" + line + b"\nother()\n"
+    )
+
+    create_and_run_updater(temp_repo, mock_ingestor)
+
+    called = {
+        (edge.args[0][2], edge.args[2][2])
+        for edge in get_relationships(mock_ingestor, RelationshipType.CALLS)
+    }
+    shop = f"{temp_repo.name}.shop"
+    assert (shop, f"{shop}.other") in called
 
 
 def test_a_bad_byte_in_a_decorator_does_not_drop_the_file(
