@@ -149,6 +149,10 @@ impl<'b, 'f, 'r> Writing<'b, 'f, 'r> {
         self.edges
     }
 
+    pub fn extend(&mut self, edges: Vec<Edge>) {
+        self.edges.extend(edges);
+    }
+
     /// How sure the edges written from now on are.
     pub fn sure(&mut self, verdict: Verdict) {
         self.verdict = verdict;

@@ -151,6 +151,8 @@ impl<'f> Body<'f, '_> {
                 qualified_name: found.qualified_name,
                 verdict: self.resolver.verdict(),
             };
+            // Python writes those of `with shop.open(run):` once more here.
+            writing.extend(self.argument_references(manager));
             writing.call(manager, name, &callee);
         }
     }

@@ -283,12 +283,12 @@ impl Engine {
                         continue;
                     };
                     // Python writes the arguments' edges again for each callee.
+                    let mut writing = Writing::new(&body, *node);
                     for callee in &callees {
-                        edges.extend(arguments.iter().cloned());
-                        let mut writing = Writing::new(&body, *node);
+                        writing.extend(arguments.clone());
                         writing.call(*node, &name, callee);
-                        edges.extend(writing.edges());
                     }
+                    edges.extend(writing.edges());
                 }
                 edges.extend(body.managers());
                 Some(edges)

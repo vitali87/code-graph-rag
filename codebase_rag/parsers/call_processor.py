@@ -3940,7 +3940,7 @@ class CallProcessor:
             return None
         expr = named[0]
         if expr.type in (cs.TS_IDENTIFIER, cs.TS_ATTRIBUTE) and expr.text is not None:
-            return expr.text.decode(cs.ENCODING_UTF8)
+            return decode_node_text(expr.text)
         return None
 
     def _runs_at_module_load(self, node: Node) -> bool:
@@ -17311,7 +17311,7 @@ class CallProcessor:
                     )
                     is not None
                 ):
-                    aliases.setdefault(left_text.decode(cs.ENCODING_UTF8), target)
+                    aliases.setdefault(decode_node_text(left_text), target)
             stack.extend(node.children)
         return aliases
 
@@ -17325,11 +17325,11 @@ class CallProcessor:
         # A TS cast (`y as T`) is transparent; unwrap so `x = y as T` still aliases.
         right = self._unwrap_ts_cast(right)
         if right.type in (identifier, attribute):
-            return right.text.decode(cs.ENCODING_UTF8) if right.text else None
+            return decode_node_text(right.text) if right.text else None
         if right.type == cs.TS_PY_CONDITIONAL_EXPRESSION and right.named_children:
             for branch in (right.named_children[0], right.named_children[-1]):
                 if branch.type in (identifier, attribute) and branch.text:
-                    return branch.text.decode(cs.ENCODING_UTF8)
+                    return decode_node_text(branch.text)
         if right.type == cs.TS_PY_CALL:
             return self._getattr_reference_text(right, identifier, attribute, module_qn)
         return None
@@ -17429,7 +17429,7 @@ class CallProcessor:
             if node_type in function_types or node_type in class_types:
                 continue
             if node_type == attr_type and (text := node.text) is not None:
-                attr_text = text.decode(cs.ENCODING_UTF8)
+                attr_text = decode_node_text(text)
                 if attr_text.rsplit(cs.SEPARATOR_DOT, 1)[-1] in prop_names:
                     for var_types in self._python_read_views(
                         caller_node, node, local_var_types, module_qn
