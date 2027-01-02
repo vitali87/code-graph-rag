@@ -303,14 +303,15 @@ def build_incremental_corpus() -> int:
     """Seed fuzz_incremental_update.
 
     The harness reads, in order: `ConsumeBool` (shape), `ConsumeIntInRange`
-    (edit count), then per edit a file index and a kind -- all of which come
-    off the BACK of the buffer, last-written byte consumed first. The trailing
-    bytes are therefore laid out in reverse consumption order. A previous
-    version appended a literal `b"seed"`, which supplied the selectors instead
-    and collapsed every seed to the same plan.
+    (edit count), then per edit a file index and a kind. atheris takes a bool
+    off the FRONT of the buffer, unlike libFuzzer's own provider, and the
+    integers off the BACK, last-written byte consumed first. The shape is
+    therefore the first byte, and the trailing bytes are laid out in reverse
+    consumption order. With the shape written last, its byte was read as the
+    edit count and every seed ran another plan than its name says.
 
     `ConsumeUnicodeNoSurrogates` then takes the splice blob from the front, so
-    a leading odd spec byte plus ASCII gives each seed a readable blob.
+    an odd spec byte plus ASCII gives each seed a readable blob.
     """
     out = CORPUS / "fuzz_incremental_update"
     out.mkdir(parents=True, exist_ok=True)
@@ -325,18 +326,16 @@ def build_incremental_corpus() -> int:
         return (want - low) % (high - low + 1)
 
     def encode_edit_plan(shape: int, edits: list[tuple[int, int]]) -> bytes:
-        # The harness reads bool, count, then (file, kind) per edit, and every
-        # one of those pops the buffer's CURRENT LAST byte. So the tail holds
-        # the selectors in reverse consumption order. The leading b"\x01" is
-        # the string_spec that makes the trailing blob decode as ASCII.
-        order = [
-            selector_byte(0, 1, shape),
-            selector_byte(1, 3, len(edits)),
-        ]
+        # The harness reads the bool off the front, then the count and a
+        # (file, kind) per edit, each of which pops the buffer's CURRENT LAST
+        # byte. So the tail holds those in reverse consumption order. The
+        # b"\x01" after the shape is the string_spec that makes the blob
+        # decode as ASCII.
+        order = [selector_byte(1, 3, len(edits))]
         for file_index, kind in edits:
             order.append(selector_byte(0, len(EDITABLE) - 1, file_index))
             order.append(selector_byte(0, EDIT_KINDS - 1, kind))
-        return b"\x01blob" + bytes(reversed(order))
+        return bytes([shape]) + b"\x01blob" + bytes(reversed(order))
 
     app = EDITABLE.index("pkg/app.py")
     util = EDITABLE.index("pkg/util.py")
@@ -372,6 +371,9 @@ def build_incremental_corpus() -> int:
         # directory alive, which used to leave the directory a Package.
         "repro_1798_init_deleted": encode_edit_plan(0, [(init, 4)]),
         "repro_1798_init_deleted_fresh": encode_edit_plan(1, [(init, 4)]),
+        # A new file that calls `pkg.app.helper()` after `import pkg.app`, where
+        # app.py imports `helper` from util.py: a new updater lost the call.
+        "repro_dotted_import_of_a_reexport": encode_edit_plan(1, [(app, 7)]),
     }
     for name, blob in seeds.items():
         (out / f"{name}.bin").write_bytes(blob)
