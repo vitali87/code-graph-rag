@@ -11067,7 +11067,7 @@ class GraphUpdater:
             self.exclude_paths,
             self.unignore_paths,
             {key: data for key, (_path, data) in read.items()},
-            self._js_ts_member_groups(),
+            self._engine_member_groups(),
         )
         return {read[key][0]: file for key, file in slots.items()}
 
