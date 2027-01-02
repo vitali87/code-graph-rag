@@ -31,22 +31,23 @@ from tree_sitter import Node
 from codebase_rag import constants as cs
 from codebase_rag import engine_frame, python_engine
 from codebase_rag import exceptions as ex
-from codebase_rag.engine_frame import PythonLinkedHandle
-from codebase_rag.graph_updater import GraphUpdater
-from codebase_rag.parser_loader import load_parsers
 from codebase_rag.parsers.call_processor import CallProcessor
-from codebase_rag.parsers.call_resolver import CallResolver, NameMatch
+from codebase_rag.parsers.call_resolver import CallResolver
 from codebase_rag.python_engine import PythonCall, PythonCallee, PythonCalls
 from codebase_rag.tests.js_ts_calls_harness import damaged, written_repo
 from codebase_rag.tests.python_calls_corpus import (
     CALLS_LIBRARY,
     generated_calling_sources,
 )
-from codebase_rag.tests.python_engine_beside import fold_beside_pass_2
+from codebase_rag.tests.python_calls_harness import (
+    PROJECT,
+    IndexedCalls,
+    MarkedLines,
+    callee_of,
+    spelled,
+)
 from codebase_rag.tests.python_engine_corpus import written_snippets
-from evals.cgr_graph import _StatefulIngestor
 
-PROJECT = "demo"
 _SHOWN = 10
 _SEEDS = (9101, 9102, 9103)
 _GENERATED = 80
@@ -72,40 +73,16 @@ class _Asking(NamedTuple):
     answers: list[PythonCallee]
 
 
-class Called:
+class Called(IndexedCalls):
     """An indexed repository, with each call the call pass resolved."""
 
     def __init__(self, repo: Path, scratch: Path) -> None:
-        self.repo = repo
         self.asked: dict[str, list[_Asking]] = {}
         # The caller entered last, until its first call says its class.
         self._entered: tuple[str, str, Spot] | None = None
         self._depth = 0
-        parsers, queries = load_parsers()
-        updater = GraphUpdater(
-            ingestor=_StatefulIngestor(),
-            repo_path=repo,
-            parsers=parsers,
-            queries=queries,
-            project_name=PROJECT,
-            skip_embeddings=True,
-            state_dir=scratch / "state",
-        )
-        with pytest.MonkeyPatch.context() as patch:
-            fold_beside_pass_2(patch)
-            self._record(patch)
-            updater.run(force=True)
+        super().__init__(repo, scratch, self._record)
         self._leave()
-        index = updater.python_engine_index
-        assert index is not None, "the run did not reach stage 6"
-        self.linked: PythonLinkedHandle = index.linked
-        self.resolver = updater.factory.call_processor._resolver
-        self.paths = updater.factory.definition_processor.module_qn_to_file_path
-        self.foreign_bases = {
-            class_qn: bases
-            for class_qn, bases in self.resolver.class_inheritance.items()
-            if self.resolver._module_language(class_qn) != cs.SupportedLanguage.PYTHON
-        }
 
     def _leave(self) -> None:
         """Note the caller entered last, when it made no call."""
@@ -197,7 +174,7 @@ class Called:
                         require_bound_receiver,
                     )
                 )
-                group.answers.append(_callee(found, resolver))
+                group.answers.append(callee_of(found, resolver))
             return found
 
         patch.setattr(CallResolver, "resolve_function_call", resolved)
@@ -225,16 +202,6 @@ class Called:
                     asking.calls.calls, asking.answers, answers, strict=True
                 ):
                     yield module_qn, asking.calls, call, python, engine
-
-
-def _callee(found: tuple[str, str] | None, resolver: CallResolver) -> PythonCallee:
-    verdict = resolver.last_verdict
-    callee = None if found is None else (str(found[0]), found[1])
-    if isinstance(verdict, NameMatch):
-        return PythonCallee(
-            callee, cs.EdgeResolution.HEURISTIC, (verdict.target, verdict.candidates)
-        )
-    return PythonCallee(callee, verdict, None)
 
 
 class Size(NamedTuple):
@@ -266,35 +233,18 @@ def _assert_same(read: Called) -> Size:
     return Size(calls, sure, guessed)
 
 
-_MARKED = re.compile(r"#\s*(?P<label>\w+)$", re.MULTILINE)
-
-
 def _led(read: Called) -> dict[str, str | None]:
     """What the longest call on each marked line of `a.py` leads to."""
-    source = (read.repo / "a.py").read_text(encoding="utf-8")
-    lines = source.encode().splitlines(keepends=True)
-    ends = [sum(map(len, lines[: at + 1])) for at in range(len(lines))]
-    labels = {
-        source.count("\n", 0, mark.start()): mark["label"]
-        for mark in _MARKED.finditer(source)
-    }
+    lines = MarkedLines((read.repo / "a.py").read_text(encoding="utf-8"))
     longest: dict[str, tuple[int, str | None]] = {}
     for module_qn, _caller, call, _python, engine in read.compared():
         if module_qn != f"{PROJECT}.a" or call.call_point is None:
             continue
-        line = next(at for at, end in enumerate(ends) if call.call_point < end)
-        label = labels.get(line)
+        label = lines.label_at(call.call_point)
         if label is None or longest.get(label, (0, None))[0] >= len(call.name):
             continue
-        longest[label] = (len(call.name), _spelled(engine))
+        longest[label] = (len(call.name), spelled(engine))
     return {label: led for label, (_, led) in longest.items()}
-
-
-def _spelled(answer: PythonCallee) -> str | None:
-    if answer.callee is None:
-        return None
-    sure = answer.resolution == cs.EdgeResolution.EXACT
-    return answer.callee[1].removeprefix(f"{PROJECT}.") + ("" if sure else "?")
 
 
 _LIB: Files = {

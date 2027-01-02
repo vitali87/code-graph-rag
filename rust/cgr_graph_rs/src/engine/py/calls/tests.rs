@@ -1,6 +1,9 @@
-//! What is read off a call's name; what the calls themselves lead to is held
-//! to Python's answers by `codebase_rag/tests/test_python_engine_callees.py`.
+//! What is read off a call's name and of a caller's text; what the calls
+//! themselves lead to and reach is held to Python's answers by
+//! `test_python_engine_callees.py` and `test_python_engine_reached.py` in
+//! `codebase_rag/tests/`.
 
+use super::reached::writes_of;
 use super::text::{
     called, chain, head_and_rest, is_method_chain, last_member, own_name, without_none,
 };
@@ -78,4 +81,21 @@ fn how_sure_an_answer_is_has_the_graph_s_word_for_it() {
     assert_eq!(Verdict::ReceiverName.label(), "receiver_name");
     assert_eq!(Verdict::StarImport.label(), "wildcard_import");
     assert_eq!(nearest.label(), "heuristic");
+    assert_eq!(Verdict::Guess.label(), "heuristic");
+    assert_eq!(Verdict::Overload.label(), "overload");
+}
+
+#[test]
+fn a_name_is_written_where_an_equals_sign_follows_it_on_its_line() {
+    let writes = |source: &str| writes_of(source.as_bytes(), b"job");
+
+    assert_eq!(writes("job = Job()\njob.run()\n"), 1);
+    assert_eq!(writes("job = 1; job = 2\n"), 2);
+    assert_eq!(writes("run(job, by=job)\n"), 1);
+    assert_eq!(writes("job, kit = pair()\nkit = job\n"), 1);
+    assert_eq!(writes("job\n= 1"), 0);
+    assert_eq!(writes("jobs = 1\nmy_job = 2"), 0);
+    // A letter outside ASCII parts two words, as in Python's bytes.
+    assert_eq!(writes("\u{e9}job = 1"), 1);
+    assert_eq!(writes_of(b"a = 1", b""), 0);
 }

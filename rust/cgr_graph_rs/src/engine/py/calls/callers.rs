@@ -95,6 +95,19 @@ impl Caller {
             && !self.hidden.iter().any(is_in)
     }
 
+    /// The parameter that the caller has its instance, or its class, in, unless
+    /// something around `point` hides it.
+    pub fn receiver_at(&self, point: usize) -> Option<&str> {
+        let is_in = |span: &Span| span.0 <= point && point < span.1;
+        let receiver = self.receiver.as_deref();
+        receiver.filter(|_| !self.hidden.iter().any(is_in))
+    }
+
+    /// Whether `receiver`, `self` or `cls`, is given another value.
+    pub fn rebinds(&self, receiver: &str) -> bool {
+        self.rebound.contains(receiver)
+    }
+
     pub fn guesses(&self, name: &str) -> bool {
         self.guessed.contains(name)
     }

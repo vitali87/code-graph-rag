@@ -1,16 +1,19 @@
 //! The rules a call's name is resolved by, in their order.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::callers::{Caller, RECEIVERS};
 use super::classes::{Classes, Hit};
+use super::elements::{field_type, field_types, FieldTypes};
+use super::generics::module_shapes;
 use super::module_names::{module_aliases, module_names, Holds};
 use super::names::{Names, SCOPING};
 use super::receivers::instance_attributes;
 use super::text::{head_and_rest, joined, own_name, without_none, DOT, OPEN};
 use super::{Callees, Receiver, Verdict};
+use crate::engine::generics::Shapes;
 use crate::engine::js_ts::extras::natural_qn;
 use crate::engine::merge::Label;
 use crate::engine::py::syntax as py;
@@ -32,6 +35,7 @@ pub struct Held {
     /// The attributes the methods of each class write, by the class's own
     /// name.
     attributes: Kept<String, Arc<HashMap<String, HashSet<String>>>>,
+    shapes: Kept<String, Arc<Shapes>>,
 }
 
 /// A call where it stands (`_CallSite`).
@@ -76,6 +80,8 @@ pub struct Resolver<'f> {
     known: RefCell<HashMap<Key, (Option<Hit<'f>>, Verdict)>>,
     /// How sure the last answer is (`last_verdict`).
     verdict: RefCell<Verdict>,
+    /// The types the module's classes write their attributes with.
+    fields: OnceCell<FieldTypes>,
 }
 
 impl<'f> Resolver<'f> {
@@ -87,6 +93,7 @@ impl<'f> Resolver<'f> {
             callers: HashMap::new(),
             known: RefCell::default(),
             verdict: RefCell::new(Verdict::Exact),
+            fields: OnceCell::new(),
         }
     }
 
@@ -117,8 +124,30 @@ impl<'f> Resolver<'f> {
         self.verdict.replace(verdict);
     }
 
+    /// Whether the caller `name` binds the variable.
+    pub fn binds(&self, name: Option<&str>, variable: &str) -> bool {
+        let caller = self.entered(name);
+        caller.is_some_and(|caller| caller.binds(variable))
+    }
+
     fn caller(&self, site: &Site<'_>) -> Option<&Caller> {
         self.callers.get(site.caller?)
+    }
+
+    /// What the caller `name` binds, if it was entered.
+    pub fn entered(&self, name: Option<&str>) -> Option<&Caller> {
+        self.callers.get(name?)
+    }
+
+    /// `_field_type`: the type that a class of the module writes its attribute
+    /// `name` with.
+    pub fn attribute_type(&self, class_qn: &str, name: &str) -> Option<&str> {
+        let fields = self.fields.get_or_init(|| {
+            let file = self.infer.file(self.module_qn);
+            file.map(|file| field_types(file.root()))
+                .unwrap_or_default()
+        });
+        field_type(fields, class_qn, name)
     }
 
     /// `resolve_function_call`; how sure the answer is stands in `verdict`.
@@ -270,7 +299,7 @@ impl<'f> Resolver<'f> {
 
     /// `_resolve_enclosing_scope`: a definition in the caller, or in one
     /// around it.
-    fn in_scopes_around(&self, site: &Site<'_>) -> Option<Hit<'f>> {
+    pub fn in_scopes_around(&self, site: &Site<'_>) -> Option<Hit<'f>> {
         if site.name.contains(DOT) {
             return None;
         }
@@ -345,6 +374,15 @@ impl<'f> Resolver<'f> {
         is_sure.then_some(found)
     }
 
+    /// `python_instance_method`: the method `name` that an instance of the
+    /// class has for sure.
+    pub fn instance_method(&self, class: &str, name: &str) -> Option<Hit<'f>> {
+        let classes = self.classes();
+        let is_sure =
+            !classes.may_come_from_outside(class, name) && !self.writes_attribute(class, name);
+        is_sure.then(|| classes.method(class, name)).flatten()
+    }
+
     /// `_instance_attribute_shadows`: whether a method of the class, or of one
     /// above, writes the attribute `name`.
     fn writes_attribute(&self, class_qn: &str, name: &str) -> bool {
@@ -400,6 +438,11 @@ impl<'f> Resolver<'f> {
 
     pub fn aliases_in(&self, module_qn: &str) -> Arc<HashMap<String, Option<String>>> {
         self.of_module(&self.callees.held.aliases, module_qn, module_aliases)
+    }
+
+    /// The classes of a module that are generic, or extend one that is.
+    pub fn shapes_in(&self, module_qn: &str) -> Arc<Shapes> {
+        self.of_module(&self.callees.held.shapes, module_qn, module_shapes)
     }
 
     // By the classes and the names of the project.

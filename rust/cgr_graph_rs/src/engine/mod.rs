@@ -37,6 +37,7 @@ pub mod callable_flow;
 pub(crate) mod checkout_read;
 pub mod cut_names;
 pub mod discover;
+pub mod generics;
 pub mod go;
 mod held_trees;
 pub mod ignore;

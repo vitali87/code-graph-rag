@@ -12,7 +12,6 @@ use tree_sitter::Node;
 use super::annotations::Declared;
 use super::bindings::CallerScope;
 use super::fields::Property;
-use super::generics::Generics;
 use super::intros::{introduction_at, Given};
 use super::nodes::{
     enclosing_value, field_name, first_value, method_call, name_of, receiver_operand, CALLABLES,
@@ -23,6 +22,7 @@ use super::scopes::bound_by_scope;
 use super::spans::{SpanBinding, UNTYPED};
 use super::types::{member_of, Types};
 use super::CallerTypes;
+use crate::engine::generics::Generics;
 use crate::engine::go::extract::{named_children, text};
 use crate::engine::js_ts::bases::GLOBAL_CLASSES;
 use crate::engine::js_ts::extract::{kind_in, same, span};

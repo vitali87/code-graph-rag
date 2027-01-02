@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::asked::{AccessorCaller, CallerNode, CallsQuery, NameQuery};
-use super::bindings::{applied, is_name, type_text};
 use super::edges::{CallEdges, Edge};
 use super::file::{Arena, Store};
 use super::flow::Flows;
@@ -23,6 +22,7 @@ use super::resolver::{Receiver, Resolved, Verdict};
 use super::view::{method_parts, Facts, Linked, ModuleTables};
 use super::walk::FileEdges;
 use super::{file::File, CallerTypes};
+use crate::engine::generics::{applied, is_name, type_text};
 use crate::engine::go::calls::{Property, Row};
 use crate::engine::go::extract::text;
 use crate::engine::js_ts::extract::kind_in;

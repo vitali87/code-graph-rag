@@ -23,7 +23,8 @@ use super::guards::Guards;
 use super::syntax as py;
 use crate::engine::go::extract::named_children;
 use paths::{are_same, Held, Name, Names, Path, Ways};
-use writes::{always_matches, Reader};
+pub use writes::always_matches;
+use writes::Reader;
 
 /// How often a loop's body is followed before what it writes is given up
 /// (`_MAX_LOOP_ITERS`).

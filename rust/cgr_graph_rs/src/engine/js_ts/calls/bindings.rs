@@ -1,8 +1,8 @@
 //! What a receiver's name means at a call, as the lookups of a generic
 //! receiver and of an element read it (`receiver_scopes.py`): the caller's
 //! parameters, the locals that hide or rewrite them, and the type parameters
-//! no class stands behind. They read types as they are written, for every
-//! language alike.
+//! no class stands behind. How a type is read as it is written is the same for
+//! every language (`engine::generics`).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -11,9 +11,10 @@ use tree_sitter::Node;
 
 use super::file::File;
 use super::nodes::from_the_end;
+use crate::engine::generics::{leading_name, type_text, visible, Placed};
 use crate::engine::go::calls::view::is_identifier;
 use crate::engine::go::extract::{named_children, text};
-use crate::engine::ignore::python_str::{is_space, strip};
+use crate::engine::ignore::python_str::strip;
 use crate::engine::js_ts::extract::{kind_in, same};
 use crate::engine::js_ts::syntax as sx;
 
@@ -38,119 +39,10 @@ const SEQUENTIAL: [&str; 4] = [
     sx::LEXICAL_DECLARATION,
     sx::VARIABLE_DECLARATION,
 ];
-const BORROW: char = '&';
-const BORROWED_FOR: char = '\'';
-const MUTABLY: &str = "mut";
-const COMMA: char = ',';
 
 /// `receiver_scopes.text`: a node's text without the space around it.
 pub(super) fn written(node: Option<Node<'_>>, source: &[u8]) -> String {
     node.map_or_else(String::new, |node| strip(&text(node, source)).to_owned())
-}
-
-/// A character `\w` reads.
-pub(super) fn is_word(character: char) -> bool {
-    character == '_' || character.is_alphanumeric()
-}
-
-/// The name a text starts with (`receiver_scopes.NAME`).
-fn leading_name(written: &str) -> Option<&str> {
-    written
-        .starts_with(|first: char| first == '_' || first.is_ascii_alphabetic())
-        .then(|| {
-            let end = written.find(|character| !is_word(character));
-            &written[..end.unwrap_or(written.len())]
-        })
-}
-
-pub(super) fn is_name(written: &str) -> bool {
-    leading_name(written) == Some(written)
-}
-
-/// `type_text`: a type as written, without what introduces it. Rust's
-/// borrows are read in every language.
-pub(super) fn type_text(written: &str) -> &str {
-    let named = written
-        .trim_start_matches([':', '*', ' '])
-        .trim_matches(['\'', '"']);
-    named.strip_prefix(BORROW).map_or(named, |borrowed| {
-        let held = borrowed
-            .strip_prefix(BORROWED_FOR)
-            .and_then(|lifetime| after_word(lifetime, |word| !word.is_empty()))
-            .unwrap_or(borrowed);
-        after_word(held, |word| word == MUTABLY).unwrap_or(held)
-    })
-}
-
-/// What follows a leading word and the space after it.
-fn after_word(written: &str, is_wanted: impl Fn(&str) -> bool) -> Option<&str> {
-    let end = written.find(|character| !is_word(character))?;
-    let (word, rest) = written.split_at(end);
-    let after = rest.trim_start_matches(is_space);
-    (is_wanted(word) && after.len() < rest.len()).then_some(after)
-}
-
-/// A generic name and the plain names it is applied to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Applied {
-    pub name: String,
-    pub arguments: Vec<String>,
-}
-
-/// `receiver_scopes.applied`: the name, the arguments and the text of each
-/// `Name<A, B>` and `Name[A, B]` in a text. A nested argument list cannot be
-/// matched with the declaration's parameters.
-fn applications(written: &str) -> Vec<(&str, &str, &str)> {
-    let mut brackets = written
-        .char_indices()
-        .filter(|(_, character)| matches!(character, '<' | '>' | '[' | ']'));
-    let is_named = |character: char| is_word(character) || character == '.';
-    let mut found = Vec::new();
-    let mut from = 0;
-    // Consecutive brackets, those Python's split pairs: the first with the
-    // second, the third with the fourth.
-    while let (Some((open, opener)), Some((close, closer))) = (brackets.next(), brackets.next()) {
-        let before = &written[from..open];
-        let start = before
-            .char_indices()
-            .rev()
-            .find(|(_, character)| !is_named(*character))
-            .map_or(from, |(at, character)| from + at + character.len_utf8());
-        let (name, arguments) = (&written[start..open], &written[open + 1..close]);
-        let is_plain =
-            |character: char| is_named(character) || character == COMMA || is_space(character);
-        if !name.is_empty()
-            && !arguments.is_empty()
-            && matches!((opener, closer), ('<', '>') | ('[', ']'))
-            && arguments.chars().all(is_plain)
-        {
-            found.push((name, arguments, &written[start..=close]));
-        }
-        from = close + 1;
-    }
-    found
-}
-
-/// The type a text is, when that is a generic applied to plain names.
-pub(super) fn applied(written: &str) -> Option<Applied> {
-    let token = type_text(written);
-    let (name, arguments, whole) = applications(token).into_iter().next()?;
-    let arguments: Vec<String> = arguments
-        .split(COMMA)
-        .map(|argument| strip(argument).to_owned())
-        .collect();
-    (whole == token && arguments.iter().all(|argument| !argument.is_empty())).then(|| Applied {
-        name: name.to_owned(),
-        arguments,
-    })
-}
-
-/// Every such type in a text.
-pub(super) fn all_applied(written: &str) -> Vec<Applied> {
-    applications(written)
-        .into_iter()
-        .filter_map(|(_, _, whole)| applied(whole))
-        .collect()
 }
 
 /// `type_parameters`: those a class or a function declares.
@@ -234,20 +126,10 @@ pub(super) struct Local<'t> {
     pub sure: usize,
 }
 
-/// Something that holds between two bytes.
-pub(super) trait Placed {
-    fn holds_at(&self, at: usize) -> bool;
-}
-
 impl Placed for Local<'_> {
     fn holds_at(&self, at: usize) -> bool {
         self.start <= at && at < self.end
     }
-}
-
-/// `visible`: the last of them that holds at a byte.
-pub(super) fn visible<T: Placed>(held: &[T], at: usize) -> Option<&T> {
-    held.iter().rev().find(|one| one.holds_at(at))
 }
 
 /// `caller_locals`: what a caller's own code binds, in source order, an
