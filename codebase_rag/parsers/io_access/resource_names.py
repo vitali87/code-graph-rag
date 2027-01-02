@@ -26,4 +26,10 @@ def resource_qn(kind: ResourceKind, identity: str, project: str | None) -> str:
 
 def _is_rootful(url: str) -> bool:
     # The same test endpoint linking applies to a NETWORK resource's name.
-    return url.startswith("/") and not urlparse(url).netloc
+    if not url.startswith("/"):
+        return False
+    try:
+        return not urlparse(url).netloc
+    except ValueError:
+        # A malformed host (`//[`) is a host all the same.
+        return False

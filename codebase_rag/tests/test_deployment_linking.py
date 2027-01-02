@@ -104,6 +104,23 @@ def test_exact_host_supersedes_a_different_project_named_like_the_host(
         )
 
 
+@pytest.mark.parametrize("url", ["http://[", "http://[::1/users", "//[users"])
+def test_a_malformed_url_in_the_code_does_not_stop_the_run(
+    tmp_path: Path, url: str
+) -> None:
+    pytest.importorskip("tree_sitter_javascript")
+    client = _CLIENT["client.js"] + f'export const broken = () => fetch("{url}");\n'
+    with _db(tmp_path) as db:
+        _build(tmp_path / "infra", db, "infra", _CAPTURE, _STACK)
+        _build(tmp_path / "backend", db, "backend", _CAPTURE, _API)
+        _build(tmp_path / "frontend", db, "site", _CAPTURE, {"client.js": client})
+
+        assert db.fetch_all(_RESOLUTION) == [_EXACT]
+        assert db.fetch_all(
+            "MATCH (f)-[:READS_FROM|WRITES_TO]->(n:Resource {kind:'NETWORK'}) WHERE n.name CONTAINS '[' RETURN DISTINCT n.name AS url"
+        ) == [{"url": url}]
+
+
 def test_without_manifests_the_heuristic_match_has_a_marker(tmp_path: Path) -> None:
     pytest.importorskip("tree_sitter_javascript")
     with _db(tmp_path) as db:

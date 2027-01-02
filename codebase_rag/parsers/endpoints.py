@@ -146,6 +146,13 @@ def _parse_url(url: str) -> ParseResult | None:
     return parsed
 
 
+def url_host(url: str) -> str:
+    """The host a client URL names, or "" for one that names none or is
+    malformed (`http://[`): source code can hold any string."""
+    parsed = _parse_url(url)
+    return ((parsed.hostname if parsed else None) or "").rstrip(".")
+
+
 _REST = re.compile(r"^{\.\.\.[\w-]+(\?)?}$")
 _MIXED_SEGMENT = re.compile(r"^([^/{}]*){[\w-]+}([^/{}]*)$")
 
