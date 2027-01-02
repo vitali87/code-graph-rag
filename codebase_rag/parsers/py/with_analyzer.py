@@ -428,7 +428,12 @@ class PythonWithBindingMixin(_WithBase):
         import_mapping = self.import_processor.import_mapping
         if imported := import_mapping.get(module_qn, {}).get(name):
             candidates.append(
-                follow_reexports(imported, import_mapping, self.function_registry)
+                follow_reexports(
+                    imported,
+                    import_mapping,
+                    self.function_registry,
+                    self.import_processor.python_star_rules,
+                )
             )
         for qn in candidates:
             if (found := self._defined_function(qn)) is not None:
@@ -466,6 +471,7 @@ class PythonWithBindingMixin(_WithBase):
                 f"{base}{cs.SEPARATOR_DOT}{rest}",
                 self.import_processor.import_mapping,
                 self.function_registry,
+                self.import_processor.python_star_rules,
             )
             if (found := self._defined_function(qn)) is not None:
                 return found

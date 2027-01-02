@@ -73,7 +73,7 @@ use super::js_ts::{
     queries as js_ts_queries, resolve as js_ts_resolve, rows as js_ts_rows, syntax as js_ts_syntax,
     tables as js_ts_tables, Claim, Grammar, JsTsFile, WalkRules,
 };
-use super::merge::{self, FileSummary, Held, NamingInputs, Registry};
+use super::merge::{self, FileSummary, Held, NamingInputs};
 use super::py::interpreter::{holds, Running};
 use super::py::stdlib::Library;
 use super::py::{self as python_engine, props as python_props, syntax as python_syntax};
@@ -1122,7 +1122,7 @@ impl PyEngine {
             )
             .collect();
         let case = case_table.map(structure::CaseTable::new);
-        let interpreter = Running::new(decode);
+        let interpreter = Running::new(decode.clone_ref(py));
         let folded = py.detach(|| {
             let project = python_engine::resolve::Project {
                 name: &project_name,
@@ -1153,22 +1153,23 @@ impl PyEngine {
         });
         interpreter.raised()?;
         let (fold, relationships) = folded.map_err(value_error)?;
-        let python_engine::fold::PythonIndex {
-            index,
-            foreign: _,
-            files,
-            tables,
-            bases,
-            unreadable,
-        } = fold;
-        let modules = index.modules.into_iter();
-        let definitions: Vec<_> = index.registry.registered().to_vec();
-        let linked = PyPythonLinked {
-            registry: index.registry,
-            tables,
+        let unreadable = fold.unreadable.clone();
+        let bases = fold.bases.clone();
+        let run = python_engine::linked::Run {
+            root: root.clone(),
+            sources: sources.clone(),
+            library: library.clone(),
         };
+        let is_notebook = |path: &str| inputs.is_notebook(path);
+        let (linked, files) = python_engine::linked::Linked::new(run, fold, is_notebook);
+        let index = &linked.index;
+        let modules = index.modules.iter();
+        let modules = modules.map(|(name, module)| (name.clone(), module.path.clone()));
+        let modules = modules.collect();
+        let definitions = index.registry.registered().to_vec();
+        let linked = PyPythonLinked { linked, decode };
         Ok((
-            modules.map(|(name, module)| (name, module.path)).collect(),
+            modules,
             files
                 .into_iter()
                 .zip(relationships)
@@ -1602,6 +1603,29 @@ impl PyEngine {
             .add((Bound::new(py, linked)?,))?
             .cast_into::<PyTuple>()
             .map_err(PyErr::from)
+    }
+
+    /// The types of the variables of Python callers, as Python's call pass
+    /// reads them (`engine::py::types`): each `(module, [(start byte, end
+    /// byte, node kind, the class whose method it is)])` of `callers`
+    /// answered, in order, with each caller's `{variable: type}`, or None for
+    /// one its module's file does not hold. The interpreter lock is released
+    /// meanwhile.
+    fn python_local_types(
+        &self,
+        py: Python<'_>,
+        linked: &PyPythonLinked,
+        callers: Vec<(String, Vec<python_engine::types::Caller>)>,
+    ) -> PyResult<Vec<Vec<Option<python_engine::types::Types>>>> {
+        let interpreter = Running::new(linked.decode.clone_ref(py));
+        let linked = &linked.linked;
+        let found = py.detach(|| {
+            let library = Library::read(&linked.library);
+            let view = python_engine::types::view::View::new(linked, &library, &interpreter);
+            self.engine.python_local_types(&view, &callers)
+        });
+        interpreter.raised()?;
+        Ok(found)
     }
 
     /// The types of the variables of JS/TS callers, as Python's call pass
@@ -3491,8 +3515,9 @@ fn python_base(base: python_engine::fold::Base) -> PythonBaseTuple {
 /// registry, and what each module binds.
 #[pyclass(frozen, name = "PythonLinked", module = "cgr_graph_rs")]
 pub struct PyPythonLinked {
-    registry: Registry,
-    tables: python_engine::reexports::Tables,
+    linked: python_engine::linked::Linked,
+    /// What decodes the files Python's own rules decode (`Running`).
+    decode: Py<PyAny>,
 }
 
 #[pymethods]
@@ -3508,7 +3533,8 @@ impl PyPythonLinked {
         } else {
             python_engine::reexports::Rules::Imports
         };
-        let follow = |name: &String| self.tables.follow(name, &self.registry, rules);
+        let (tables, registry) = (&self.linked.tables, &self.linked.index.registry);
+        let follow = |name: &String| tables.follow(name, registry, rules);
         py.detach(|| names.iter().map(follow).collect())
     }
 }

@@ -105,8 +105,13 @@ impl<'a> Descriptors<'a> {
             .collect()
     }
 
+    /// The bases of a class, in order.
+    pub fn parents(&self, class_qn: &str) -> &[&'a str] {
+        self.parents.get(class_qn).map_or(&[], Vec::as_slice)
+    }
+
     /// `property_decorator`.
-    fn makes_property(&self, decorator: &str, module_qn: &str) -> bool {
+    pub fn makes_property(&self, decorator: &str, module_qn: &str) -> bool {
         let written = decorator.strip_prefix(AT).unwrap_or(decorator);
         let name = strip(written.split(CALLED).next().unwrap_or(written));
         let (head, rest) = name.split_at(name.find(DOT).unwrap_or(name.len()));
@@ -145,7 +150,7 @@ impl<'a> Descriptors<'a> {
             }
             let outside = self.registry.label(&owner).is_none();
             gets |= has(&owner, DUNDER_GET) || (outside && named_as_property(&owner));
-            let parents = self.parents.get(owner.as_str()).into_iter().flatten();
+            let parents = self.parents(&owner).iter();
             pending.extend(parents.map(|parent| (*parent).to_owned()));
             seen.insert(owner);
         }

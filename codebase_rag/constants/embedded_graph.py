@@ -513,6 +513,9 @@ EG_RUST_JS_TS_READ = "js_ts_read"
 EG_RUST_PYTHON_READ = "python_read"
 EG_RUST_PYTHON_INDEX = "python_index"
 EG_RUST_PYTHON_READ_AHEAD = "python_read_ahead"
+# The types of a Python caller's variables, which an extension from before step
+# 7 of its port lacks.
+EG_RUST_PYTHON_LOCAL_TYPES = "python_local_types"
 # The fold of what it reads into the project index, in walk order.
 EG_RUST_JS_TS_INDEX = "js_ts_index"
 # The same files read before pass 2, held for the fold, which an extension

@@ -32,9 +32,7 @@ def _expression(source: bytes) -> Node | None:
     root = _parser().parse(source).root_node
     if root.has_error:
         return None
-    statements = [
-        child for child in root.named_children if child.type != cs.TS_COMMENT
-    ]
+    statements = [child for child in root.named_children if child.type != cs.TS_COMMENT]
     if len(statements) != 1 or statements[0].type != cs.TS_PY_EXPRESSION_STATEMENT:
         return None
     statement = statements[0]

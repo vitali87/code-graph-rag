@@ -11,7 +11,8 @@ from .definition_index import PythonDefinitionIndex
 
 def _declared_bound(decl: Node) -> tuple[str | None, str | None]:
     """The name of a type parameter and the bound it is written with."""
-    inner = decl.named_child(0)
+    # `[T,,]` leaves one of no children, which `named_child(0)` raises for.
+    inner = next(iter(decl.named_children), None)
     if inner is not None and inner.type == "constrained_type":
         bound = safe_decode_text(inner.named_child(1))
         return safe_decode_text(inner.named_child(0)), bound

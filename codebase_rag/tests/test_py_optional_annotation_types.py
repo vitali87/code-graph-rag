@@ -276,7 +276,7 @@ def test_optional_and_forward_ref_reduction_rules() -> None:
     [
         ("\"Optional['Node']\"", "Optional[Node]"),
         ('"No" "de"', "Node"),
-        ("\"\"\"\n    Node\n\"\"\"", "Node"),
+        ('"""\n    Node\n"""', "Node"),
         ('r"Node"', "Node"),
         (r'"N\x6fde"', "Node"),
         ('"Node  # the root"', "Node"),

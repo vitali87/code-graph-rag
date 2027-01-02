@@ -47,11 +47,22 @@ impl<'t> Library<'t> {
         library
     }
 
+    /// Where the class that `path` imports is defined.
+    fn defined_at<'p>(&'p self, path: &'p str) -> &'p str {
+        let path = path.strip_prefix(BUILTINS).unwrap_or(path);
+        self.aliases.get(path).copied().unwrap_or(path)
+    }
+
+    /// `external_class_may_bind`: whether a class outside the project may have
+    /// a member `name`: one the table does not hold may have any.
+    pub fn may_bind(&self, path: &str, name: &str) -> bool {
+        !self.classes.contains_key(self.defined_at(path)) || self.members(path).contains(name)
+    }
+
     /// Every name the class has, its bases' too, by a path it is imported by
     /// (`stdlib_class_members`); none for a class the table does not hold.
     pub fn members(&self, path: &str) -> HashSet<&'t str> {
-        let path = path.strip_prefix(BUILTINS).unwrap_or(path);
-        let name = self.aliases.get(path).copied().unwrap_or(path);
+        let name = self.defined_at(path);
         let mut members = HashSet::new();
         let mut seen = HashSet::from([name]);
         let mut pending = vec![name];

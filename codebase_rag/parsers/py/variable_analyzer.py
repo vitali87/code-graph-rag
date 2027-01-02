@@ -10,6 +10,7 @@ from loguru import logger
 from tree_sitter import QueryCursor
 
 from ... import constants as cs
+from ...language_spec import decode_node_text
 from ...types_defs import (
     AliasRules,
     ASTNode,
@@ -1594,7 +1595,7 @@ class PythonVariableAnalyzerMixin(_VarBase):
             # a union, subscripted generic, or string forward ref) seeds a type.
             if return_type.isidentifier():
                 out.setdefault(
-                    f"{cs.PY_SELF_PREFIX}{name_text.decode(cs.ENCODING_UTF8)}",
+                    f"{cs.PY_SELF_PREFIX}{decode_node_text(name_text)}",
                     return_type,
                 )
 

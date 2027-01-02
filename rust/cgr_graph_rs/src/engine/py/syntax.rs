@@ -108,6 +108,7 @@ names! {
         SPLAT_PATTERN = "splat_pattern",
         STRING = "string",
         STRING_CONTENT = "string_content",
+        STRING_START = "string_start",
         SUBSCRIPT = "subscript",
         TRUE = "true",
         TRY_STATEMENT = "try_statement",
@@ -134,6 +135,7 @@ names! {
     TOKENS {
         ASYNC = "async",
         FROM = "from",
+        RETURN = "return",
         WILDCARD = "_",
     }
 }

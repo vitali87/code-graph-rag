@@ -56,6 +56,7 @@ pub mod guards;
 pub mod imports;
 #[cfg(feature = "python")]
 pub mod interpreter;
+pub mod linked;
 pub mod literal;
 pub mod methods;
 pub mod notebook;
@@ -70,6 +71,7 @@ pub mod stdlib;
 pub mod syntax;
 #[cfg(test)]
 mod tests;
+pub mod types;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -101,7 +103,7 @@ pub fn language() -> Option<Language> {
 
 /// A parser for it; None if the runtime refuses the grammar, which its tests
 /// rule out for the one compiled in.
-fn python_parser() -> Option<Parser> {
+pub fn python_parser() -> Option<Parser> {
     let mut parser = Parser::new();
     parser.set_language(&language()?).ok()?;
     Some(parser)

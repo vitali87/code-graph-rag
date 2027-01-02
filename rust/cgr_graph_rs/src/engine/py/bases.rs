@@ -105,7 +105,7 @@ impl<'f> InFile<'f> {
             registry,
             others: &self.others,
             walk_index: usize::MAX,
-            kinds: &KINDS,
+            kinds: Some(&KINDS),
         };
         let deferred = |(index, Written { name, site }): (usize, Written)| {
             let dot = name.find(DOT).unwrap_or(name.len());
@@ -150,87 +150,25 @@ pub struct Parent {
     pub external: bool,
 }
 
-/// What stage 6 reads: every definition and what each module binds.
-pub struct Stage<'a> {
-    search: Search<'a>,
-    tables: &'a Tables,
-    /// The names another language's types hold (`_TYPE_KINDS`).
-    foreign_types: &'a HashSet<String>,
-    project_name: &'a str,
+/// Where a class written by its name is looked for once every file is read
+/// (`resolve_class_name`): every definition and what each module binds.
+pub struct ClassSearch<'a> {
+    pub search: Search<'a>,
+    pub tables: &'a Tables,
+    /// The names of the types another language's definitions hold.
+    pub foreign_types: &'a HashSet<String>,
 }
 
-impl<'a> Stage<'a> {
-    pub fn new(
-        registry: &'a Registry,
-        others: &'a Others,
-        tables: &'a Tables,
-        foreign_types: &'a HashSet<String>,
-        project_name: &'a str,
-    ) -> Self {
-        Stage {
-            search: Search {
-                registry,
-                others,
-                walk_index: usize::MAX,
-                kinds: &KINDS,
-            },
-            tables,
-            foreign_types,
-            project_name,
-        }
-    }
-
-    /// `_resolve_deferred_parent_qn`: what `base` of a class of `module_qn`
-    /// names; None for a base with no edge, which keeps the name it has.
-    pub fn resolve(&self, module_qn: &str, base: &Deferred) -> Option<Parent> {
-        let own = |name| {
-            let external = false;
-            Parent { name, external }
-        };
-        let in_module = base
-            .parent
-            .strip_prefix(module_qn)
-            .and_then(|below| below.strip_prefix(DOT));
-        if base.parent == base.child {
-            // Named after the class itself, a bare name is an outer one that
-            // the class hides; a dotted one was never written so.
-            return in_module
-                .filter(|name| !name.is_empty() && !name.contains(DOT))
-                .map(external);
-        }
-        let held = self.search.base_named(&base.parent);
-        if let Some(held) = held.filter(|held| *held != base.child) {
-            return Some(own(held));
-        }
-        let Some(tail) = base
-            .parent
-            .strip_prefix(self.project_name)
-            .and_then(|below| below.strip_prefix(DOT))
-        else {
-            return Some(external(&base.parent));
-        };
-        let Some(name) = in_module else {
-            let exposed = |package: &str, simple: &str, class: &str| {
-                exposes(self.tables.imports(package), simple, class)
-            };
-            return self
-                .search
-                .unanchored(&base.parent, &base.child, tail, exposed)
-                .map(own);
-        };
-        let found = self
-            .class_named(name, module_qn)
-            .and_then(|found| self.search.base_named(&found))
-            .filter(|found| *found != base.child);
-        Some(found.map_or_else(|| external(name), own))
-    }
-
-    /// `resolve_class_name`, by the kinds a base can be: the import map, the
-    /// module and the packages around it, its star imports, then any class of
-    /// that name. With star imports only one of the module's own is: a name
+impl ClassSearch<'_> {
+    /// `resolve_class_name`: the import map, the module and the packages
+    /// around it, its star imports, then any definition of that name the
+    /// search takes. With star imports only one of the module's own is: a name
     /// they do not bind is not another module's class (issue #4292).
-    fn class_named(&self, name: &str, module_qn: &str) -> Option<String> {
-        if let Some(target) = self.tables.target(module_qn, name) {
+    /// `registered` leaves out an import that leads to no definition.
+    pub fn named(&self, name: &str, module_qn: &str, registered: bool) -> Option<String> {
+        let target = self.tables.target(module_qn, name);
+        let is_wanted = |target: &&str| !registered || self.search.registry.contains(target);
+        if let Some(target) = target.filter(is_wanted) {
             return Some(target.to_owned());
         }
         if let Some(found) = self.search.around(name, module_qn) {
@@ -293,6 +231,85 @@ impl<'a> Stage<'a> {
             }
         }
         None
+    }
+}
+
+/// What stage 6 reads: how a class is looked for, and the project's name.
+pub struct Stage<'a> {
+    classes: ClassSearch<'a>,
+    project_name: &'a str,
+}
+
+impl<'a> Stage<'a> {
+    /// `foreign_types` are the names another language's types hold
+    /// (`_TYPE_KINDS`).
+    pub fn new(
+        registry: &'a Registry,
+        others: &'a Others,
+        tables: &'a Tables,
+        foreign_types: &'a HashSet<String>,
+        project_name: &'a str,
+    ) -> Self {
+        let search = Search {
+            registry,
+            others,
+            walk_index: usize::MAX,
+            kinds: Some(&KINDS),
+        };
+        Stage {
+            classes: ClassSearch {
+                search,
+                tables,
+                foreign_types,
+            },
+            project_name,
+        }
+    }
+
+    /// `_resolve_deferred_parent_qn`: what `base` of a class of `module_qn`
+    /// names; None for a base with no edge, which keeps the name it has.
+    pub fn resolve(&self, module_qn: &str, base: &Deferred) -> Option<Parent> {
+        let own = |name| {
+            let external = false;
+            Parent { name, external }
+        };
+        let in_module = base
+            .parent
+            .strip_prefix(module_qn)
+            .and_then(|below| below.strip_prefix(DOT));
+        if base.parent == base.child {
+            // Named after the class itself, a bare name is an outer one that
+            // the class hides; a dotted one was never written so.
+            return in_module
+                .filter(|name| !name.is_empty() && !name.contains(DOT))
+                .map(external);
+        }
+        let ClassSearch { search, tables, .. } = &self.classes;
+        let held = search.base_named(&base.parent);
+        if let Some(held) = held.filter(|held| *held != base.child) {
+            return Some(own(held));
+        }
+        let Some(tail) = base
+            .parent
+            .strip_prefix(self.project_name)
+            .and_then(|below| below.strip_prefix(DOT))
+        else {
+            return Some(external(&base.parent));
+        };
+        let Some(name) = in_module else {
+            let exposed = |package: &str, simple: &str, class: &str| {
+                exposes(tables.imports(package), simple, class)
+            };
+            return search
+                .unanchored(&base.parent, &base.child, tail, exposed)
+                .map(own);
+        };
+        let found = self
+            .classes
+            .named(name, module_qn, false)
+            .and_then(|found| search.base_named(&found))
+            .filter(|found| *found != base.child);
+        Some(found.map_or_else(|| external(name), own))
     }
 }
 

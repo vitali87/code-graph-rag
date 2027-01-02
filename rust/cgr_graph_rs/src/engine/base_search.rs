@@ -63,8 +63,8 @@ pub struct Search<'a> {
     pub others: &'a Others,
     pub walk_index: usize,
     /// What a base of the language can be (`base_target_kinds`), as Python
-    /// spells the labels.
-    pub kinds: &'a [&'a str],
+    /// spells the labels; None for a search that takes any definition.
+    pub kinds: Option<&'a [&'a str]>,
 }
 
 impl Search<'_> {
@@ -87,10 +87,12 @@ impl Search<'_> {
             .map(|(_, label)| label.as_str())
     }
 
-    /// `function_registry.get(qn) in kinds`.
+    /// `kinds is None or function_registry.get(qn) in kinds`.
     pub fn is_base(&self, qualified_name: &str) -> bool {
-        self.label(qualified_name)
-            .is_some_and(|label| self.kinds.contains(&label))
+        self.kinds.is_none_or(|kinds| {
+            self.label(qualified_name)
+                .is_some_and(|label| kinds.contains(&label))
+        })
     }
 
     /// `_base_named`: the registered base `qualified_name` names in the

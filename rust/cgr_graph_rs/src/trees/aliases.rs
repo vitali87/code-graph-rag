@@ -49,6 +49,14 @@ pub struct Alias {
     pub reflected: Vec<usize>,
 }
 
+/// One `_Alias` with its leaves as nodes.
+pub struct AliasNodes<'t> {
+    pub local: String,
+    pub candidates: Vec<Node<'t>>,
+    pub dunder: Option<String>,
+    pub reflected: Vec<Node<'t>>,
+}
+
 struct Walk<'a> {
     source: &'a [u8],
     rules: &'a AliasRules,
@@ -57,6 +65,25 @@ struct Walk<'a> {
 /// `python_local_aliases(caller)`: each local's first alias in the order
 /// the twin meets them.
 pub fn local_aliases(caller: Node, source: &[u8], rules: &AliasRules) -> Vec<Alias> {
+    let indices = |nodes: Vec<Node>| {
+        nodes
+            .into_iter()
+            .map(|leaf| descendant_index(caller, leaf))
+            .collect()
+    };
+    alias_nodes(caller, source, rules)
+        .into_iter()
+        .map(|alias| Alias {
+            local: alias.local,
+            candidates: indices(alias.candidates),
+            dunder: alias.dunder,
+            reflected: indices(alias.reflected),
+        })
+        .collect()
+}
+
+/// `local_aliases`, for a caller that reads the leaves itself.
+pub fn alias_nodes<'t>(caller: Node<'t>, source: &[u8], rules: &AliasRules) -> Vec<AliasNodes<'t>> {
     let walk = Walk { source, rules };
     let mut aliases = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -71,7 +98,7 @@ pub fn local_aliases(caller: Node, source: &[u8], rules: &AliasRules) -> Vec<Ali
             continue;
         }
         if node_type == rules.assignment.as_slice() {
-            if let Some(alias) = walk.alias_of(node, caller, &seen) {
+            if let Some(alias) = walk.alias_of(node, &seen) {
                 seen.insert(alias.local.clone());
                 aliases.push(alias);
             }
@@ -127,7 +154,7 @@ impl<'a> Walk<'a> {
 
     /// The alias `assignment` records, when its target is a plain local not
     /// aliased yet and its value types something.
-    fn alias_of(&self, assignment: Node, caller: Node, seen: &HashSet<String>) -> Option<Alias> {
+    fn alias_of<'t>(&self, assignment: Node<'t>, seen: &HashSet<String>) -> Option<AliasNodes<'t>> {
         let rules = self.rules;
         let left = assignment.child_by_field_name(&rules.left_field)?;
         let right = assignment.child_by_field_name(&rules.right_field)?;
@@ -139,17 +166,11 @@ impl<'a> Walk<'a> {
             return None;
         }
         let (candidates, dunder, reflected) = self.assignment_alias(right)?;
-        let indices = |nodes: Vec<Node>| {
-            nodes
-                .into_iter()
-                .map(|leaf| descendant_index(caller, leaf))
-                .collect()
-        };
-        Some(Alias {
+        Some(AliasNodes {
             local: local.into_owned(),
-            candidates: indices(candidates),
+            candidates,
             dunder,
-            reflected: indices(reflected),
+            reflected,
         })
     }
 
