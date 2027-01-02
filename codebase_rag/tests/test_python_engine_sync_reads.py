@@ -26,6 +26,7 @@ from codebase_rag.parsers.callable_flow_scope import (
 )
 from codebase_rag.parsers.interface_fingerprint import interface_fingerprint
 from codebase_rag.parsers.utils import sorted_captures
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tests.js_ts_calls_harness import damaged, written_repo
 from codebase_rag.tests.python_callbacks_corpus import generated_callback_sources
 from codebase_rag.tests.python_engine_corpus import written_snippets
@@ -310,10 +311,12 @@ def test_an_update_reads_its_files_on_the_engine(
     written_repo(repo, edit)
 
     for synced in (python, rust):
-        if how == "sync":
-            synced.run()
-        else:
-            synced.reingest(sorted(edit), [])
+        # What these two runs read, without those `--engine-mode both` adds.
+        with not_compared():
+            if how == "sync":
+                synced.run()
+            else:
+                synced.reingest(sorted(edit), [])
         assert sorted(judged) == ([] if synced is python else sorted(edit))
         assert bool(scanned) == (synced is rust)
 
