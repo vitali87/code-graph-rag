@@ -1755,7 +1755,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    evaluations on both engines in Toolchain Tests.
 
    The first comes ahead of steps 5 and 6, which it does not read:
-   - Type inference (#TTTT): the types a caller's variables hold
+   - Type inference (#4463): the types a caller's variables hold
      (`TypeInferenceEngine.build_local_variable_type_map`), from parameters,
      annotations, assignments, loops, comprehensions, `with`, patterns,
      fixtures and the returns of what the caller calls, with the narrowing of
