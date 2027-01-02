@@ -30,24 +30,24 @@ from enum import Enum
 from pathlib import Path, PurePath
 from unittest.mock import MagicMock, patch
 
+import cgr
 import click
 import typer
 import typer.core
-from google.protobuf.descriptor import Descriptor, EnumDescriptor, FieldDescriptor
-from pydantic import AliasChoices
-from pydantic.fields import FieldInfo
-from pydantic_core import PydanticUndefined, PydanticUndefinedType
-
-import cgr
-from codebase_rag import cli as cli_module
-from codebase_rag import constants as cs
-from codebase_rag import exceptions as ex
-from codebase_rag import types_defs as td
 from codebase_rag.cli import app
 from codebase_rag.cli_help import CLICommandName
 from codebase_rag.config import AppConfig, settings
 from codebase_rag.mcp import tools as mcp_tools
 from codec import schema_pb2
+from google.protobuf.descriptor import Descriptor, EnumDescriptor, FieldDescriptor
+from pydantic import AliasChoices
+from pydantic.fields import FieldInfo
+from pydantic_core import PydanticUndefined, PydanticUndefinedType
+
+from codebase_rag import cli as cli_module
+from codebase_rag import constants as cs
+from codebase_rag import exceptions as ex
+from codebase_rag import types_defs as td
 
 PROJECT_ROOT = Path(__file__).parent.parent
 SNAPSHOT = PROJECT_ROOT / cs.SURFACE_SNAPSHOT_PATH

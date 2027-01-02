@@ -61,7 +61,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from codebase_rag import constants as cs
 from codebase_rag.canonical_graph import (
     difference,
     difference_in_order,
@@ -70,6 +69,8 @@ from codebase_rag.canonical_graph import (
     read_handoff,
 )
 from codebase_rag.types_defs import ReferenceRepo
+
+from codebase_rag import constants as cs
 from scripts.reference_graphs import (
     DEFAULT_CACHE,
     PROJECT_ROOT,
@@ -215,14 +216,14 @@ def index_in_process(
     languages `preview` names on Rust, and with `graph` its export too."""
     # Imported here, not when `record` or `check` load this module: the
     # settings merge the working directory's `.env` when they load.
-    from loguru import logger
-
-    from codebase_rag import engine_frame, index_engine
     from codebase_rag.config import load_ignore_patterns
     from codebase_rag.graph_dialects import DIALECT_SQLITE, get_dialect
     from codebase_rag.graph_updater import GraphUpdater
     from codebase_rag.parser_loader import load_parsers
     from codebase_rag.services.graph_service import MemgraphIngestor
+    from loguru import logger
+
+    from codebase_rag import engine_frame, index_engine
 
     # Warnings and errors only, as `cgr -q` shows none at all: what a run
     # says reaches the caller only when it fails.

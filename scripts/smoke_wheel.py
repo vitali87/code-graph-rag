@@ -113,9 +113,10 @@ def check_c_and_cpp_parse_with_the_crates_grammars() -> None:
     too, and any loader that reached for them fails here: by the language
     object's origin, and by how it parses the macro.
     """
-    from codebase_rag import constants as cs
     from codebase_rag.crate_grammars import crate_grammar, crate_language
     from codebase_rag.parser_loader import load_parsers
+
+    from codebase_rag import constants as cs
 
     parsers, queries = load_parsers()
     crate_version = version("cgr-graph-rs")
@@ -160,9 +161,10 @@ def check_lean_parses_with_the_crates_grammar() -> None:
     built without it leaves every `.lean` file a bare File node, and nothing
     else would say so.
     """
+    from codebase_rag.parser_loader import load_parsers
+
     from codebase_rag import constants as cs
     from codebase_rag import crate_grammars
-    from codebase_rag.parser_loader import load_parsers
 
     lang = cs.SupportedLanguage.LEAN
     crate_version = version("cgr-graph-rs")
@@ -211,10 +213,11 @@ def check_js_and_ts_run_on_the_rust_engine() -> None:
     them would index the three on Python, several times slower, and say
     nothing.
     """
-    from codebase_rag import constants as cs
     from codebase_rag.crate_grammars import crate_language
     from codebase_rag.index_engine import parse_index_engine, resolve_index_engines
     from codebase_rag.parser_loader import load_parsers
+
+    from codebase_rag import constants as cs
 
     crate_version = version("cgr-graph-rs")
     engines = resolve_index_engines(parse_index_engine(cs.IndexEngine.AUTO))
