@@ -61,6 +61,8 @@ class InMemoryGraph:
             )
         if query == cs.CYPHER_ALL_MODULE_QNS:
             return self._module_qn_rows((params or {}).get(cs.KEY_PROJECT_PREFIX))
+        if query == cs.CYPHER_ALL_MODULE_PATHS_INTERNAL:
+            return self._module_path_rows()
         if query == cs.CYPHER_ALL_DEFINITION_QNS:
             return self._definition_rows((params or {}).get(cs.KEY_PROJECT_PREFIX))
         return []
@@ -112,14 +114,18 @@ class InMemoryGraph:
                 continue
             qn = props.get(cs.KEY_QUALIFIED_NAME)
             if isinstance(qn, str) and qn.startswith(prefix):
-                rows.append(
-                    {
-                        cs.KEY_QUALIFIED_NAME: qn,
-                        cs.KEY_LABEL: label,
-                        cs.KEY_PATH: props.get(cs.KEY_PATH),
-                    }
-                )
+                rows.append({cs.KEY_QUALIFIED_NAME: qn, cs.KEY_LABEL: label})
         return rows
+
+    def _module_path_rows(self) -> list[ResultRow]:
+        # Mirrors the seeding of a fresh updater's modules: one the graph does
+        # not name the file of counts as not indexed, and no edge leads there.
+        keys = (cs.KEY_QUALIFIED_NAME, cs.KEY_PATH)
+        return [
+            {key: props.get(key) for key in keys}
+            for (label, _uid), props in self.nodes.items()
+            if label == cs.NodeLabel.MODULE
+        ]
 
     def _affected_caller_rows(
         self, paths: PropertyValue, prefix: PropertyValue
