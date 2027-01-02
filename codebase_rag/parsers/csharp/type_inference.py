@@ -4653,7 +4653,14 @@ class CSharpTypeInferenceEngine:
                 arity = self.csharp_class_generic_arity.get(qn, 0)
                 leaf = leaf_type_segment(qn)
                 return f"{leaf}`{arity}" if arity else leaf
-            return predefined_keyword(cleaned)
+            name = strip_generic_arguments(cleaned)
+            if predefined_keyword(cleaned) is None and (
+                name.startswith(cs.CSHARP_RESOLVED_PREFIX)
+                or self._type_name_to_qn(name, module_qn) is not None
+            ):
+                # A shape built on a project type, or a library's type the
+                # caller's file knows one of the project's own by.
+                return None
         return predefined_keyword(cleaned) or annotate_type_ref(cleaned)
 
     def _awaited_argument(

@@ -345,3 +345,107 @@ namespace CallerNs
     assert go_edges, "expected Go() edge"
     assert all("Domain.Item.Go" in dst for dst, _ in go_edges), go_edges
     assert not any("CallerNs.Item.Go" in dst for dst, _ in go_edges), go_edges
+
+
+def test_an_awaited_library_type_takes_the_projects_extension_methods(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "Ext.cs").write_text(
+        """
+using System.Net.Http;
+
+namespace App;
+
+public static class Ext
+{
+    public static void Tag(this HttpClient client) { }
+    public static void Tag(this string text) { }
+}
+""",
+        encoding="utf-8",
+    )
+    (csharp_project / "Use.cs").write_text(
+        """
+using System.Net.Http;
+using System.Threading.Tasks;
+
+namespace App;
+
+public class Loader
+{
+    public async Task<HttpClient> Load() => new HttpClient();
+    public async Task<HttpClient?> Maybe() => null;
+    public HttpClient Now() => new HttpClient();
+
+    public void Sync() { var c = Now(); c.Tag(); }
+    public async Task Local() { var c = await Load(); c.Tag(); }
+    public async Task Direct() { (await Load()).Tag(); }
+    public async Task Nullable() { (await Maybe())!.Tag(); }
+}
+""",
+        encoding="utf-8",
+    )
+
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+
+    for caller in ("Sync", "Local", "Direct", "Nullable"):
+        tagged = [
+            link
+            for link in _targets_from(mock_ingestor, f"Loader.{caller}")
+            if ".Tag(" in link[0]
+        ]
+        assert [(dst.rpartition(".Tag")[2], how) for dst, how in tagged] == [
+            ("(HttpClient)", _EXACT)
+        ], caller
+
+
+def test_an_awaited_library_type_is_not_the_callers_own_of_that_name(
+    csharp_project: Path, mock_ingestor: MagicMock
+) -> None:
+    (csharp_project / "Loader.cs").write_text(
+        """
+using System.Net.Http;
+using System.Threading.Tasks;
+
+namespace Lib;
+
+public class Loader
+{
+    public async Task<HttpClient> Load() => new HttpClient();
+}
+""",
+        encoding="utf-8",
+    )
+    (csharp_project / "Use.cs").write_text(
+        """
+using System.Threading.Tasks;
+using Lib;
+
+namespace App;
+
+public class HttpClient { }
+
+public static class Ext
+{
+    public static void Tag(this HttpClient client) { }
+}
+
+public class Use
+{
+    public async Task Awaited(Loader loader)
+    {
+        var c = await loader.Load();
+        c.Tag();
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
+    run_updater(csharp_project, mock_ingestor, skip_if_missing=SKIP)
+
+    assert [
+        how
+        for dst, how in _targets_from(mock_ingestor, "Use.Awaited")
+        if ".Tag(" in dst and how == _EXACT
+    ] == []
