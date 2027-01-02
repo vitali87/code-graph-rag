@@ -1988,7 +1988,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
    - Tests: every test that syncs after an edit, on the preview, compared;
      a sync of django after the `functional.py` edit timed against
      Python's.
-   - First part (#PREINGEST): a re-ingest and a run of a single file read and
+   - First part (#4477): a re-ingest and a run of a single file read and
      fold their Python files on the engine, as JS/TS's do, and write its rows,
      its facts and its calls. A re-ingest folds the files it re-parses and
      those the graph holds, or the updater has registered; a single file's run
@@ -2028,7 +2028,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      `test_route_call_endpoints.py`'s Flask and FastAPI cases, and the
      endpoint prefix tests. `evals.flow_ground_truth`'s Python corpus
      scores the same.
-   - Done in #PIOVIEW. With the group on, the walk of a file also lists its
+   - Done in #4478. With the group on, the walk of a file also lists its
      callers (`engine::py::calls::io`), each with what every call under it
      leads to, asked as the flow walk asks: by the whole text of what is
      called, and without where it stands. The view itself is JS/TS's:
@@ -2053,7 +2053,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
       their measured time.
     - Worked when: every cell passes; the pull request lists the marked
       tests and the cells' times.
-    - Done in #PJOIN. `CGR_INDEX_ENGINE=python=rust`, or `rust` alone, puts a
+    - Done in #4479. `CGR_INDEX_ENGINE=python=rust`, or `rust` alone, puts a
       user's Python files on the engine from here on; the default stays. With
       it py-tree-sitter takes Python's grammar from the crate in every
       process, and CI gains three checks beside the unit cells, each until
