@@ -120,6 +120,11 @@ impl<K: Hash + Eq + Clone, V> Ordered<K, V> {
         &mut self.entries[at].1
     }
 
+    /// Where `key` stands among the keys.
+    pub fn place(&self, key: &K) -> Option<usize> {
+        self.index.get(key).copied()
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
         self.entries.iter().map(|(key, value)| (key, value))
     }

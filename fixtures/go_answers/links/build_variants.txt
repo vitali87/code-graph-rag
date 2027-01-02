@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.shape.i_linux.I	{"label":"Interface"}
 definition	demo.shape.i_linux.I.Area	{"label":"Method"}
 definition	demo.shape.i_windows.I	{"label":"Interface"}

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.svc.Svc	{"label":"Class"}
 definition	demo.svc.Svc.go	{"label":"Method"}
 definition	demo.user.Sub	{"label":"Class"}

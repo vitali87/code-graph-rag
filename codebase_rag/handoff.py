@@ -49,6 +49,21 @@ exports and the folded overloads come from the definition pass, so a new
 updater's sync holds those of the files it parsed alone, as its registries
 do. The `both` cells compare a sync on its file plan and graph, not on this
 file.
+
+From format version 4 it also holds Python's own tables
+(docs/reports/PHASE4_PYTHON.md, section 7): the names each module's `__all__`
+lists; the names it imports, a star import as `*<module>`, in the order it
+binds them last; every target of a name that two imports bind; why an import
+does not run when the module is loaded, because a function holds it or
+`TYPE_CHECKING` guards it; the names imported under an `if` or a `try`; what
+the module's namespace holds once it has run; the start bytes of its
+`@overload` stubs folded into an implementation; each class body's alias of
+a method (`run = _run`) and its members that are no methods; each source root
+an import is looked up under; and each `.pyi` stub that is not read, with the
+implementation indexed in its place. An `__all__` that lists nothing gets a
+line, for such a module exports nothing, while one that is computed gets
+none, as a module without one. The namespace is written path by path, one for
+each way through the module's branches (`_runtime_value`).
 """
 
 from __future__ import annotations
@@ -61,6 +76,11 @@ from .canonical_graph import canonical_json
 from .language_spec import get_language_for_extension, parser_extension
 from .parsers.js_exports import JsExport, JsMemberExport, JsNamespaceExport
 from .parsers.notebook import is_notebook_path
+from .parsers.python_runtime_exports import (
+    DeferredRuntimeBinding,
+    PythonRuntimeExports,
+    RuntimeBindingValue,
+)
 from .types_defs import (
     GoBuildConstraint,
     GoProjectIndex,
@@ -68,6 +88,8 @@ from .types_defs import (
     JsProjectIndex,
     PlannedFile,
     ProjectIndex,
+    PyModuleTables,
+    PyProjectIndex,
     TsconfigRules,
 )
 from .utils.path_utils import cached_relative_path
@@ -391,10 +413,157 @@ def _surrogates_escaped(line: str) -> str:
     )
 
 
+class _LateReads:
+    """The aliases a module binds to a name that an earlier star import may
+    have replaced (`run = impl` below `from x import *`), each written once.
+
+    One holds the bindings it was read among, and those can hold another, so
+    a chain of them written in place would grow with its square and nest as
+    deep as it is long. Each is a row here instead, after the rows it reads,
+    and is named by its number wherever it is bound."""
+
+    def __init__(self) -> None:
+        self.rows: list[JsonValue] = []
+        self._numbers: dict[str, int] = {}
+        # By identity: comparing two chains would walk both.
+        self._seen: dict[int, int] = {}
+
+    def value(self, bound: RuntimeBindingValue) -> JsonValue:
+        if isinstance(bound, str):
+            # Empty where a later write or a branch leaves the name unknown.
+            return bound or None
+        pending = [bound]
+        while pending:
+            binding = pending[-1]
+            unread = [
+                held
+                for _name, held in binding.snapshot
+                if isinstance(held, DeferredRuntimeBinding)
+                and id(held) not in self._seen
+            ]
+            if unread:
+                pending.extend(unread)
+                continue
+            self._add(binding)
+            pending.pop()
+        return self._seen[id(bound)]
+
+    def _add(self, binding: DeferredRuntimeBinding) -> None:
+        if id(binding) in self._seen:
+            return
+        row: dict[str, JsonValue] = {
+            "among": [[name, self._held(held)] for name, held in binding.snapshot],
+            "name": binding.name,
+        }
+        if binding.attr is not None:
+            row["attribute"] = binding.attr
+        text = canonical_json(row)
+        if text not in self._numbers:
+            self._numbers[text] = len(self.rows)
+            self.rows.append(row)
+        self._seen[id(binding)] = self._numbers[text]
+
+    def _held(self, bound: RuntimeBindingValue) -> JsonValue:
+        if isinstance(bound, str):
+            return bound or None
+        return self._seen[id(bound)]
+
+
+def _runtime_value(runtime: PythonRuntimeExports) -> JsonValue:
+    """What a Python module's namespace may hold once it has run: for each way
+    through its branches, in the order the source reaches them, the names it
+    binds, each above or below the star imports it was bound above or below.
+    A name goes with what it is bound to, null where that is not known, or the
+    number of a row of `late`."""
+    late = _LateReads()
+    paths: list[JsonValue] = [
+        [[name, late.value(bound)] for name, bound in path.items()]
+        for path in runtime.paths
+    ]
+    value: dict[str, JsonValue] = {"paths": paths}
+    if late.rows:
+        value["late"] = late.rows
+    return value
+
+
+def _py_module_lines(module_qn: str, tables: PyModuleTables) -> list[str]:
+    """The lines of what Python keeps of one module."""
+    lines = [
+        _line(
+            cs.HandoffKind.PY_REBIND,
+            module_qn,
+            {"name": name, "targets": [*sorted(targets)]},
+        )
+        for name, targets in tables.rebinds.items()
+    ]
+    lines.extend(
+        _line(cs.HandoffKind.PY_IMPORT_SCOPE, module_qn, {"name": name, "scope": scope})
+        for name, scope in tables.import_scopes.items()
+    )
+    if tables.exported is not None:
+        lines.append(
+            _line(cs.HandoffKind.PY_ALL, module_qn, [*sorted(tables.exported)])
+        )
+    if tables.runtime is not None and any(tables.runtime.paths):
+        value = _runtime_value(tables.runtime)
+        lines.append(_line(cs.HandoffKind.PY_RUNTIME, module_qn, value))
+    lists: tuple[tuple[cs.HandoffKind, list[JsonValue]], ...] = (
+        (cs.HandoffKind.PY_BINDING_ORDER, [*tables.binding_order]),
+        (cs.HandoffKind.PY_CONDITIONAL, [*sorted(tables.conditional)]),
+        (cs.HandoffKind.PY_OVERLOAD, [*sorted(tables.overloads)]),
+    )
+    lines.extend(_line(kind, module_qn, found) for kind, found in lists if found)
+    return lines
+
+
+def _py_lines(repo_path: Path, definitions: Set[str], py: PyProjectIndex) -> list[str]:
+    """The lines of Python's own tables, of the classes the index holds only,
+    as Go's are."""
+    lines = [
+        line
+        for module_qn, tables in py.modules.items()
+        for line in _py_module_lines(module_qn, tables)
+    ]
+    for alias_qn, targets in py.member_aliases:
+        class_qn, _, alias = alias_qn.rpartition(cs.SEPARATOR_DOT)
+        if class_qn in definitions:
+            lines.append(
+                _line(
+                    cs.HandoffKind.PY_CLASS_ALIAS,
+                    class_qn,
+                    {"alias": alias, "members": [*targets]},
+                )
+            )
+    lines.extend(
+        _line(cs.HandoffKind.PY_NON_METHOD, class_qn, [*sorted(names)])
+        for class_qn, names in py.non_method_members
+        if class_qn in definitions
+    )
+    lines.extend(
+        # In the order they are asked: the first that holds the module answers.
+        _line(cs.HandoffKind.PY_SOURCE_ROOT, top, [[*root] for root in roots])
+        for top, roots in py.source_roots.items()
+        if roots
+    )
+    lines.extend(
+        _line(
+            cs.HandoffKind.PY_STUB,
+            cached_relative_path(stub, repo_path).as_posix(),
+            {
+                "implementation": cached_relative_path(
+                    implementation, repo_path
+                ).as_posix()
+            },
+        )
+        for stub, implementation in py.stubs
+    )
+    return lines
+
+
 def write_project_index(directory: Path, repo_path: Path, index: ProjectIndex) -> None:
     """Write `index.txt`: the modules, definitions, simple names, imports and
-    parents the run registered, and Go's and JS/TS's own tables, every line
-    sorted."""
+    parents the run registered, and Go's, JS/TS's and Python's own tables,
+    every line sorted."""
     lines = [
         module_line(
             module_qn,
@@ -420,4 +589,5 @@ def write_project_index(directory: Path, repo_path: Path, index: ProjectIndex) -
     lines.extend(_go_lines(repo_path, index.modules, definitions.keys(), index.go))
     lines.extend(_js_module_lines(index.modules, index.imports, index.js))
     lines.extend(_js_resolution_lines(repo_path, index.js))
+    lines.extend(_py_lines(repo_path, definitions.keys(), index.py))
     _write(directory, cs.HandoffFile.INDEX, sorted(lines))

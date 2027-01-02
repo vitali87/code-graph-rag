@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.m.m.F	{"label":"Function"}
 go_package	demo.m.m	{"clause":"m"}
 module	demo.m.m	{"language":"go","path":"m/m.go"}

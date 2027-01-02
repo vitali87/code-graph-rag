@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.device.run	{"label":"Function"}
 definition	demo.device.stop	{"label":"Function"}
 definition	demo.device.web.run	{"label":"Function"}

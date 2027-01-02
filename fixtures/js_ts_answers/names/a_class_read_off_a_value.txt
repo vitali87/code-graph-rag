@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Outer	{"label":"Class"}
 definition	demo.a.Outer.Inner	{"label":"Class"}
 definition	demo.a.Outer.Inner.go	{"label":"Method"}

@@ -25,13 +25,14 @@ use std::collections::HashSet;
 use tree_sitter::Node;
 
 use super::extract::{callable_params, children, named_children, parameter_names, text};
+use super::go_parser;
 use super::syntax::{
     CALL_EXPRESSION, COMMA, COMMENT, EXPRESSION_LIST, FIELD_ARGUMENTS, FIELD_BODY, FIELD_FIELD,
     FIELD_FUNCTION, FIELD_LEFT, FIELD_NAME, FIELD_RIGHT, FUNCTION_DECLARATION, FUNC_LITERAL,
     IDENTIFIER, METHOD_DECLARATION, RETURN_STATEMENT, SELECTOR_EXPRESSION, SHORT_VAR_DECLARATION,
     TYPE_ALIAS, TYPE_SPEC,
 };
-use super::{go_parser, wide_source};
+use crate::engine::read::wide_source;
 use crate::engine::Engine;
 
 /// A call handing on the function's own parameter at `parameter`, at the

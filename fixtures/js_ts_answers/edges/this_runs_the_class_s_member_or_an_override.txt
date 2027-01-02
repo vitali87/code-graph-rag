@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Other	{"label":"Class"}
 definition	demo.a.Other.area	{"label":"Method"}
 definition	demo.a.Round	{"label":"Class"}

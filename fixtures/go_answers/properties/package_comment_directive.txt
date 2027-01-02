@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 go_build	g/g.go	{"constraint":"linux"}
 go_package	demo.g.g	{"clause":"g"}
 module	demo.g.g	{"language":"go","path":"g/g.go"}

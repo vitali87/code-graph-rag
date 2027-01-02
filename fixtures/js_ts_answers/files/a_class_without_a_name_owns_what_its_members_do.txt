@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Fifth	{"label":"Class"}
 definition	demo.a.Fifth.go	{"label":"Method"}
 definition	demo.a.First	{"label":"Class"}

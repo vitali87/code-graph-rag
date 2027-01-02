@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::events::{self, text, Events, Field};
 use super::pypath::mkdir_parents;
 use super::pytext::{int_of_str, path_error_text};
-use crate::engine::go::read_head;
+use crate::engine::read::read_head;
 use crate::engine::state::python_mtime;
 
 /// A folder lock older than this outlived any build (`_LEGACY_STALE_SECONDS`).

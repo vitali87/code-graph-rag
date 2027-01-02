@@ -10,6 +10,7 @@ from collections.abc import (
     KeysView,
     Mapping,
     Sequence,
+    Set,
 )
 from contextlib import AbstractContextManager
 from enum import StrEnum
@@ -31,6 +32,7 @@ from .constants import (
     AuditCheck,
     EdgeResolution,
     FileTier,
+    ImportScope,
     IndexEngine,
     NodeLabel,
     RelationshipType,
@@ -47,6 +49,7 @@ if TYPE_CHECKING:
     from .models import LanguageSpec
     from .parsers.frontends.protocol import CallSiteKey
     from .parsers.js_exports import JsExport
+    from .parsers.python_runtime_exports import PythonRuntimeExports
 
 type LanguageLoader = Callable[[], Language] | None
 
@@ -1186,6 +1189,77 @@ class JsTsClaim(NamedTuple):
     module_qn: str
 
 
+class PythonClaim(NamedTuple):
+    """A Python file the Rust engine reads (docs/reports/PHASE4_PYTHON.md,
+    section 3): its path from the root and the module name the run gave
+    it."""
+
+    path: str
+    module_qn: str
+
+
+class PythonImport(NamedTuple):
+    """An import statement of a Python file as it is written."""
+
+    # Its start line from 1 and column, and its end's.
+    site: tuple[int, int, int, int]
+    # Why it does not run when the module is imported; None when it does.
+    scope: ImportScope | None
+    # Under an `if` or a `try`, so another statement may bind its names.
+    conditional: bool
+    # The dots before a `from` import's module and the module's name, "" for
+    # none; None for an `import`.
+    module: tuple[int, str] | None
+    # Each name as written and the one it is bound to, None for a module an
+    # `import` gives no alias.
+    names: list[tuple[str, str | None]]
+    # `from m import *`.
+    star: bool
+
+
+class PythonImportEdge(NamedTuple):
+    """An IMPORTS edge of a Python module before its target is settled: the
+    name the import means and its site, as `DeferredImportEdge` holds them."""
+
+    full_name: str
+    site: PropertyDict
+
+
+class PythonImportTables(NamedTuple):
+    """What a Python module's imports bind, as the import processor keeps
+    it."""
+
+    # Each name and its target, a star import as `*module`.
+    mapping: dict[str, str]
+    # The names by the statement that bound each last; None where that is the
+    # order of `mapping`.
+    binding_order: tuple[str, ...] | None
+    # The names whose last import does not run with the module.
+    import_scopes: dict[str, ImportScope]
+    # Every target of a name that two imports bind apart.
+    rebinds: dict[str, set[str]]
+    # The names first bound under an `if` or a `try`.
+    conditional: set[str]
+    edges: list[PythonImportEdge]
+
+
+class PythonDefinitionFile(NamedTuple):
+    """What the Rust engine reads of a Python file: its path from the root,
+    the md5 of the bytes it read, as lowercase hex, and its node rows in
+    pass 2's order, the Module's first, each as `GoDefinitionRow` holds a Go
+    node's."""
+
+    path: str
+    digest: str
+    rows: Sequence[GoDefinitionRow]
+    # The names `__all__` lists; None where the module sets none, or not in a
+    # way the source spells out.
+    exported: frozenset[str] | None
+    # The `import`s, then the `from` imports, each in source order.
+    imports: list[PythonImport]
+    bindings: PythonImportTables
+
+
 class JsTsExtras(NamedTuple):
     """The tables pass 2's module extras fill for one JS/TS file: the
     definition a direct `module.exports = function ...` exports, the label
@@ -1637,11 +1711,43 @@ class JsProjectIndex(NamedTuple):
     overloads: Mapping[str, frozenset[int]]
 
 
+class PyModuleTables(NamedTuple):
+    """What the import parse and pass 2 keep of one Python module: the names
+    its `__all__` lists (none when it has none, or one that is computed), the
+    names it imports in the order it binds them last, every target of a name
+    two imports bind, why an import does not run when the module is loaded,
+    the names imported under an `if` or `try`, what its namespace holds once
+    it has run, and the start bytes of its folded `@overload` stubs."""
+
+    exported: frozenset[str] | None
+    binding_order: Sequence[str]
+    rebinds: Mapping[str, Set[str]]
+    import_scopes: Mapping[str, ImportScope]
+    conditional: Set[str]
+    runtime: PythonRuntimeExports | None
+    overloads: frozenset[int]
+
+
+class PyProjectIndex(NamedTuple):
+    """Python's own tables, as the import and definition processors and the
+    registry keep them once the deferred definitions are resolved
+    (docs/reports/PHASE4_PYTHON.md, section 7): each module's, each class
+    body's method aliases by qualified name, the members of a class that are
+    no methods, the source roots by the first part of the names they answer
+    for, and the implementation each skipped stub yields to."""
+
+    modules: Mapping[str, PyModuleTables]
+    member_aliases: Iterable[tuple[str, Sequence[str]]]
+    non_method_members: Iterable[tuple[str, Set[str]]]
+    source_roots: Mapping[str, Sequence[tuple[str, str]]]
+    stubs: Iterable[tuple[Path, Path]]
+
+
 class ProjectIndex(NamedTuple):
     """What the project index hand-off reads once the deferred definitions are
     resolved: the module paths, the definition registry and its simple names,
     the import maps and each class's parents, as the indexer keeps them, and
-    Go's and JS/TS's own tables."""
+    Go's, JS/TS's and Python's own tables."""
 
     modules: Mapping[str, Path]
     definitions: Iterable[tuple[str, NodeType]]
@@ -1650,6 +1756,7 @@ class ProjectIndex(NamedTuple):
     parents: Mapping[str, Sequence[str]]
     go: GoProjectIndex
     js: JsProjectIndex
+    py: PyProjectIndex
 
 
 class LanguageImport(NamedTuple):

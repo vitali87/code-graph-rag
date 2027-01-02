@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.a.handler	{"label":"Function"}
 definition	demo.p.b.Use	{"label":"Function"}
 go_package	demo.p.a	{"clause":"p"}

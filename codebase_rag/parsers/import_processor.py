@@ -39,6 +39,7 @@ from ..types_defs import (
     LanguageQueries,
     LuaMemberAlias,
     PropertyDict,
+    PyModuleTables,
     ScalaAlias,
     ScalaBlockImports,
     ScalaImportBinding,
@@ -1391,11 +1392,9 @@ def _site_start(site: PropertyDict | None) -> tuple[int, int]:
 
 
 def _python_string_literal(node: Node) -> str | None:
-    if node.type != cs.TS_PY_STRING or node.text is None:
+    if node.type != cs.TS_PY_STRING or (text := safe_decode_text(node)) is None:
         return None
-    match = re.fullmatch(
-        cs.PY_DUNDER_ALL_ENTRY_PATTERN, node.text.decode(cs.ENCODING_UTF8)
-    )
+    match = re.fullmatch(cs.PY_DUNDER_ALL_ENTRY_PATTERN, text)
     return match.group(cs.KEY_NAME) if match else None
 
 
@@ -5652,6 +5651,28 @@ class ImportProcessor:
         order = tuple(sorted(mapping, key=lambda key: _site_start(sites.get(key))))
         if order != tuple(mapping):
             self.python_binding_order[module_qn] = order
+
+    def python_module_tables(
+        self, module_qn: str, overloads: frozenset[int]
+    ) -> PyModuleTables:
+        """What the hand-off reads of a Python module: its import parse's
+        tables, with the `overloads` pass 2 folded in it."""
+        mapping = self.import_mapping.get(module_qn, {})
+        sites = self._import_sites.get(module_qn, {})
+        return PyModuleTables(
+            exported=self.python_module_all.get(module_qn),
+            # Kept only where it is not the map's own order.
+            binding_order=self.python_binding_order.get(module_qn, tuple(mapping)),
+            rebinds=self.python_import_rebinds.get(module_qn, {}),
+            import_scopes={
+                name: cs.ImportScope(site[cs.KEY_IMPORT_SCOPE])
+                for name, site in sites.items()
+                if cs.KEY_IMPORT_SCOPE in site
+            },
+            conditional=self.conditional_imports.get(module_qn, set()),
+            runtime=self.python_runtime_export_states.get(module_qn),
+            overloads=overloads,
+        )
 
     @property
     def python_star_rules(self) -> PythonStarRules:

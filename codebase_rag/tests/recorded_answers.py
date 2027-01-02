@@ -3,10 +3,10 @@ files while two engines indexed the language, so that the one left can be held
 to them (docs/reports/PHASE3_GO.md, section 6).
 
 An `Answers` is one language's folder of `fixtures`: a file for each
-repository, holding the lines of its project index (`index.txt`) and those of
-its stored graph as `canonical_graph.py` writes them, but for the folders,
-files and patterns, which no code of the language writes. `go_recorded.py` and
-`js_ts_recorded.py` say which repositories those are.
+repository, holding the lines of its project index (`index.txt`) but its
+header, and those of its stored graph as `canonical_graph.py` writes them, but
+for the folders, files and patterns, which no code of the language writes.
+`go_recorded.py` and `js_ts_recorded.py` say which repositories those are.
 
 Setting the folder's variable (`CGR_RECORD_GO_ANSWERS=1`) makes a test that
 would hold the engine to an answer write it instead.
@@ -160,4 +160,7 @@ def indexed(repo: Path, scratch: Path) -> list[str]:
         )
     index = (scratch / "handoffs" / _INDEX).read_text(encoding=cs.ENCODING_UTF8)
     graph = [line for line in canonical(export, repo) if _is_the_languages(line)]
-    return [*filter(None, index.split("\n")), *graph]
+    # The first line names the file's format, which `test_handoff.py` holds: a
+    # new section for another language is no new answer about this one.
+    _, *rows = index.split("\n")
+    return [*filter(None, rows), *graph]

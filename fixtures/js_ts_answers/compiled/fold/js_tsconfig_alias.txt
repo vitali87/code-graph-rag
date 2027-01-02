@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.apps.web.src.page.page	{"label":"Function"}
 definition	demo.apps.web.src.ui.button.button	{"label":"Function"}
 definition	demo.src.main.show	{"label":"Function"}

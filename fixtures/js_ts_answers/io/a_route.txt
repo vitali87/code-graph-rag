@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.client.send	{"label":"Function"}
 definition	demo.help.save	{"label":"Function"}
 definition	demo.server.update	{"label":"Function"}

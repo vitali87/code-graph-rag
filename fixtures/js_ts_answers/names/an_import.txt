@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.f	{"label":"Function"}
 definition	demo.deep.far.far	{"label":"Function"}
 definition	demo.deep.far.near	{"label":"Function"}

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Color	{"label":"Enum"}
 definition	demo.a.D	{"label":"Class"}
 definition	demo.a.N	{"label":"Class"}

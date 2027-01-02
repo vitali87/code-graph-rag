@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.Tile.vue.cancel	{"label":"Function"}
 definition	demo.Tile.vue.save	{"label":"Function"}
 definition	demo.g0000.anonymous_5_56	{"label":"Function"}

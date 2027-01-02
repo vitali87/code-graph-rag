@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.q.f.Factory	{"label":"Function"}
 definition	demo.q.f.T	{"label":"Class"}
 definition	demo.q.f.T.Run	{"label":"Method"}

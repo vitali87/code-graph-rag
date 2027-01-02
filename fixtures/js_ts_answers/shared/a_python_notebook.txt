@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.a.C	{"label":"Class"}
 definition	demo.p.a.C.m	{"label":"Method"}
 definition	demo.p.a.f	{"label":"Function"}
@@ -14,6 +13,7 @@ js_export	demo.p.b	{"binding":"demo.p.b.r","kind":"local","name":"r"}
 module	demo.p.a	{"language":"javascript","path":"p/a.js"}
 module	demo.p.a.ipynb	{"language":"python","path":"p/a.ipynb"}
 module	demo.p.b	{"language":"javascript","path":"p/b.js"}
+py_runtime	demo.p.a.ipynb	{"paths":[[["f",null],["C",null]]]}
 simple_name	C	["demo.p.a.C","demo.p.a.ipynb.C"]
 simple_name	f	["demo.p.a.f","demo.p.a.ipynb.f"]
 simple_name	g	["demo.p.a.g"]

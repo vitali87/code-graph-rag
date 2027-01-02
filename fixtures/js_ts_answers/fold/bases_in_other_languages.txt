@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.app.A	{"label":"Class"}
 definition	demo.app.B	{"label":"Class"}
 definition	demo.base.Base	{"label":"Class"}
@@ -14,6 +13,7 @@ inherits	demo.zapp.Z	["Base"]
 module	demo.app	{"language":"typescript","path":"app.ts"}
 module	demo.base	{"language":"python","path":"base.py"}
 module	demo.zapp	{"language":"typescript","path":"zapp.ts"}
+py_runtime	demo.base	{"paths":[[["Base",null],["Shape",null]]]}
 simple_name	A	["demo.app.A"]
 simple_name	B	["demo.app.B"]
 simple_name	Base	["demo.base.Base"]

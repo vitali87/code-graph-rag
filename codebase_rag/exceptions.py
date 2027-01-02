@@ -49,6 +49,12 @@ JS_TS_ENGINE_MISSING = (
     "install the release this cgr asks for, or rebuild the extension from this "
     "checkout."
 )
+# The preview runs Python on an engine the extension must hold
+# (python_engine.py).
+PYTHON_ENGINE_MISSING = (
+    "A preview puts Python on the Rust engine, but this cgr-graph-rs holds no "
+    "Python engine; rebuild the extension from this checkout."
+)
 JS_TS_HAND_BACK_NEEDS_CALLS = (
     "The JS/TS fold was not asked for what the run's calls are asked with, "
     "which the run's tables are filled from."

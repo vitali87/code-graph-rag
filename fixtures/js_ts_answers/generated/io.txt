@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.m0.C0	{"label":"Class"}
 definition	demo.m0.C0.constructor	{"label":"Method"}
 definition	demo.m0.C0.put	{"label":"Method"}

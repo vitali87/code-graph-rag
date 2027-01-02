@@ -111,13 +111,22 @@ struct Bounded {
 unsafe impl Send for Bounded {}
 unsafe impl Sync for Bounded {}
 
-/// One grammar per process: `bounded_serialize` is handed no language, so it
-/// can call only one grammar's own `serialize`.
-static BOUNDED: OnceLock<Bounded> = OnceLock::new();
+/// The grammars one process bounds, each in a slot of its own: a `serialize`
+/// is handed no language, so each slot's calls one grammar's own.
+static BOUNDED: [OnceLock<Bounded>; 2] = [const { OnceLock::new() }; 2];
+/// The slot of the first grammar a caller asks `bounded` for: the Python
+/// package's, as the parser loader does.
+const PACKAGE: usize = 0;
+/// The slot of the grammar this crate compiles in (`python_language`). The two
+/// are one release, but each library has a scanner of its own.
+const COMPILED: usize = 1;
 
-unsafe extern "C" fn bounded_serialize(payload: *mut c_void, buffer: *mut c_char) -> c_uint {
+unsafe extern "C" fn bounded_serialize<const SLOT: usize>(
+    payload: *mut c_void,
+    buffer: *mut c_char,
+) -> c_uint {
     // Set before the copy, the only grammar that calls this, is handed out.
-    let Some(bounded) = BOUNDED.get() else {
+    let Some(bounded) = BOUNDED[SLOT].get() else {
         return 0;
     };
     let mut spare: [c_char; SPARE] = [0; SPARE];
@@ -134,13 +143,39 @@ unsafe extern "C" fn bounded_serialize(payload: *mut c_void, buffer: *mut c_char
 /// A copy of `raw` whose scanner writes nothing past the runtime's buffer, a
 /// static that lives as long as this library. The same copy every time for
 /// the same grammar; None when `raw` is not an ABI 15 grammar with an
-/// external scanner, or is not the grammar bounded first.
+/// external scanner, is not the grammar bounded first, or is itself a copy.
 ///
 /// # Safety
 ///
 /// `raw` is null or a grammar's static `TSLanguage`, which lives as long as
 /// the process.
 pub unsafe fn bounded(raw: *const ()) -> Option<*const ()> {
+    let is_copy = |held: &Bounded| held.copy.cast() == raw;
+    if BOUNDED.iter().filter_map(OnceLock::get).any(is_copy) {
+        return None;
+    }
+    // SAFETY: the caller's.
+    unsafe { bounded_in::<PACKAGE>(raw) }
+}
+
+/// The entry point of the Python grammar this crate compiles in: its bounded
+/// copy, so the engine parses with it as py-tree-sitter does.
+pub unsafe extern "C" fn python_language() -> *const () {
+    // SAFETY: a grammar's entry point takes nothing and returns its static
+    // language.
+    let raw = unsafe { tree_sitter_python::LANGUAGE.into_raw()() };
+    // The grammar's own when it cannot be copied, as another ABI's cannot:
+    // `the_compiled_python_is_bounded` fails for a release that is one.
+    // SAFETY: the grammar's static language.
+    unsafe { bounded_in::<COMPILED>(raw) }.unwrap_or(raw)
+}
+
+/// `bounded`, into the slot named: None too when it holds another grammar.
+///
+/// # Safety
+///
+/// As `bounded`.
+unsafe fn bounded_in<const SLOT: usize>(raw: *const ()) -> Option<*const ()> {
     let raw = raw.cast::<RawLanguage>();
     if raw.is_null() {
         return None;
@@ -153,9 +188,9 @@ pub unsafe fn bounded(raw: *const ()) -> Option<*const ()> {
     // SAFETY: an ABI 15 grammar is laid out as `RawLanguage`.
     let language = unsafe { ptr::read(raw) };
     let serialize = language.external_scanner.serialize?;
-    let bounded = BOUNDED.get_or_init(|| {
+    let bounded = BOUNDED[SLOT].get_or_init(|| {
         let mut copy = language;
-        copy.external_scanner.serialize = Some(bounded_serialize);
+        copy.external_scanner.serialize = Some(bounded_serialize::<SLOT>);
         Bounded {
             original: raw,
             serialize,

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.ext_test.S.Ext	{"label":"Method"}
 definition	demo.p.fixture_test.Fixture	{"label":"Class"}
 definition	demo.p.fixture_test.Fixture.Check	{"label":"Method"}

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Pen	{"label":"Class"}
 definition	demo.a.Pen.log	{"label":"Method"}
 definition	demo.a.Pen.mark	{"label":"Method"}

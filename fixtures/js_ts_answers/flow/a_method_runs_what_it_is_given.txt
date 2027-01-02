@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Held	{"label":"Class"}
 definition	demo.a.Held.each	{"label":"Method"}
 definition	demo.a.Held.go	{"label":"Method"}

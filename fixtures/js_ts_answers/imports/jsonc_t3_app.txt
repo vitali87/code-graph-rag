@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.src.util.helper	{"label":"Function"}
 imports	demo.src.app	{"helper":"demo.src.util.helper"}
 js_export	demo.src.util	{"binding":"demo.src.util.helper","kind":"local","name":"helper"}

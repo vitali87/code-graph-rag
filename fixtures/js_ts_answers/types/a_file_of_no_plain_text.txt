@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.bom.Box	{"label":"Class"}
 definition	demo.bom.Box.lid	{"label":"Method"}
 definition	demo.bom.Lid	{"label":"Class"}

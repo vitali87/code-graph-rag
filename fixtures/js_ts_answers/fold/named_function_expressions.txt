@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.n.'quoted'	{"label":"Function"}
 definition	demo.n.C	{"label":"Class"}
 definition	demo.n.C.field	{"label":"Method"}

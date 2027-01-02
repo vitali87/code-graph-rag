@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.far.Chart	{"label":"Class"}
 definition	demo.far.Chart.constructor	{"label":"Method"}
 definition	demo.far.Chart.draw	{"label":"Method"}

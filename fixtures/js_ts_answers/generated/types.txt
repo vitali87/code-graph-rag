@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.common.Box	{"label":"Class"}
 definition	demo.common.Box.create	{"label":"Method"}
 definition	demo.common.Box.lid	{"label":"Method"}

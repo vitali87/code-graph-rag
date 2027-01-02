@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.r.r.Circle	{"label":"Class"}
 definition	demo.r.r.Circle.Area	{"label":"Method"}
 definition	demo.r.r.Square	{"label":"Class"}

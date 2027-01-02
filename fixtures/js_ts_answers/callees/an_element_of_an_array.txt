@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.f	{"label":"Function"}
 definition	demo.b.Array	{"label":"Type"}
 definition	demo.b.Loop	{"label":"Type"}

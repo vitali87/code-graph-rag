@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.m.m.Store	{"label":"Class"}
 definition	demo.m.m.Store.Get	{"label":"Method"}
 definition	demo.m.m.Store.Put	{"label":"Method"}

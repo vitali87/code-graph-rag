@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.m.x	{"label":"Function"}
 definition	demo.m.y	{"label":"Function"}
 imports	demo.a	{"m":"demo.m"}

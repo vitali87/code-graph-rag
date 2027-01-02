@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Tub	{"label":"Class"}
 definition	demo.a.Tub.empty	{"label":"Method"}
 definition	demo.a.f	{"label":"Function"}

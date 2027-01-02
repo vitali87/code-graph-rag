@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.analysis.ipynb.Plot	{"label":"Function"}
 go_package	demo.analysis.ipynb	{"clause":"m"}
 go_return_type	demo.analysis.ipynb.Plot	{"type":"int"}

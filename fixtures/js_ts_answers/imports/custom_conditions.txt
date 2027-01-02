@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.packages.mylib.src.tests.object.test.testObject	{"label":"Function"}
 definition	demo.packages.mylib.src.v4.index.object	{"label":"Function"}
 imports	demo.packages.mylib.src.tests.object.test	{"z":"demo.packages.mylib.src.v4.index"}

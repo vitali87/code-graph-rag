@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.Core.Util.File	{"label":"Class"}
 definition	demo.Core.Util.File.Close	{"label":"Method"}
 definition	demo.Core.Util.File.Read	{"label":"Method"}

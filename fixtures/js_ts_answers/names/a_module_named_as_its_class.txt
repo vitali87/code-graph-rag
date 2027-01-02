@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.Lid.Lid	{"label":"Class"}
 definition	demo.Lid.Lid.seal	{"label":"Method"}
 definition	demo.Lid.Other	{"label":"Class"}

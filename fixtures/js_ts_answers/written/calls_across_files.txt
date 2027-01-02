@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.apply.apply	{"label":"Function"}
 definition	demo.a.relay.relay	{"label":"Function"}
 definition	demo.a.start.show	{"label":"Function"}
@@ -28,6 +27,7 @@ module	demo.b.panel	{"language":"javascript","path":"b/panel.js"}
 module	demo.b.view	{"language":"javascript","path":"b/view.jsx"}
 module	demo.c.work	{"language":"python","path":"c/work.py"}
 module	demo.d.run	{"language":"go","path":"d/run.go"}
+py_runtime	demo.c.work	{"paths":[[["show",null],["work",null]]]}
 simple_name	Panel	["demo.b.panel.Panel"]
 simple_name	View	["demo.b.view.View"]
 simple_name	apply	["demo.a.apply.apply"]

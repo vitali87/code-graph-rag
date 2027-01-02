@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.a.js.C	{"label":"Class"}
 definition	demo.p.a.js.C.m	{"label":"Method"}
 definition	demo.p.a.js.f	{"label":"Function"}
@@ -17,6 +16,7 @@ module	demo.p.a.js	{"language":"javascript","path":"p/a.js"}
 module	demo.p.a.py	{"language":"python","path":"p/a.py"}
 module	demo.p.a.ts	{"language":"typescript","path":"p/a.ts"}
 module	demo.p.user	{"language":"javascript","path":"p/user.js"}
+py_runtime	demo.p.a.py	{"paths":[[["f",null],["C",null]]]}
 simple_name	C	["demo.p.a.js.C","demo.p.a.py.C"]
 simple_name	f	["demo.p.a.js.f","demo.p.a.py.f","demo.p.a.ts.f"]
 simple_name	g	["demo.p.a.js.g"]

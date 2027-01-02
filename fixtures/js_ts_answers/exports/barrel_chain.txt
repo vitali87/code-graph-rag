@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.src.core.scale.scale	{"label":"Function"}
 definition	demo.src.core.scale.shift	{"label":"Function"}
 definition	demo.src.use.use	{"label":"Function"}

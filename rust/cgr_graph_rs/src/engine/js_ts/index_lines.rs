@@ -28,7 +28,7 @@ use crate::json_text::push_utf8_string;
 
 /// The header: the file and its format version (`cs.HANDOFF_HEADER`,
 /// `cs.HANDOFF_FORMAT_VERSIONS`).
-pub const HEADER: &str = "# cgr handoff index.txt 3";
+pub const HEADER: &str = "# cgr handoff index.txt 4";
 const TAB: char = '\t';
 /// The first lone surrogate a str holds, U+D800.
 const FIRST_SURROGATE: u32 = 0xD800;

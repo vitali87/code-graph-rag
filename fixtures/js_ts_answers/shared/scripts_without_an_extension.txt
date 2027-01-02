@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.a.C	{"label":"Class"}
 definition	demo.p.a.C.m	{"label":"Method"}
 definition	demo.p.a.f	{"label":"Function"}
@@ -22,6 +21,8 @@ module	demo.p.a	{"language":"javascript","path":"p/a.js"}
 module	demo.p.n.ipynb	{"language":"python","path":"p/n.ipynb"}
 module	demo.p.run.script	{"language":"python","path":"p/run"}
 module	demo.p.tool.script	{"language":"javascript","path":"p/tool"}
+py_runtime	demo.p.n.ipynb	{"paths":[[["Booked",null]]]}
+py_runtime	demo.p.run.script	{"paths":[[["Shared",null]]]}
 simple_name	Booked	["demo.p.n.ipynb.Booked"]
 simple_name	C	["demo.p.a.C"]
 simple_name	InBook	["demo.p.tool.script.InBook"]

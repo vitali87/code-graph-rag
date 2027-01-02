@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.P	{"label":"Class"}
 imports	demo.a	{"Plain":"demo.Plain.vue.default"}
 inherits	demo.a.P	["demo.Plain.vue.default"]

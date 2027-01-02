@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.one.One	{"label":"Class"}
 definition	demo.a.one.One.added	{"label":"Method"}
 definition	demo.a.one.One.run	{"label":"Method"}

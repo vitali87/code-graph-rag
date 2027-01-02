@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.base.Base	{"label":"Function"}
 definition	demo.base.Base.describe	{"label":"Function"}
 definition	demo.base.Local	{"label":"Function"}

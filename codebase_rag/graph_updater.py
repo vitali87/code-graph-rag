@@ -43,6 +43,7 @@ from . import (
     go_sources,
     js_ts_engine,
     js_ts_hand_back,
+    python_engine,
 )
 from . import constants as cs
 from . import cypher_queries as cq
@@ -84,7 +85,12 @@ from .gloss_repair import repair_mentions, repair_unanchored
 from .gloss_upgrade import NotePlace, follow_renames, notes_on_unhashed
 from .go_types_owed import GoTypesOwed, GoTypesOwedState
 from .graph_query import QueryFn, _longer_project_prefixes
-from .handoff import clear_handoffs, write_file_plan, write_project_index
+from .handoff import (
+    clear_handoffs,
+    module_language,
+    write_file_plan,
+    write_project_index,
+)
 from .index_engine import default_index_engine, resolve_index_engines
 from .indexing_progress import (
     IndexingPhase,
@@ -235,6 +241,7 @@ from .parsers.php import class_names as php_class_names
 from .parsers.php.namespaces import enclosing_namespace
 from .parsers.php.routes import collect_php_routes
 from .parsers.py.ast_analyzer import clear_scope_facts
+from .parsers.py.overloads import folded_overload_stubs
 from .parsers.python_layout import (
     PythonLayout,
     imports_any_of,
@@ -308,6 +315,10 @@ from .types_defs import (
     ProjectIndex,
     PropertyDict,
     PropertyParams,
+    PyModuleTables,
+    PyProjectIndex,
+    PythonClaim,
+    PythonDefinitionFile,
     ReingestReport,
     ResultRow,
     ResultValue,
@@ -328,6 +339,7 @@ from .utils.path_utils import (
     normalize_project_name,
     project_roots_from_rows,
     python_stub_has_implementation,
+    python_stub_implementation,
     readable_name,
     rescued_files,
     should_skip_path,
@@ -2832,6 +2844,12 @@ class GraphUpdater:
         # they are written (`_write_js_ts_definition_rows`).
         self.js_ts_engine_files: list[JsTsEngineRead] | None = None
         self._js_ts_engine_rows: Sequence[JsTsFileRows] = ()
+        # What the Rust engine read of the run's Python files at stage 6,
+        # under a preview that puts Python on Rust (python_engine.py, step 4a
+        # of docs/reports/PHASE4_PYTHON.md): kept beside pass 2's own
+        # registrations, which it writes nothing in place of yet. None on any
+        # other run.
+        self.python_engine_files: list[PythonDefinitionFile | None] | None = None
         # The same index, held for JS/TS's call pass, which the engine runs
         # (`_run_js_ts_calls_on_the_engine`).
         self._js_ts_engine_calls: engine_frame.JsTsLinkedHandle | None = None
@@ -4050,6 +4068,9 @@ class GraphUpdater:
         # a re-export.
         self._hand_back_js_ts_index()
         self._write_js_ts_definition_rows()
+        # Beside pass 2's own Python registrations, which it replaces nothing
+        # of yet.
+        self._read_python_on_the_engine()
         # Before any stage that writes an edge into a Go definition, the
         # link's first.
         self._write_go_definition_rows()
@@ -4254,6 +4275,39 @@ class GraphUpdater:
                         )
                     )
         return claims
+
+    def _read_python_on_the_engine(self) -> None:
+        """Under a preview that puts Python on Rust, have the engine read
+        every Python file pass 2 parsed this run but a notebook, under the
+        module names pass 2 gave them, and keep what it extracted
+        (`python_engine_files`); nothing is written from it yet
+        (python_engine.py). On any other run, and on a single file's, whose
+        walk holds its target alone, nothing."""
+        if (
+            cs.SupportedLanguage.PYTHON not in self.rust_languages
+            or self._single_file is not None
+        ):
+            return
+        modules = {
+            path: module_qn
+            for module_qn, path in self.factory.definition_processor.module_qn_to_file_path.items()
+        }
+        claims = [
+            PythonClaim(
+                cached_relative_path(path, self.repo_path).as_posix(), modules[path]
+            )
+            for path, language in self._parsed_files
+            if language == cs.SupportedLanguage.PYTHON
+            and path in modules
+            and not is_notebook_path(path)
+        ]
+        self.python_engine_files = python_engine.python_read(
+            self.repo_path,
+            claims,
+            python_engine.PythonProject(
+                self.project_name, self.factory.import_processor.python_layout
+            ),
+        )
 
     def _hand_back_go_index(self) -> None:
         """Take the Rust engine's Go index in place of what each Go file's
@@ -5621,6 +5675,7 @@ class GraphUpdater:
         self._js_ts_walk_hashes = None
         self.js_ts_engine_files = None
         self._js_ts_engine_rows = ()
+        self.python_engine_files = None
         self._js_resolution_rules_refreshed = False
         self._pending_js_config_hashes = None
         self._pending_python_layout = None
@@ -14931,8 +14986,47 @@ class GraphUpdater:
                     tsconfigs=imports.js_tsconfigs,
                     overloads=dp.folded_overloads,
                 ),
+                py=self._project_index_py_tables(imports),
             ),
         )
+
+    def _project_index_py_tables(self, imports: ImportProcessor) -> PyProjectIndex:
+        """Python's own tables, as a fresh index holds them.
+
+        `imports` holds every module's import parse. Pass 2 folds the
+        overloads of every Python module it parses, empty or not, so one
+        without an entry was not parsed by this run: its stubs are read off
+        its tree, as JS/TS's are. The registry has the aliases and members of
+        an unchanged class from the graph."""
+        dp = self.factory.definition_processor
+        modules: dict[str, PyModuleTables] = {}
+        for module_qn, path in dp.module_qn_to_file_path.items():
+            if module_language(path) != cs.SupportedLanguage.PYTHON:
+                continue
+            overloads = dp.folded_overloads.get(module_qn)
+            if overloads is None:
+                entry = self.ast_cache.peek(path)
+                overloads = folded_overload_stubs(entry[0]) if entry else frozenset()
+            modules[module_qn] = imports.python_module_tables(module_qn, overloads)
+        registry = self.function_registry
+        return PyProjectIndex(
+            modules=modules,
+            member_aliases=registry.member_aliases(),
+            non_method_members=registry.non_method_members(),
+            # A repository without Python has no use for its layout.
+            source_roots=imports.python_layout.roots if modules else {},
+            stubs=self._skipped_python_stubs(),
+        )
+
+    def _skipped_python_stubs(self) -> Iterator[tuple[Path, Path]]:
+        """Each walked `.pyi` stub `_route` gives no grammar, with the
+        implementation that is indexed in its place."""
+        for path, _key in self._walked_files():
+            implementation = python_stub_implementation(
+                path, self.repo_path, self.exclude_paths, self.unignore_paths
+            )
+            if implementation is not None:
+                yield path, implementation
 
     def _project_index_import_state(
         self, known_module_paths: dict[str, str]

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.index.run	{"label":"Function"}
 definition	demo.lib.legacy.helper	{"label":"Function"}
 definition	demo.lib.legacy.main	{"label":"Function"}

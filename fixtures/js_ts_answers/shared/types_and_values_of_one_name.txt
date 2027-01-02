@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.py.X	{"label":"Class"}
 definition	demo.a.py.Y	{"label":"Class"}
 definition	demo.a.ts.X	{"label":"Class"}
@@ -9,6 +8,7 @@ js_export	demo.a.ts	{"binding":"demo.a.ts.X","kind":"local","name":"X"}
 js_export	demo.a.ts	{"binding":"demo.a.ts.Y","kind":"local","name":"Y"}
 module	demo.a.py	{"language":"python","path":"a.py"}
 module	demo.a.ts	{"language":"typescript","path":"a.ts"}
+py_runtime	demo.a.py	{"paths":[[["X",null],["Y",null]]]}
 simple_name	X	["demo.a.py.X","demo.a.ts.X"]
 simple_name	Y	["demo.a.py.Y","demo.a.ts.Y"]
 simple_name	f	["demo.a.ts.f","demo.a.ts.f@6"]

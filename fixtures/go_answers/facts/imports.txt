@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.fmt.fmt.Println	{"label":"Function"}
 definition	demo.i.i.F	{"label":"Function"}
 go_package	demo.a.a	{"clause":"a"}

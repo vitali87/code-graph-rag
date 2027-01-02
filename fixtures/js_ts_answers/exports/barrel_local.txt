@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.src.main.main	{"label":"Function"}
 definition	demo.src.text.pad.pad	{"label":"Function"}
 definition	demo.src.text.pad.trim	{"label":"Function"}

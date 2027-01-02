@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.lib.mjs.run	{"label":"Function"}
 definition	demo.lib.run	{"label":"Function"}
 imports	demo.app	{"run":"demo.lib.run"}

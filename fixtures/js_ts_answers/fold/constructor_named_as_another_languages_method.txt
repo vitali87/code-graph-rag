@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.app.A	{"label":"Class"}
 definition	demo.util.x	{"label":"Class"}
 definition	demo.util.x.Base	{"label":"Method"}
@@ -11,6 +10,7 @@ js_export	demo.util.x	{"binding":"demo.util.x.Base","kind":"local","name":"Base"
 module	demo.app	{"language":"javascript","path":"app.js"}
 module	demo.util	{"language":"python","path":"util.py"}
 module	demo.util.x	{"language":"javascript","path":"util/x.js"}
+py_runtime	demo.util	{"paths":[[["x",null]]]}
 simple_name	A	["demo.app.A"]
 simple_name	Base	["demo.util.x.Base","demo.util.x.Base@1"]
 simple_name	Base@1	["demo.util.x.Base@1"]

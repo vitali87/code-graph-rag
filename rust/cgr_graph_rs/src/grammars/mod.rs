@@ -6,7 +6,10 @@
 //! package, so the two engines parse with one grammar. Go's is here for
 //! phase 3, and JavaScript's, TypeScript's and TSX's for phase 4
 //! (docs/reports/PHASE4_JSTS.md, section 3): TypeScript's crate holds both
-//! TypeScript's and TSX's grammars, as its Python package does. C's and
+//! TypeScript's and TSX's grammars, as its Python package does. Python's is
+//! here for the rest of phase 4 (docs/reports/PHASE4_PYTHON.md, section 3);
+//! no engine reads Python yet, and the parser loader still takes its grammar
+//! from the package. C's and
 //! C++'s are the patched forks (issues #555 and #2424),
 //! which a checkout already installed from git but a PyPI install could not:
 //! PyPI refuses dependencies fetched from git, so PyPI users parsed C and C++
@@ -21,9 +24,10 @@
 //! describes a grammar's structure, and `codebase_rag/tests/test_grammar_pins.py`
 //! compares it with what py-tree-sitter reads from the Python package.
 //!
-//! `bounded_scanner` is no grammar but a repair of one the parser loader takes
-//! from its Python package: a copy of tree-sitter-python whose scanner cannot
-//! write past the runtime's buffer (issue #3831).
+//! `bounded_scanner` is no grammar but a repair of one: a copy of
+//! tree-sitter-python whose scanner cannot write past the runtime's buffer
+//! (issue #3831), both of the package's, which the parser loader takes, and
+//! of the one compiled in.
 
 use sha2::{Digest, Sha256};
 use tree_sitter::{Language, LanguageError, Parser};
@@ -76,7 +80,7 @@ unsafe extern "C" fn lean_language() -> *const () {
 }
 
 /// Every grammar compiled in, by name.
-pub static GRAMMARS: [Grammar; 7] = [
+pub static GRAMMARS: [Grammar; 8] = [
     Grammar {
         name: "c",
         pin: "fa327ad98f847f8173fc46926be4165c7971f960",
@@ -111,6 +115,14 @@ pub static GRAMMARS: [Grammar; 7] = [
         // SAFETY: `lean_language` takes nothing and returns the grammar's
         // static `TSLanguage`, as `LanguageFn` requires.
         language: unsafe { LanguageFn::from_raw(lean_language) },
+    },
+    Grammar {
+        name: "python",
+        pin: "0.25.0",
+        highlights: tree_sitter_python::HIGHLIGHTS_QUERY,
+        // SAFETY: `python_language` takes nothing and returns a static
+        // `TSLanguage`, as `LanguageFn` requires.
+        language: unsafe { LanguageFn::from_raw(bounded_scanner::python_language) },
     },
     // TSX is a grammar of its own in TypeScript's crate, at the same release.
     // Its Python package has one highlights query for both, which cgr reads

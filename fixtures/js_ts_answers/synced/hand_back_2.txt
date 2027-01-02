@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.base.Base	{"label":"Class"}
 definition	demo.a.base.Base.go	{"label":"Method"}
 definition	demo.a.child.Child	{"label":"Class"}
@@ -24,6 +23,7 @@ module	demo.a.index	{"language":"typescript","path":"a/index.ts"}
 module	demo.b.user	{"language":"javascript","path":"b/user.js"}
 module	demo.c.other	{"language":"python","path":"c/other.py"}
 module	demo.tools.cli.script	{"language":"javascript","path":"tools/cli"}
+py_runtime	demo.c.other	{"paths":[[["g",null]]]}
 simple_name	Base	["demo.a.base.Base"]
 simple_name	Child	["demo.a.child.Child"]
 simple_name	anonymous_2_17	["demo.b.user.anonymous_2_17"]

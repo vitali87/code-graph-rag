@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.impl.Base	{"label":"Class"}
 definition	demo.impl.Base.go	{"label":"Method"}
 definition	demo.other.Base	{"label":"Class"}

@@ -22,9 +22,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use super::joined;
 use crate::engine::checkout_read::read_checkout_head;
 use crate::engine::ignore::python_str::{is_space, rstrip, split, splitlines, strip};
+use crate::engine::read::joined;
 
 #[cfg(test)]
 mod tests;

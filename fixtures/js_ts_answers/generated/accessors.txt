@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.d0000.Pile	{"label":"Class"}
 definition	demo.d0000.Pile.first	{"label":"Method"}
 definition	demo.d0000.Pile.run	{"label":"Method"}

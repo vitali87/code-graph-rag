@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.app.page.Page	{"label":"Function"}
 definition	demo.components.ui.button.Button	{"label":"Function"}
 imports	demo.app.page	{"Button":"demo.components.ui.button.Button"}

@@ -338,6 +338,8 @@ drives and checks:
 | `js_ts_extract` | the JS/TS engine's read and extraction (`engine::js_ts`) on any bytes as a `.js`, `.ts` and `.tsx` file and as a component's (`.vue`, `.svelte`, `.astro`): no panic, a component's view as long as the file with its line ends in place, and the same summaries on one thread and on four |
 | `js_module_resolution` | JS/TS module resolution (`engine::js_ts::resolve`) on any `package.json` and tsconfig bytes and a specifier: no panic, an end on an `extends` cycle, the same answers when the same files are read again, and the md5 of each file read |
 | `jsonc` | the JSONC reader of a tsconfig (`engine::js_ts::resolve::jsonc`) on any bytes: no panic, and JSON stripped to itself and read as the same document |
+| `python_source_decode` | the reading of a Python source that declares its encoding (`engine::read`) on any bytes: no panic, the declaration Python finds, and a decoded text with one character for each byte |
+| `python_extract` | the Python engine's read and extraction (`engine::py`) on any bytes as a `.py` file: no panic, a Module first, each definition under a name of its own, and the same summaries on one thread and on four |
 
 To run one locally, with a nightly toolchain and `cargo install cargo-fuzz`:
 

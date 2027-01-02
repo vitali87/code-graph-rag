@@ -10,6 +10,7 @@ from collections.abc import (
     Generator,
     ItemsView,
     Iterable,
+    Iterator,
     KeysView,
 )
 from contextlib import contextmanager
@@ -1259,6 +1260,16 @@ class FunctionRegistryTrie:
         self, alias_qn: QualifiedName
     ) -> tuple[QualifiedName, ...]:
         return tuple(self._member_aliases.get(alias_qn, ()))
+
+    def member_aliases(self) -> Iterator[tuple[QualifiedName, list[QualifiedName]]]:
+        """Each class-body alias (`run = _plain`) with the methods it names."""
+        yield from self._member_aliases.items()
+
+    def non_method_members(
+        self,
+    ) -> Iterator[tuple[QualifiedName, frozenset[str]]]:
+        """Each class that binds names to what is no method, with those names."""
+        yield from self._non_method_members.items()
 
     def set_non_method_members(
         self, class_qn: QualifiedName, names: Iterable[str]

@@ -590,7 +590,8 @@ The pins change as AGENTS.md's "Bumping a compiled grammar" asks:
 
 - `tree-sitter-python = "=0.25.0"` moves from the crate's dev-dependencies
   to its dependencies, and joins the fuzz workspace;
-- `GRAMMARS` gains `python`, with the crate's `HIGHLIGHTS_QUERY`;
+- `GRAMMARS` gains `python`, with the crate's `HIGHLIGHTS_QUERY` and an entry
+  point that returns the bounded copy;
 - the Python pins become `tree-sitter-python==0.25.0`, in the base
   dependencies and in `treesitter-full`, which today ask for floors of
   0.25.0 and 0.23.6;
@@ -598,10 +599,10 @@ The pins change as AGENTS.md's "Bumping a compiled grammar" asks:
 
 The compiled grammar has the same scanner as the package's, so the engine
 parses with the bounded copy `bounded_scanner.rs` makes, as the parser
-loader does. From the step that reads Python (step 4), the loader hands
-py-tree-sitter the crate's grammar under the preview, as it does Go's and
-JS/TS's (`crate_grammars.engine_languages`), still through the bounded
-copy. The modifiers (`async`) and decorators are read with a highlights
+loader does. Each of the two has a copy of its own, since a scanner's
+`serialize` is not told which grammar it runs for. Under the preview the
+loader hands py-tree-sitter the crate's grammar, as it does Go's and JS/TS's
+(`crate_grammars.engine_languages`), which is the bounded copy already. The modifiers (`async`) and decorators are read with a highlights
 query: the grammar's `HIGHLIGHTS_QUERY` and the repository's
 `queries/highlights/python.scm`. For a language the engine indexes, the
 first part already comes from the crate's copy (`_highlights_source`), so
@@ -624,23 +625,28 @@ both engines read one query.
   as CPython refuses it. The engine needs:
   - each single-byte codec Python knows, as a 256-entry table generated from
     Python's `codecs` and checked in;
-  - the multi-byte codecs (Shift JIS, EUC-JP, GBK, GB18030, Big5, EUC-KR)
-    from `encoding_rs`, checked against Python's on a corpus;
   - every other codec the reader accepts today, which is any that
-    `codecs.lookup` resolves and that decodes ASCII as ASCII: CP932, CP949,
-    CP950, Big5-HKSCS, EUC-JIS-2004, EUC-JISX0213, GB2312, Johab, the
-    ISO-2022-JP family and the rest that check lets through. For these the
-    I/O layer decodes the bytes with Python's own codec, under the GIL,
-    once the pooled read has them, and hands the engine the text. A codec
-    of `encoding_rs` whose output differs from Python's on any byte
-    (GB2312 is decoded as GBK there, for one) goes this way too.
+    `codecs.lookup` resolves and that decodes ASCII as ASCII: Shift JIS,
+    EUC-JP, GBK, GB18030, Big5, EUC-KR, CP932, CP949, CP950, Big5-HKSCS,
+    EUC-JIS-2004, EUC-JISX0213, GB2312, Johab, the ISO-2022-JP family and
+    the rest that check lets through. For these the I/O layer decodes the
+    bytes with Python's own codec, under the GIL, once the pooled read has
+    them, and hands the engine the text. So does a file its codec cannot
+    decode, or a declaration the reader warns about.
+
+  This plan first gave the common multi-byte codecs to `encoding_rs`. Step 3
+  compared the two on every sequence of one and two bytes: only CP949 is the
+  same. Shift JIS, EUC-JP, GB18030 and Big5 read bytes Python has a
+  character for as another one (the wave dash is a full-width tilde there),
+  and GBK and EUC-KR read thousands of sequences Python refuses. So the
+  crate would add nothing.
 
   So every file the reader decodes today, the engine decodes the same, and
   none depends on the per-file fallback (below) for its rows when that
   fallback ends at step 4d. A test enumerates every codec that passes the
   reader's check and holds the engine's decoding of a sample to Python's.
-  Latin-1 is decoded as Latin-1, never as `encoding_rs`'s windows-1252,
-  which the WHATWG labels give it.
+  Latin-1 is decoded as Latin-1, never as windows-1252, which the WHATWG
+  labels give it.
 - **Notebooks.** `notebook.py`'s reader is ported. It skips outputs,
   attachments and metadata token by token without decoding them, blanks
   line magics and cell magics, keeps each code line on the line of the JSON
@@ -740,7 +746,7 @@ built on shared parts rather than beside another language's:
 | The definition properties: docstrings' shared rules, modifiers from a highlights query, positional parameters, the fingerprint walks | Go (#3971), JS/TS (#3989) | With Python's rules; the fingerprint, scope and alias walks already exist for Python |
 | The definition rows and their containment (`go::rows::Containers`, moved there for JS/TS by #3994), the rows gate (`GoRowsGate`; JS/TS needs none, as its pass 2 writes no row), the facts gate | Go (#3972, #3974), JS/TS (#3994, #4003) | The facts gate as it is; a rows gate only while pass 2 still writes Python's rows |
 | The digest check of files read outside the source set | JS/TS (#4012, in review) | For `pyproject.toml`, package initialisers and stubs |
-| Bridge, then port, for module resolution | JS/TS (step 4a's bridge, #3990; step 5's port, #4012) | Step 4a bridges to Python's import processor; step 5 ports it with a differential corpus |
+| Bridge, then port, for module resolution | JS/TS (step 4a's bridge, #3990; step 5's port, #4012) | No bridge: step 4a ports what the folders say of a name, and takes the source roots from Python until step 5 finds them |
 | The call pass's skeleton: workers, per-worker caches, the site recorder, edge properties, the fan-out over one language's definitions, `last_resolution` | Go; JS/TS's step 3 makes it shared | Unchanged; Python adds its resolution |
 | The callable flow's finalize and the sync's flow scan | Go (`calls/flow.rs`; the scan in #3977, in review), JS/TS's step 8 | For Python files |
 | The I/O group's view (`engine_io_view.py`) | Go (#3965); JS/TS's step 9 keys it by language | Python's call-site key and caller facts (section 6) |
@@ -817,9 +823,10 @@ As for Go and JS/TS:
 
 Python's import resolution reads the disk beside the source set:
 `pyproject.toml`, package initialisers, stubs. It also reads the
-interpreter's environment, which step 0 removes (section 2). It moves whole
-in step 5, held to Python's answers by a differential test, after step 4a
-has bridged it.
+interpreter's environment, which step 0 removes (section 2). It moves whole,
+held to Python's answers by a differential test: step 4a ports what a name
+and the project's folders say, and step 5 the walk that finds the source
+roots and everything asked once all files are read.
 
 - **Absolute imports** (`_resolve_import_full_name`), first match wins:
   - a name under the project's own name;
@@ -1046,15 +1053,24 @@ Phase 5 removes this view with the I/O group's move.
   incremental comparison, after an edit.
 - **`index.txt` format version 4** adds Python's sections. Python writes
   them from its tables and Rust from its index:
-  - `py_all` (module, the names its `__all__` lists, or `computed`);
-  - `py_star` (module, its star sources in binding order);
-  - `py_binding_order` (module, names);
+  - `py_all` (module, the names its `__all__` lists). `__all__ = []` gets an
+    empty list, since it exports nothing. A computed `__all__` gets no line,
+    as a module without one: both export every public name;
+  - `py_binding_order` (module, the names it imports in the order it binds
+    them last, a star import as `*<module>`). The star sources are read off
+    it, so they need no section of their own;
   - `py_rebind` (module, name, targets);
   - `py_import_scope` (module, name, `function` or `type_checking`);
   - `py_conditional` (module, names);
-  - `py_overload` (the stubs folded, by span);
+  - `py_runtime` (module, what its namespace holds once it has run, for each
+    way through its branches). The table came after this plan
+    (`python_runtime_exports.py`), and what a star import or a re-export
+    hands on is read from it;
+  - `py_overload` (module, the start bytes of the stubs folded);
   - `py_class_alias` (class, alias, members);
-  - `py_source_root` (name, folder);
+  - `py_non_method` (class, the members its body binds to what is no method),
+    which decides whether a call reaches a base's method;
+  - `py_source_root` (name, the folders asked for it, in order);
   - `py_stub` (stub, the implementation it yields to).
 - **The `rust` cells** (Windows and macOS, 3.13) run Python on Rust with
   every check strict. That exercises case-insensitive file systems (an
@@ -1401,15 +1417,14 @@ No new gating job:
     time.
   - `python_notebook`: any bytes as a notebook. A module source or a
     refusal, its lines on the notebook's lines.
-  - `python_source_decode`: any bytes with any coding cookie. The engine's
-    decoding equals the generated tables' answer, or the file is refused.
-- **Toolchains.** At most two new crates besides the grammar:
-  - `encoding_rs`, for the multi-byte codecs;
-  - a TOML reader, if step 5 takes the `toml` crate rather than writing one.
-
-  Each enters the licences (`scripts/generate_rust_licenses.py`).
-  Whether either needs a newer Rust than `RUST_TOOLCHAIN` is checked in
-  the step that adds it; this plan expects not.
+  - `python_source_decode`: any bytes with any coding cookie. The
+    declaration is the one Python finds, and a decoded text has one
+    character for each byte, an ASCII byte its own.
+- **Toolchains.** At most one new crate besides the grammar: a TOML reader,
+  if step 5 takes the `toml` crate rather than writing one. It would enter
+  the licences (`scripts/generate_rust_licenses.py`). Whether it needs a
+  newer Rust than `RUST_TOOLCHAIN` is checked in the step that adds it; this
+  plan expects not.
 
 ## 11. The steps
 
@@ -1490,20 +1505,25 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      - the same bytes at another path under another seed.
    - Worked when: the hand-off check passes on itsdangerous, attrs and
      cJSON, and the reference graphs are unchanged.
+   - Done in #4428. Go's recorded answers leave out the file's header, so
+     the next version of the format does not touch them.
 3. **What Python adds to the shared engine**, after JS/TS's step 3 has
    moved reading, the fold, the properties, the rows and the call
    skeleton out of Go's engine.
    - Adds: PEP 263 decoding in `engine/read.rs`, with the generated codec
-     tables and `encoding_rs`; the `python_source_decode` fuzz target.
+     tables; the `python_source_decode` fuzz target. The tables are the ones
+     the XML reader already has (`formats/charsets.rs`). Python's own reader
+     asks the engine first, so every Python file is read this way at once.
    - Tests: every byte sequence of the single-byte codecs against Python's
      `codecs`; the multi-byte codecs on a corpus;
      `test_python_declared_encoding_readers.py` and
      `test_python_stubs_and_encodings.py` through the engine's decoding.
+   - Done in #4441.
 4. **Reading, definitions and the merge**, in four pull requests, each
    under the preview, as JS/TS's step 4:
    - 4a, the read and the fold:
-     - `src/engine/python/` with reading on the pool and the digest, and
-       the notebook reader;
+     - `src/engine/py/` (`engine/python.rs` is the crate's Python API) with
+       reading on the pool and the digest, and the notebook reader;
      - Python's constants checked against the compiled grammar;
      - the extraction with every property computed, the Python sections of
        the fold, and the class-first reservation;
@@ -1511,10 +1531,12 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      - Rust's `index.txt`, and the `python_extract` and `python_notebook`
        fuzz targets.
 
-     Nothing is written from it yet. Until step 5 ports section 4, an
-     import's target comes from a bridge: the engine extracts each import's
-     dots, written name, items and site, and Python's import processor
-     resolves them, as JS/TS's step 4a did.
+     Nothing is written from it yet. A bridge was planned for what an
+     import means, with Python's import processor resolving each one as in
+     JS/TS's step 4a. None was needed: a name and the project's folders
+     answer it, so the engine does. It asks Python only where the source
+     roots are (`PythonLayout`), which a run finds once, until step 5 ports
+     that walk.
 
      *Tests:* a property test like #3989's
      `test_js_ts_engine_definition_props.py` holds every value to Python's,
@@ -1523,6 +1545,38 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      and a generated corpus that includes lesson 3's shapes. The preview
      count for `definition`, `simple_name`, `module`, `imports`, `inherits`
      and the `py_*` sections falls to zero.
+
+     It lands in slices. The first (#4443) is the read, the Module, the
+     functions and the classes with their methods, each with its properties
+     and its name: `test_python_engine_definition_props.py` finds no
+     difference, and neither does a comparison on 900 files of the standard library and
+     installed packages, on 900 of them damaged at random and on 2,000
+     generated ones.
+
+     The second (#4444) is the names `__all__` lists and each import
+     statement as written: where it stands, its dots, module, names and
+     aliases, whether it runs when the module is imported and whether an
+     `if` or a `try` decides if it does. `test_python_engine_import_facts.py` finds no
+     difference from the functions of Python's import pass, and neither does
+     a comparison on 5,900 files of the standard library and installed
+     packages, on as many damaged at random and on 110,000 generated ones.
+     Only what the tree alone answers is read.
+
+     The third (#4445) is what each import means and what a file's imports
+     bind: the target of each name, the order the names were bound in, the
+     names bound apart or under an `if` or a `try` alone, and the IMPORTS
+     edges with their sites. `test_python_engine_import_tables.py` finds no
+     difference from the import processor's tables on projects with source
+     roots, moved packages, namesakes of the project and relative imports
+     past the root, and neither does a comparison on 58,000 generated files
+     and on 18,000 real ones, read as the repositories they are in: django,
+     pandas, Superset's Python, this repository, the standard library and an
+     environment's installed packages.
+
+     Still Python's: where the source roots are, the runtime exports, bases,
+     `overrides_external`, the notebook reader, the fold and `index.txt`,
+     and `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the rows of step
+     4b must follow.
    - 4b, the definition rows written at stage 6 from the engine's
      properties, Python's held and dropped (`PythonRowsGate`), as #3994
      does for JS/TS. *Tests:* the stored graph unchanged on every Python
@@ -1539,9 +1593,10 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      engine's read is read again; django's fresh index is timed against
      Python's.
 5. **Module resolution.**
-   - Adds: section 4, the digest of every manifest and initialiser asked
-     about, and the `python_module_resolution` fuzz target. Step 4a's
-     bridge goes.
+   - Adds: what step 4a left of section 4, which is the source roots' walk
+     and what is asked once every file is read, the digest of every manifest
+     and initialiser asked about, and the `python_module_resolution` fuzz
+     target. Python's layout is no longer handed over.
    - Tests: the differential corpus against Python's resolver; Python's
      resolution tests through the preview; django's, attrs's and
      `codebase_rag`'s resolutions equal, by hand, with the times in the
@@ -1682,8 +1737,8 @@ Each step records, in a table appended here by its pull request:
   installation.
 - **PEP 263 needs Python's codecs.** A file in a codec the engine lacks
   would lose its definitions once step 4d ends the per-file fallback.
-  *Recommendation:* generated single-byte tables and `encoding_rs`,
-  checked against Python's `codecs`, and Python's own codec, called by the
+  *Recommendation:* generated single-byte tables, checked against Python's
+  `codecs`, and Python's own codec, called by the
   I/O layer, for every other codec the reader accepts, so no file needs
   the fallback for its encoding. A test enumerates the codecs the reader
   accepts and fails on one the engine decodes otherwise. Phase 8, which

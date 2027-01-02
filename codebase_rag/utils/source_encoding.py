@@ -20,12 +20,22 @@ import codecs
 import io
 import re
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
 from loguru import logger
 
 from .. import constants as cs
+from ..embedded_graph.extension import require_rust_extension
+
+# The indexing engine's reading of a Python source
+# (rust/cgr_graph_rs/src/engine/read.rs): `source` itself where it declares no
+# other encoding, its text as UTF-8 where the engine holds the codec, and None
+# where Python's codecs, or a warning, are needed.
+_engine_python_source: Callable[[bytes], bytes | None] = getattr(
+    require_rust_extension(), "python_source"
+)
 
 _CODING_COOKIE = re.compile(cs.PY_CODING_COOKIE_PATTERN)
 _BLANK_OR_COMMENT_LINE = re.compile(cs.PY_CODING_BLANK_LINE_PATTERN)
@@ -810,6 +820,8 @@ def encoded_source(
         if (wide := decode_wide_source(source, path)) is not None:
             return wide.encode(cs.ENCODING_UTF8, errors="surrogatepass")
         return source
+    if (view := _engine_python_source(source)) is not None:
+        return view
     codec = _declared_codec(source, path)
     if codec is None or _is_utf8(codec):
         return source

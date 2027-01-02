@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.block	{"label":"Function"}
 definition	demo.a.caught	{"label":"Function"}
 definition	demo.a.loop	{"label":"Function"}

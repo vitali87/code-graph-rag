@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.b.Named	{"label":"Class"}
 definition	demo.b.Named.k2	{"label":"Method"}
 definition	demo.b.X	{"label":"Class"}

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.go	{"label":"Function"}
 definition	demo.kit.Panel	{"label":"Class"}
 definition	demo.kit.Panel.open	{"label":"Method"}

@@ -664,7 +664,7 @@ fn the_index_text_is_the_header_then_every_line_sorted() {
 
     assert_eq!(
         index_lines::text(&index, &files),
-        "# cgr handoff index.txt 3\n\
+        "# cgr handoff index.txt 4\n\
          definition\tproj.b.A\t{\"label\":\"Class\"}\n\
          definition\tproj.b.B\t{\"label\":\"Class\"}\n\
          definition\tproj.b.f\t{\"label\":\"Function\"}\n\

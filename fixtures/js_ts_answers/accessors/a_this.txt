@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.High	{"label":"Class"}
 definition	demo.a.High.first	{"label":"Method"}
 definition	demo.a.High.last	{"label":"Method"}

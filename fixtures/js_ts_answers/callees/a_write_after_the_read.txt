@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Cup	{"label":"Class"}
 definition	demo.a.Cup.make	{"label":"Method"}
 definition	demo.a.Cup.only	{"label":"Method"}

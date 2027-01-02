@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.Card.Card	{"label":"Class"}
 definition	demo.Card.vue.Card	{"label":"Class"}
 definition	demo.Item.Item	{"label":"Class"}
@@ -20,6 +19,7 @@ module	demo.Item	{"language":"typescript","path":"Item.ts"}
 module	demo.Item.vue	{"language":"tsx","path":"Item.vue"}
 module	demo.both	{"language":"typescript","path":"both.ts"}
 module	demo.page	{"language":"typescript","path":"page.ts"}
+py_runtime	demo.Card	{"paths":[[["Card",null]]]}
 simple_name	Card	["demo.Card.Card","demo.Card.vue.Card"]
 simple_name	I	["demo.both.I"]
 simple_name	Item	["demo.Item.Item","demo.Item.vue.Item"]

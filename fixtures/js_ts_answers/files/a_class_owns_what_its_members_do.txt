@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.A	{"label":"Class"}
 definition	demo.a.A.[run()]	{"label":"Method"}
 definition	demo.a.A.m	{"label":"Method"}

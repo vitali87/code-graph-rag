@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.m.Box	{"label":"Class"}
 definition	demo.m.Box.constructor	{"label":"Method"}
 definition	demo.m.Box.grow	{"label":"Method"}

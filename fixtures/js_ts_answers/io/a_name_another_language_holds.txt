@@ -1,10 +1,10 @@
-# cgr handoff index.txt 3
 definition	demo.work.js.run	{"label":"Function"}
 definition	demo.work.js.save	{"label":"Function"}
 definition	demo.work.py.save	{"label":"Function"}
 js_export	demo.work.js	{"binding":"demo.work.js.run","kind":"local","name":"run"}
 module	demo.work.js	{"language":"javascript","path":"work.js"}
 module	demo.work.py	{"language":"python","path":"work.py"}
+py_runtime	demo.work.py	{"paths":[[["save",null]]]}
 simple_name	run	["demo.work.js.run"]
 simple_name	save	["demo.work.js.save","demo.work.py.save"]
 E	CALLS	Function	"demo.work.js.run"	Function	"demo.work.js.save"	{"arg_count":1,"col":24,"end_col":48,"end_line":2,"kwarg_names":[],"line":2,"resolution":"exact"}

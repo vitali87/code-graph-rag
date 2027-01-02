@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Own	{"label":"Class"}
 definition	demo.a.Own.run	{"label":"Method"}
 definition	demo.a.go	{"label":"Function"}
@@ -12,6 +11,7 @@ js_export	demo.b	{"binding":"demo.b.show","kind":"local","name":"show"}
 module	demo.a	{"language":"javascript","path":"a.js"}
 module	demo.b	{"language":"typescript","path":"b.ts"}
 module	demo.c	{"language":"python","path":"c.py"}
+py_runtime	demo.c	{"paths":[[["show",null]]]}
 simple_name	Own	["demo.a.Own"]
 simple_name	Panel	["demo.b.Panel"]
 simple_name	go	["demo.a.go"]

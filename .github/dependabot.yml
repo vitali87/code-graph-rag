@@ -112,15 +112,14 @@ updates:
           - "libsqlite3-sys"
     ignore:
       # The tree walks read py-tree-sitter's trees in place, so the runtime
-      # moves only with the py-tree-sitter pin, by hand (AGENTS.md), and the
-      # grammar the crate's tests parse with must be one that runtime loads.
+      # moves only with the py-tree-sitter pin, by hand (AGENTS.md).
       - dependency-name: "tree-sitter"
-      - dependency-name: "tree-sitter-python"
       # The grammars compiled in (src/grammars) are the releases or commits
       # uv.lock holds for their Python packages, so the crate side never
       # moves alone either: it arrives with the Python side's bump, by hand.
       - dependency-name: "tree-sitter-go"
       - dependency-name: "tree-sitter-javascript"
+      - dependency-name: "tree-sitter-python"
       - dependency-name: "tree-sitter-typescript"
       - dependency-name: "tree-sitter-c"
       - dependency-name: "tree-sitter-cpp"

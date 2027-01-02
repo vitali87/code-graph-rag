@@ -31,7 +31,7 @@ use super::extract::{kind_in, own_name, registered_name, Captures, CLASSES, FUNC
 use super::{component, syntax as sx, Grammar, Parsers};
 use crate::engine::go::extract::{named_children, text};
 use crate::engine::go::flow_scan::{FlowScan, Forward, Function, Handed};
-use crate::engine::go::wide_source;
+use crate::engine::read::wide_source;
 use crate::engine::Engine;
 
 /// A function written in place as an argument (`_FUNCTION_LITERALS`).

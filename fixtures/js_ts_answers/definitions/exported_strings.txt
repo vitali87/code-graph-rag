@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.x.kept	{"label":"Function"}
 definition	demo.y.kept	{"label":"Function"}
 definition	demo.z.kept	{"label":"Function"}

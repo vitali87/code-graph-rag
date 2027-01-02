@@ -1,10 +1,10 @@
-# cgr handoff index.txt 3
 definition	demo.analysis.ipynb.go.Plot	{"label":"Function"}
 definition	demo.analysis.ipynb.summarize	{"label":"Function"}
 go_package	demo.analysis.ipynb.go	{"clause":"m"}
 go_return_type	demo.analysis.ipynb.go.Plot	{"type":"int"}
 module	demo.analysis.ipynb	{"language":"python","path":"analysis.ipynb"}
 module	demo.analysis.ipynb.go	{"language":"go","path":"analysis.ipynb.go"}
+py_runtime	demo.analysis.ipynb	{"paths":[[["summarize",null]]]}
 simple_name	Plot	["demo.analysis.ipynb.go.Plot"]
 simple_name	summarize	["demo.analysis.ipynb.summarize"]
 E	CONTAINS_MODULE	Project	"demo"	Module	"demo.analysis.ipynb"	{}

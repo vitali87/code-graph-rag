@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.m.Base	{"label":"Class"}
 definition	demo.m.Mix	{"label":"Function"}
 definition	demo.m.Mix.anonymous_1_25	{"label":"Class"}

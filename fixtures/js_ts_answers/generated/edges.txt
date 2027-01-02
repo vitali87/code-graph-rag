@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.d0000.Can	{"label":"Class"}
 definition	demo.d0000.Can.area	{"label":"Method"}
 definition	demo.d0000.Can.area.anonymous_11_151	{"label":"Function"}

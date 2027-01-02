@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.hook.f	{"label":"Function"}
 definition	demo.p.hook.g	{"label":"Function"}
 definition	demo.p.init.init	{"label":"Function"}

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.s0000.s.chainedApiCall	{"label":"Function"}
 definition	demo.s0000.s.chainedApiCall.anonymous_61_14	{"label":"Function"}
 definition	demo.s0000.s.chainedApiCall.anonymous_64_14	{"label":"Function"}

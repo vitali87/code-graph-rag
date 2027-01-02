@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.c.c.Make	{"label":"Function"}
 definition	demo.c.c.Point	{"label":"Class"}
 definition	demo.c.c.Point.Add	{"label":"Method"}

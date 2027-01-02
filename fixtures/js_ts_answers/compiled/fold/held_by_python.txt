@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.util.x	{"label":"Class"}
 definition	demo.util.x.C	{"label":"Class"}
 definition	demo.util.x.I	{"label":"Class"}
@@ -10,6 +9,7 @@ js_export	demo.util.x	{"binding":"demo.util.x.I","kind":"local","name":"I"}
 js_export	demo.util.x	{"binding":"demo.util.x.f","kind":"local","name":"f"}
 module	demo.util	{"language":"python","path":"util.py"}
 module	demo.util.x	{"language":"typescript","path":"util/x.ts"}
+py_runtime	demo.util	{"paths":[[["x",null]]]}
 simple_name	C	["demo.util.x.C"]
 simple_name	I	["demo.util.x.I"]
 simple_name	f	["demo.util.x.f","demo.util.x.f@1"]

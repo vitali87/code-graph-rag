@@ -1,6 +1,7 @@
 """The tree-sitter grammars compiled into the Rust extension, for py-tree-sitter.
 
-`cgr_graph_rs` compiles Go's grammar and the patched C and C++ forks in
+`cgr_graph_rs` compiles Go's, JavaScript's, Python's, TypeScript's and TSX's
+grammars and the patched C and C++ forks in
 (rust/cgr_graph_rs/src/grammars, docs/reports/PHASE2_FRAME.md, section 11),
 each at exactly the release or commit `uv.lock` holds for its Python package,
 and Lean 4's, which is published as a crate and has no Python package at all
@@ -22,9 +23,11 @@ until phase 5 removes the grammar packages.
 reads a grammar, so a compiled grammar can be compared with a Python
 package's, or with itself as py-tree-sitter sees it.
 
-`bounded_scanner_loader` is for a grammar the extension does not compile but
-repairs: Python's, from its package, for the languages in
-`cs.BOUNDED_SCANNER_LANGUAGES` (issue #3831).
+`bounded_scanner_loader` is for a grammar the extension repairs: Python's, for
+the languages in `cs.BOUNDED_SCANNER_LANGUAGES` (issue #3831). The package's is
+what this process parses with until the Rust engine indexes Python; the
+compiled one is repaired where it is compiled in, so it passes through as it
+is.
 """
 
 from __future__ import annotations

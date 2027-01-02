@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.folder.index.b	{"label":"Function"}
 imports	demo.app	{"a":"demo.types.soon.a","b":"demo.folder.index.b","c":"demo.types.pkg.c"}
 js_export	demo.folder.index	{"binding":"demo.folder.index.b","kind":"local","name":"b"}

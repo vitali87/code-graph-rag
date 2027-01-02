@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.inspector.cursor.Cursor	{"label":"Class"}
 definition	demo.inspector.cursor.Cursor.Preorder	{"label":"Method"}
 definition	demo.parsego.file.File	{"label":"Class"}

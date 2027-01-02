@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.d0000.a	{"label":"Function"}
 definition	demo.d0000.b	{"label":"Function"}
 definition	demo.d0000.helper	{"label":"Function"}

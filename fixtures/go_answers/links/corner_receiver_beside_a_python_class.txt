@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.T	{"label":"Class"}
 definition	demo.z.T	{"label":"Class"}
 definition	demo.z.T.M	{"label":"Method"}
@@ -8,6 +7,7 @@ go_package	demo.z	{"clause":"m"}
 module	demo.a	{"language":"python","path":"a.py"}
 module	demo.m	{"language":"go","path":"m.go"}
 module	demo.z	{"language":"go","path":"z.go"}
+py_runtime	demo.a	{"paths":[[["T",null]]]}
 simple_name	M	["demo.z.T.M"]
 simple_name	T	["demo.a.T","demo.z.T"]
 E	CONTAINS_MODULE	Project	"demo"	Module	"demo.a"	{}

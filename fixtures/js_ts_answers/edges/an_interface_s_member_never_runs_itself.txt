@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Label	{"label":"Class"}
 definition	demo.a.Label.draw	{"label":"Method"}
 definition	demo.a.Round	{"label":"Class"}

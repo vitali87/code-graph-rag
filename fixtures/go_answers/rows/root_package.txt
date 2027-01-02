@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.root.Root	{"label":"Function"}
 go_package	demo.root	{"clause":"m"}
 go_package	demo.sub.s	{"clause":"sub"}

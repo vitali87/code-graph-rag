@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.Core.Util	{"label":"Class"}
 definition	demo.Core.Util.Helper	{"label":"Method"}
 definition	demo.Core.Util.Helper@4	{"label":"Method"}
@@ -6,6 +5,7 @@ definition	demo.Core.Util.Helper@4_0	{"label":"Function"}
 go_package	demo.Core.Util	{"clause":"util"}
 module	demo.Core	{"language":"python","path":"Core.py"}
 module	demo.Core.Util	{"language":"go","path":"Core/Util.go"}
+py_runtime	demo.Core	{"paths":[[["Util",null]]]}
 simple_name	Helper	["demo.Core.Util.Helper","demo.Core.Util.Helper@4","demo.Core.Util.Helper@4_0"]
 simple_name	Helper@4	["demo.Core.Util.Helper@4"]
 simple_name	Helper@4_0	["demo.Core.Util.Helper@4_0"]

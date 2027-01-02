@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.dir.plain.InFolder	{"label":"Function"}
 definition	demo.pkg.inpkg.InPackage	{"label":"Function"}
 definition	demo.root.Root	{"label":"Function"}

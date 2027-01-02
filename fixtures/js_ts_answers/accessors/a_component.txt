@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.Card.vue.Box	{"label":"Class"}
 definition	demo.Card.vue.Box.last	{"label":"Method"}
 definition	demo.Card.vue.Box.lid	{"label":"Method"}

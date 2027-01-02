@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.v.v.S	{"label":"Class"}
 definition	demo.v.v.S.Handle	{"label":"Method"}
 definition	demo.v.v.Wire	{"label":"Function"}

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.store.Store	{"label":"Class"}
 definition	demo.store.Store.open	{"label":"Method"}
 definition	demo.store.Store.put	{"label":"Method"}

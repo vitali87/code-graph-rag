@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.flow.Base	{"label":"Class"}
 definition	demo.flow.Base.constructor	{"label":"Method"}
 definition	demo.flow.Base.each	{"label":"Method"}

@@ -67,6 +67,9 @@ use super::js_ts::{
     syntax as js_ts_syntax, Claim, Grammar, JsTsFile, WalkRules,
 };
 use super::merge::{self, FileSummary, Held, NamingInputs};
+use super::py::interpreter::Running;
+use super::py::{self as python_engine, props as python_props, syntax as python_syntax};
+use super::read::{self, PythonSource};
 use super::rows::{self, ContainedRow, NodeId};
 use super::state::{self, json, Entries};
 use super::string_calls::{self, Callable, StringCalls};
@@ -842,6 +845,107 @@ impl PyEngine {
                         js_ts_parents::resolve(&mut file.classes, &imports.mapping);
                     }
                     js_ts_file_tuple(py, file, imports)
+                })
+                .transpose()
+            })
+            .collect()
+    }
+
+    /// The Python grammar's node kinds, tokens and field names the Python
+    /// engine reads (`engine::py::syntax`), each checked against the grammar.
+    #[classattr]
+    #[pyo3(name = "PYTHON_NODE_KINDS")]
+    fn python_node_kinds() -> Vec<&'static str> {
+        python_syntax::NODE_KINDS.to_vec()
+    }
+
+    #[classattr]
+    #[pyo3(name = "PYTHON_TOKENS")]
+    fn python_tokens() -> Vec<&'static str> {
+        python_syntax::TOKENS.to_vec()
+    }
+
+    #[classattr]
+    #[pyo3(name = "PYTHON_FIELDS")]
+    fn python_fields() -> Vec<&'static str> {
+        python_syntax::FIELDS.to_vec()
+    }
+
+    /// The graph's names the Python rows carry beyond Go's and JS/TS's, each
+    /// as `(name in codebase_rag/constants, value)`
+    /// (`engine::py::props::NAMES`), and the highlights query their modifiers
+    /// are read with.
+    #[classattr]
+    #[pyo3(name = "PYTHON_DEFINITION_NAMES")]
+    fn python_definition_names() -> (Vec<(&'static str, &'static str)>, Option<String>) {
+        (
+            python_props::NAMES.to_vec(),
+            python_props::highlights_text(),
+        )
+    }
+
+    /// Stage 4 for the Python files of a run (`engine::py`): each of
+    /// `claims`, `(path from the root, module name)`, read whole under `root`
+    /// once on the pool and summarised as pass 2 registers it. `rules` are
+    /// the tree walks' rules as `native_trees.rules()` gives them, and
+    /// `decode`, `(path from the root, bytes) -> bytes`, Python's own reader
+    /// of a source, called for one in an encoding the engine has no table of.
+    /// `project` is the project's name and where it keeps its packages
+    /// (`PythonLayoutTuple`). In the order of `claims`: for each file it read,
+    /// its path, the md5 of the bytes read, its rows, each `(label, qualified
+    /// name, properties)`, the Module's first, the names its `__all__` lists,
+    /// None where it sets none or does not spell them out, its imports as
+    /// written (`PythonImportTuple`) and what they bind
+    /// (`PythonBindingsTuple`); None for a file it could not read or parse.
+    /// The interpreter lock is released meanwhile.
+    fn python_read<'py>(
+        &self,
+        py: Python<'py>,
+        root: PathBuf,
+        claims: Vec<(String, String)>,
+        rules: &Bound<'py, PyDict>,
+        decode: Py<PyAny>,
+        project: (String, PythonLayoutTuple),
+    ) -> PyResult<Vec<Option<PythonFileTuple<'py>>>> {
+        let (name, (package, named, roots)) = project;
+        let layout = python_engine::resolve::Layout {
+            package,
+            named,
+            roots,
+        };
+        let trees = rules_from(rules)?;
+        let (interface, scopes) = interface_rules_of(rules)?;
+        let claims: Vec<python_engine::Claim> = claims
+            .into_iter()
+            .map(|(path, module_qn)| python_engine::Claim { path, module_qn })
+            .collect();
+        let walk_rules = python_engine::WalkRules {
+            trees: &trees,
+            interface: Some((&interface, &scopes)),
+        };
+        let interpreter = Running::new(decode);
+        let read = py.detach(|| {
+            let project = python_engine::resolve::Project {
+                name: &name,
+                layout: &layout,
+                files: &js_ts_resolve::files::Files::new(&root),
+            };
+            self.engine
+                .python_read(&project, &claims, &walk_rules, &interpreter)
+        });
+        interpreter.raised()?;
+        read.into_iter()
+            .map(|file| {
+                file.map(|file| {
+                    let rows = file.rows.iter().map(|row| node_row(py, row));
+                    Ok((
+                        file.path,
+                        file.digest,
+                        rows.collect::<PyResult<_>>()?,
+                        file.exported,
+                        file.imports.into_iter().map(python_import).collect(),
+                        python_bindings(file.bindings),
+                    ))
                 })
                 .transpose()
             })
@@ -2906,6 +3010,101 @@ type JsTsFileTuple<'py> = (
     Option<JsTsImportsTuple>,
 );
 
+/// One Python file the engine read, as it crosses to Python (see
+/// `python_read`): its path, the md5 of the bytes read, its rows, the names
+/// its `__all__` lists, its imports and what they bind.
+type PythonFileTuple<'py> = (
+    String,
+    String,
+    Vec<NodeRowTuple<'py>>,
+    Option<BTreeSet<String>>,
+    Vec<PythonImportTuple>,
+    PythonBindingsTuple,
+);
+
+/// Where a repository keeps its Python packages (see `py::resolve::Layout`):
+/// whether the root is one, whether it holds a folder of the project's name,
+/// and the source roots, `(import prefix, dotted folder)`, by the first part
+/// of the names they answer for.
+type PythonLayoutTuple = (bool, bool, HashMap<String, Vec<(String, String)>>);
+
+/// What a Python module's imports bind (see `py::bindings::ImportTables`):
+/// each name and its target, the names in the order they were bound last
+/// where that is another one, why a name's last import does not run with the
+/// module, every target of a name bound to two, the names bound under an `if`
+/// or a `try`, and the IMPORTS edges, each what it leads to with its site:
+/// where it stands, the alias, the name it takes and why it does not run with
+/// the module.
+type PythonBindingsTuple = (
+    Vec<(String, String)>,
+    Option<Vec<String>>,
+    Vec<(String, &'static str)>,
+    Vec<(String, BTreeSet<String>)>,
+    BTreeSet<String>,
+    Vec<(String, PythonEdgeSiteTuple)>,
+);
+
+type PythonEdgeSiteTuple = (
+    SiteTuple,
+    Option<String>,
+    Option<String>,
+    Option<&'static str>,
+);
+
+fn python_bindings(tables: python_engine::bindings::ImportTables) -> PythonBindingsTuple {
+    let scopes = tables.scopes.into_iter();
+    let edges = tables.edges.into_iter().map(|(target, site)| {
+        let scope = site.scope.map(|scope| scope.value());
+        (target, (site.at, site.alias, site.imported, scope))
+    });
+    (
+        tables.mapping,
+        tables.order,
+        scopes.map(|(name, scope)| (name, scope.value())).collect(),
+        tables.rebinds,
+        tables.conditional,
+        edges.collect(),
+    )
+}
+
+/// One import statement of a Python file (see `py::imports`): where it
+/// stands, why it does not run when the module is imported, whether an `if`
+/// or a `try` decides if it runs, and what it takes from where: the dots and
+/// the name of a `from` import's module, None for an `import`, each name as
+/// `(written, local)`, no local for a module imported without an alias, and
+/// whether it takes every name.
+type PythonImportTuple = (
+    SiteTuple,
+    Option<&'static str>,
+    bool,
+    Option<(usize, String)>,
+    Vec<(String, Option<String>)>,
+    bool,
+);
+
+fn python_import(statement: python_engine::imports::ImportStatement) -> PythonImportTuple {
+    let (module, names, star) = match statement.written {
+        python_engine::imports::Written::Modules(modules) => (None, modules, false),
+        python_engine::imports::Written::From {
+            dots,
+            module,
+            items,
+            star,
+        } => {
+            let names = items.into_iter().map(|item| (item.name, Some(item.local)));
+            (Some((dots, module)), names.collect(), star)
+        }
+    };
+    (
+        statement.site,
+        statement.scope.map(|scope| scope.value()),
+        statement.conditional,
+        module,
+        names,
+        star,
+    )
+}
+
 /// Where a node is written: start line, column, end line, column.
 type SiteTuple = (usize, usize, usize, usize);
 
@@ -3899,6 +4098,18 @@ fn value_error(error: PatternError) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
 
+/// The UTF-8 the grammar reads of a Python `source`: `source` itself where it
+/// declares no other encoding, its text where the engine has the codec, and
+/// None where Python's reader decides (`read::python_source`).
+#[pyfunction]
+fn python_source<'py>(source: &Bound<'py, PyBytes>) -> Option<Bound<'py, PyBytes>> {
+    match read::python_source(source.as_bytes()) {
+        PythonSource::AsItIs => Some(source.clone()),
+        PythonSource::Decoded(text) => Some(PyBytes::new(source.py(), &text)),
+        PythonSource::AskPython => None,
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyEngine>()?;
     m.add_class::<PyIgnoreRules>()?;
@@ -3910,5 +4121,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyJsTsFlows>()?;
     m.add_class::<PyJsTsRows>()?;
     m.add_class::<PyGoRead>()?;
-    m.add_class::<PyGoRows>()
+    m.add_class::<PyGoRows>()?;
+    m.add_function(wrap_pyfunction!(python_source, m)?)
 }

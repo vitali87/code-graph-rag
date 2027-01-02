@@ -300,6 +300,50 @@ pub const NAMES: &[(&str, usize)] = &[
     ("windows_874", 30),
 ];
 
+/// The names above, sorted, whose table is not all their codec does, or
+/// not in every Python cgr supports.
+pub const ASK_PYTHON: &[&str] = &[
+    "874",
+    "cp00858",
+    "cp65001",
+    "csibm00858",
+    "csiso2022jp",
+    "ibm00858",
+    "iso2022_jp",
+    "iso2022_jp_1",
+    "iso2022_jp_2",
+    "iso2022_jp_2004",
+    "iso2022_jp_3",
+    "iso2022_jp_ext",
+    "iso2022jp",
+    "iso2022jp_1",
+    "iso2022jp_2",
+    "iso2022jp_2004",
+    "iso2022jp_3",
+    "iso2022jp_ext",
+    "iso_2022_jp",
+    "iso_2022_jp_1",
+    "iso_2022_jp_2",
+    "iso_2022_jp_2004",
+    "iso_2022_jp_3",
+    "iso_2022_jp_ext",
+    "iso_8859_8_e",
+    "iso_8859_8_i",
+    "ms874",
+    "palmos",
+    "pc_multilingual_850_euro",
+    "raw_unicode_escape",
+    "u8",
+    "unicode_escape",
+    "utf",
+    "utf8",
+    "utf8_ucs2",
+    "utf8_ucs4",
+    "utf_8",
+    "utf_8_sig",
+    "windows_874",
+];
+
 pub const TABLES: &[[u16; 128]] = &[
     [
         0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,

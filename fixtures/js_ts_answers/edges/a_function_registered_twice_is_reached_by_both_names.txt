@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.old.View	{"label":"Function"}
 definition	demo.old.View.lookup	{"label":"Function"}
 definition	demo.old.View.render	{"label":"Function"}

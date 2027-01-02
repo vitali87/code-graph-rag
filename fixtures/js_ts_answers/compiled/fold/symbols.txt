@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.k.D	{"label":"Class"}
 definition	demo.k.ts.C	{"label":"Class"}
 definition	demo.k.ts.C.[kA]	{"label":"Method"}

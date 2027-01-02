@@ -75,8 +75,6 @@ pub mod syntax;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs::{File, OpenOptions};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use tree_sitter::{Language, Parser, Tree};
@@ -84,6 +82,7 @@ use tree_sitter::{Language, Parser, Tree};
 use super::checkout_read::read_checkout_head;
 use super::ignore::PatternError;
 use super::merge::{Definition, FileSummary, Held, Import, NamingInputs, ProjectIndex};
+use super::read::{joined, read_whole, wide_source};
 use super::{md5_bytes, Engine};
 use crate::trees::Rules;
 use builds::Expr;
@@ -104,18 +103,6 @@ pub fn language() -> Language {
     Language::new(tree_sitter_go::LANGUAGE)
 }
 
-/// `path` as pathlib spells it: its `.` parts, doubled separators and a
-/// trailing separator dropped, so `x.go/` names the file `x.go`, as
-/// `Path("x.go/")` does.
-pub(crate) fn normalized(path: &Path) -> PathBuf {
-    path.components().collect()
-}
-
-/// `root / rel_path` as pathlib joins them (`normalized`).
-pub(crate) fn joined(root: &Path, rel_path: &str) -> PathBuf {
-    root.join(normalized(Path::new(rel_path)))
-}
-
 /// A Go file read whole and parsed.
 pub struct ParsedFile {
     pub source: Vec<u8>,
@@ -128,89 +115,6 @@ pub(crate) fn go_parser() -> Option<Parser> {
     let mut parser = Parser::new();
     parser.set_language(&language()).ok()?;
     Some(parser)
-}
-
-/// `path` opened for reading, never blocking: a pipe with no writer opens at
-/// once on Unix, and so is told apart from a file instead of waiting.
-fn open_without_blocking(path: &Path) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    options.open(path)
-}
-
-/// The first `limit` bytes of the regular file at `path` (a link followed),
-/// as Python's `open(path, "rb").read(limit)` gives them; None where that
-/// raises OSError, and for a folder, which Python cannot open either. A
-/// pipe, socket or device reads as None too, where Python's read would wait
-/// for a writer or read the device: the walk never yields one as a file,
-/// so no index depends on the difference.
-pub(crate) fn read_head(path: &Path, limit: usize) -> Option<Vec<u8>> {
-    let file = open_as_file(path)?;
-    // `read_to_end` reads again where a read was interrupted, as Python's
-    // buffered read does.
-    let mut head = Vec::new();
-    file.take(limit as u64).read_to_end(&mut head).ok()?;
-    Some(head)
-}
-
-/// `path` opened as `read_head` opens it, None where it would read None
-/// before reading a byte.
-pub(crate) fn open_as_file(path: &Path) -> Option<File> {
-    let file = open_without_blocking(path).ok()?;
-    file.metadata().ok()?.is_file().then_some(file)
-}
-
-/// The byte-order marks of the wide encodings, longest first (the UTF-32
-/// LE mark begins with the UTF-16 LE one), each with its byte order and
-/// code unit size (`_WIDE_BOMS`).
-const WIDE_MARKS: [(&[u8], bool, usize); 4] = [
-    (b"\xff\xfe\x00\x00", true, 4),
-    (b"\x00\x00\xfe\xff", false, 4),
-    (b"\xff\xfe", true, 2),
-    (b"\xfe\xff", false, 2),
-];
-
-/// A UTF-16 or UTF-32 source marked by its BOM, as the UTF-8 the grammar
-/// reads (`grammar_bytes`, #3153); None for any other source, or one that
-/// does not decode, which is parsed as it is.
-pub(crate) fn wide_source(source: &[u8]) -> Option<Vec<u8>> {
-    let &(mark, little, size) = WIDE_MARKS
-        .iter()
-        .find(|(mark, ..)| source.starts_with(mark))?;
-    let units = &source[mark.len()..];
-    if !units.len().is_multiple_of(size) {
-        return None;
-    }
-    let unit = |bytes: &[u8]| -> u32 {
-        let fold = |value: u32, byte: &u8| (value << 8) | u32::from(*byte);
-        if little {
-            bytes.iter().rev().fold(0, fold)
-        } else {
-            bytes.iter().fold(0, fold)
-        }
-    };
-    let text: String = if size == 2 {
-        let code_units = units.chunks(2).map(|pair| unit(pair) as u16);
-        char::decode_utf16(code_units)
-            .collect::<Result<_, _>>()
-            .ok()?
-    } else {
-        units
-            .chunks(4)
-            .map(|quad| char::from_u32(unit(quad)))
-            .collect::<Option<_>>()?
-    };
-    Some(text.into_bytes())
-}
-
-/// The whole regular file at `path`, as `read_head` reads a head.
-fn read_whole(path: &Path) -> Option<Vec<u8>> {
-    read_head(path, usize::MAX)
 }
 
 /// A Go file as `Engine::go_read` read it: None when it could not be read,

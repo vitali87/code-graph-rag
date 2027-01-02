@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.Core.Util.Helper	{"label":"Class"}
 definition	demo.Core.Util.Helper@5	{"label":"Function"}
 definition	demo.Core.Util.Use	{"label":"Function"}

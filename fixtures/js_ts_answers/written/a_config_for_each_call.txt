@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.app.aliased	{"label":"Function"}
 definition	demo.app.packaged	{"label":"Function"}
 definition	demo.lib.shared.shared	{"label":"Function"}

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.sys.clock.Clock	{"label":"Interface"}
 definition	demo.sys.clock.Clock.Now	{"label":"Method"}
 definition	demo.sys.tuned.tuned	{"label":"Function"}

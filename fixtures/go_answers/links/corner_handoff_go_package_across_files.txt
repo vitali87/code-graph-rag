@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.store.item.Item	{"label":"Class"}
 definition	demo.store.item.Item.Name	{"label":"Method"}
 definition	demo.store.item.Item.Size	{"label":"Method"}

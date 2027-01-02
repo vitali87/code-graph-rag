@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.m.f	{"label":"Function"}
 imports	demo.a	{"make":"demo.m"}
 js_commonjs_export	demo.m	{"binding":"demo.m.f"}

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.o.o.T	{"label":"Class"}
 definition	demo.o.o.T.A	{"label":"Method"}
 definition	demo.o.o.T.B	{"label":"Method"}

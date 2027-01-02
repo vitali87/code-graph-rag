@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.src.app.make	{"label":"Function"}
 definition	demo.src.app2.make2	{"label":"Function"}
 definition	demo.src.widget.Widget	{"label":"Class"}

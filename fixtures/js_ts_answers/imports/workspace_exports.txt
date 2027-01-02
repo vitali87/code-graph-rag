@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.apps.web.main.listUsers	{"label":"Function"}
 definition	demo.apps.web.root.listUsers	{"label":"Function"}
 definition	demo.packages.sdk.src.admin.AdminClient	{"label":"Class"}

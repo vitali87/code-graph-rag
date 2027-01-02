@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 go_package	demo.c.c	{"clause":"c"}
 go_package	demo.lib.inner.x	{"clause":"inner"}
 go_package	demo.root	{"clause":"m"}

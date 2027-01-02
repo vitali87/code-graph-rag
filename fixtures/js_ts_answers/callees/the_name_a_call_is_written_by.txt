@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.f	{"label":"Function"}
 definition	demo.a.f.anonymous_5_46	{"label":"Class"}
 definition	demo.a.f.iife_arrow_4_48	{"label":"Function"}

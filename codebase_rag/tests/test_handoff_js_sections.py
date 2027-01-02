@@ -213,7 +213,7 @@ class TestTheJsSections:
         # them. `mul`'s two signatures, each after its `export `, fold into
         # its implementation, and `app`'s default export is `run`, which it
         # exports by no other name.
-        assert lines[0] == "# cgr handoff index.txt 3"
+        assert lines[0] == "# cgr handoff index.txt 4"
         assert _js_lines(lines) == [
             'js_default_export\tdemo.src.app\t{"binding":"demo.src.app.run"}',
             'js_default_export\tdemo.src.lib.add\t{"binding":"demo.src.lib.add.add"}',
@@ -345,7 +345,7 @@ class TestTheJsSections:
     ) -> None:
         lines = _index(LANGUAGE_FIXTURES[language], tmp_path)
 
-        assert lines[0] == "# cgr handoff index.txt 3"
+        assert lines[0] == "# cgr handoff index.txt 4"
         assert _js_lines(lines) == []
 
 

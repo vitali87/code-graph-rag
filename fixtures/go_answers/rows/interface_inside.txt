@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.i.i.F	{"label":"Function"}
 definition	demo.i.i.Local	{"label":"Interface"}
 definition	demo.i.i.Local.A	{"label":"Method"}

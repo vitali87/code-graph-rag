@@ -22,7 +22,8 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use super::charsets::{NAMES, TABLES};
+use super::charsets::TABLES;
+use super::codecs::{python_codec_name, table_named};
 use super::xml_names::{NAME_CHAR, NAME_START};
 
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
@@ -306,34 +307,8 @@ fn encoding_named(name: &str) -> Option<Encoding> {
     let normalized = python_codec_name(name);
     [normalized.clone(), normalized.replace('.', "_")]
         .iter()
-        .find_map(|candidate| {
-            NAMES
-                .binary_search_by(|(known, _)| (*known).cmp(candidate.as_str()))
-                .ok()
-        })
-        .map(|at| Encoding::Table(NAMES[at].1))
-}
-
-/// `encodings.normalize_encoding` after the lowercasing `codecs.lookup`
-/// does: each run of characters other than letters, digits and dots
-/// becomes one underscore, and none is kept at either end.
-fn python_codec_name(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut gap = false;
-    for c in name.chars() {
-        if c.is_alphanumeric() || c == '.' {
-            if gap && !out.is_empty() {
-                out.push('_');
-            }
-            if c.is_ascii() {
-                out.push(c.to_ascii_lowercase());
-            }
-            gap = false;
-        } else {
-            gap = true;
-        }
-    }
-    out
+        .find_map(|candidate| table_named(candidate))
+        .map(Encoding::Table)
 }
 
 /// The `encoding` pseudo-attribute of a leading XML declaration, read from

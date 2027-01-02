@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.tools.start.script.keep	{"label":"Function"}
 imports	demo.tools.start.script	{"writeFileSync":"fs.writeFileSync"}
 module	demo.tools.start.script	{"language":"javascript","path":"tools/start"}

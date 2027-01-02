@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.barrel.make	{"label":"Function"}
 definition	demo.router.Router	{"label":"Interface"}
 definition	demo.router.Router.route	{"label":"Method"}

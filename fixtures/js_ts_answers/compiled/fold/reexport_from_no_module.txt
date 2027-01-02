@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.app.X	{"label":"Class"}
 definition	demo.app.Y	{"label":"Class"}
 definition	demo.app.Z	{"label":"Class"}

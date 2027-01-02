@@ -1,6 +1,6 @@
 [package]
 name = "cgr_graph_rs"
-version = "0.1.100"
+version = "0.1.104"
 edition = "2021"
 description = "Native acceleration for code-graph-rag: its embedded graph, and its indexer's tree walks"
 license = "MIT"
@@ -37,9 +37,9 @@ sha2 = "0.11"
 # py-tree-sitter version, and test_native_trees.py any other pair of pins.
 tree-sitter = "=0.27.2"
 # The grammars compiled in (src/grammars, PHASE2_FRAME.md section 11), each
-# exactly as uv.lock holds its Python package: Go's, JavaScript's and
-# TypeScript's releases (TypeScript's crate holds TSX's grammar too, as its
-# Python package does), and the patched C and C++ forks (issues #555 and
+# exactly as uv.lock holds its Python package: Go's, JavaScript's, Python's
+# and TypeScript's releases (TypeScript's crate holds TSX's grammar too, as
+# its Python package does), and the patched C and C++ forks (issues #555 and
 # #2424) at their commits, from git because crates.io has only the unpatched
 # ones. The parser loader hands py-tree-sitter the C and C++ grammars
 # compiled here, so both engines parse them alike on every install. Each
@@ -53,6 +53,10 @@ tree-sitter-go = "=0.25.0"
 # stand-in runtime as Lean's does.
 tree-sitter-javascript = "=0.25.0"
 tree-sitter-typescript = "=0.23.2"
+# Python for the rest of phase 4 (docs/reports/PHASE4_PYTHON.md, section 3).
+# It too depends on tree-sitter-language alone. Its scanner is repaired on the
+# way in (src/grammars/bounded_scanner.rs).
+tree-sitter-python = "=0.25.0"
 # Lean 4 (issue #3838) has no Python package, so the crate is its only
 # grammar: py-tree-sitter parses Lean with the copy compiled here, as it
 # does C and C++. The exact crates.io release, which carries its generated
@@ -78,9 +82,6 @@ windows-sys = { version = "0.101", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_SystemServices",
 ] }
-
-[dev-dependencies]
-tree-sitter-python = "=0.25.0"
 
 # tree-sitter-lean4 0.3.0 depends on `tree-sitter = "0.25"`, where every
 # other grammar depends on tree-sitter-language. Cargo allows one crate per

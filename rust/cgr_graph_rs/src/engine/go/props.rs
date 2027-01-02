@@ -282,20 +282,30 @@ fn highlights() -> Option<&'static Query> {
         .as_ref()
 }
 
-/// `extract_modifiers_and_decorators`: the query's captures over `node`
-/// from its start to `header_end`, each capture name's nodes in source
+/// `extract_modifiers_and_decorators` with Go's query; nothing where it does
+/// not compile.
+fn modifiers_and_decorators(
+    node: Node<'_>,
+    header_end: usize,
+    source: &[u8],
+) -> (Vec<String>, Vec<String>) {
+    highlights().map_or_else(Default::default, |query| {
+        captured_modifiers(query, node, header_end, source)
+    })
+}
+
+/// `extract_modifiers_and_decorators`: a highlights query's captures over
+/// `node` from its start to `header_end`, each capture name's nodes in source
 /// order, the names in the order the cursor first yields them (Python's
 /// dict), each text taken once.
-fn modifiers_and_decorators(
+pub(crate) fn captured_modifiers(
+    query: &Query,
     node: Node<'_>,
     header_end: usize,
     source: &[u8],
 ) -> (Vec<String>, Vec<String>) {
     let mut modifiers = Vec::new();
     let mut decorators = Vec::new();
-    let Some(query) = highlights() else {
-        return (modifiers, decorators);
-    };
     let mut cursor = QueryCursor::new();
     cursor.set_byte_range(node.start_byte()..header_end);
     let mut captured: Vec<(u32, Vec<Node<'_>>)> = Vec::new();
@@ -342,13 +352,13 @@ fn is_exported(name: &str) -> bool {
 }
 
 /// A node's start or end row from 1.
-fn line(row: usize) -> Value {
+pub(crate) fn line(row: usize) -> Value {
     Value::Number(row + 1)
 }
 
 /// `_name_start_point` and `_member_name_start_point`: where the `name`
 /// field starts, else the node.
-fn name_start(node: Node<'_>) -> (usize, usize) {
+pub(crate) fn name_start(node: Node<'_>) -> (usize, usize) {
     let anchor = node.child_by_field_name(FIELD_NAME).unwrap_or(node);
     let point = anchor.start_position();
     (point.row + 1, point.column)
@@ -422,7 +432,7 @@ fn type_facts(node: Node<'_>, source: &[u8], properties: &mut Properties) {
 
 /// `fingerprint_props`: the skeleton's digests, for a definition with a
 /// body.
-fn fingerprint(node: Node<'_>, rules: &Rules, properties: &mut Properties) {
+pub(crate) fn fingerprint(node: Node<'_>, rules: &Rules, properties: &mut Properties) {
     if let Some(found) = ast_fingerprint(node, rules) {
         properties.push((AST_FINGERPRINT, Value::Text(found.fingerprint)));
         properties.push((
@@ -437,7 +447,7 @@ fn fingerprint(node: Node<'_>, rules: &Rules, properties: &mut Properties) {
 }
 
 /// `anchor_hash_props`.
-fn anchor(
+pub(crate) fn anchor(
     node: Node<'_>,
     decorators: &[String],
     source: &[u8],

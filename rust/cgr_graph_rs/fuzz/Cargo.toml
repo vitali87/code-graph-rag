@@ -126,3 +126,17 @@ path = "fuzz_targets/jsonc.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "python_source_decode"
+path = "fuzz_targets/python_source_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "python_extract"
+path = "fuzz_targets/python_extract.rs"
+test = false
+doc = false
+bench = false

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.app.A	{"label":"Class"}
 definition	demo.cjs.f	{"label":"Function"}
 definition	demo.other.f	{"label":"Class"}

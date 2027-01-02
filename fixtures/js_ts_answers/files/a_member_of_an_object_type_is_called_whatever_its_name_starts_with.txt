@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Inline	{"label":"Type"}
 definition	demo.a.Inline.__inline	{"label":"Method"}
 definition	demo.a.go	{"label":"Function"}

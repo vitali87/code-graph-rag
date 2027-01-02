@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.a.go.F	{"label":"Function"}
 definition	demo.p.a.go.G	{"label":"Function"}
 definition	demo.p.a.js.F	{"label":"Function"}

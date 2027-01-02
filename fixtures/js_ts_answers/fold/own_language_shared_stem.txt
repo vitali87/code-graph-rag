@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.app.A	{"label":"Class"}
 definition	demo.app.B	{"label":"Class"}
 definition	demo.app.ts.C	{"label":"Class"}
@@ -18,6 +17,7 @@ module	demo.app.ts	{"language":"typescript","path":"app.ts"}
 module	demo.util.d.ts	{"language":"typescript","path":"util.d.ts"}
 module	demo.util.js	{"language":"javascript","path":"util.js"}
 module	demo.util.py	{"language":"python","path":"util.py"}
+py_runtime	demo.util.py	{"paths":[[["Greeter",null]]]}
 simple_name	A	["demo.app.A"]
 simple_name	B	["demo.app.B"]
 simple_name	C	["demo.app.ts.C"]

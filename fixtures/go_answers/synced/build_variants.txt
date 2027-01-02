@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.p.a_linux.T	{"label":"Class"}
 definition	demo.p.a_linux.T.D	{"label":"Method"}
 definition	demo.p.a_linux.T.L	{"label":"Method"}

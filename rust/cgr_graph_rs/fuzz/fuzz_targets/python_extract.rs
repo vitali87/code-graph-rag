@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: MIT
+//! Fuzz target: the Python engine's read and extraction (`engine::py`) on
+//! any bytes as a `.py` file and as a package's `__init__.py`.
+//!
+//! A Python file is read whole from the disk, so any bytes reach the
+//! declaration of its encoding, the grammar and every walk over the tree:
+//! the definitions and the names they register, the overload stubs, the
+//! names a class body binds, `__all__` with every statement that may change
+//! its list, the imports with the tests of `TYPE_CHECKING` around them, the
+//! string literals, the highlights query and the fingerprints. A panic is a bug, and so is a
+//! summary that differs between one thread and four, a file with no Module
+//! first or two definitions under one name: the files are read on the
+//! calling thread, as a batch too small to share is, and on a pool of four
+//! that takes every batch. The input is up to 4,096 bytes of source, raw or a
+//! run of the fragments Python's definitions are made of.
+#![no_main]
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use cgr_graph_rs::engine::js_ts::resolve::files::Files;
+use cgr_graph_rs::engine::py::literal::Names;
+use cgr_graph_rs::engine::py::resolve::{Layout, Project};
+use cgr_graph_rs::engine::py::{Claim, Interpreter, PythonFile, WalkRules};
+use cgr_graph_rs::engine::Engine;
+use cgr_graph_rs::trees::{NodeTypes, Rules};
+use cgr_graph_rs_fuzz::{require, Input};
+use libfuzzer_sys::fuzz_target;
+
+const MAX_SOURCE_BYTES: usize = 4096;
+const MAX_FRAGMENTS: usize = 256;
+const FILES: [&str; 2] = ["a.py", "__init__.py"];
+const FRAGMENTS: &[&str] = &[
+    "def ",
+    "async def ",
+    "class ",
+    "lambda x: ",
+    "if ",
+    "if TYPE_CHECKING:",
+    "else:",
+    "try:",
+    "except E as e:",
+    "finally:",
+    "with a as b:",
+    "for i in x:",
+    "match x:",
+    "case _:",
+    "return ",
+    "pass",
+    "global f",
+    "nonlocal f",
+    "del f",
+    "f",
+    "_g",
+    "C",
+    "__all__",
+    "__init__",
+    "\u{e9}",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    ":",
+    ",",
+    ".",
+    "*",
+    "**",
+    "/",
+    "=",
+    ":=",
+    " += ",
+    " -> int",
+    ": int",
+    "[T]",
+    "\n",
+    "\n    ",
+    "\n        ",
+    "\n\t",
+    " ",
+    "\\",
+    "\r\n",
+    "\x0c",
+    "@overload\n",
+    "@typing.overload\n",
+    "@property\n",
+    "@",
+    "from typing import overload\n",
+    "from typing import *\n",
+    "import typing\n",
+    "import a.b as c\n",
+    "from . import f\n",
+    "from ..a import (b, c as d)\n",
+    "from typing import TYPE_CHECKING as TC\n",
+    "TYPE_CHECKING = False\n",
+    "if not TC:",
+    "elif typing.TYPE_CHECKING:",
+    "__all__ = ['f', '_g']\n",
+    "__all__.append(",
+    "__all__ += ['g']\n",
+    ".extend(['h'])\n",
+    "a = __all__ = [",
+    "len(__all__)",
+    "def f(x=__all__.append('d')): pass\n",
+    "global __all__\n",
+    "del __all__\n",
+    "'",
+    "\"",
+    "'''",
+    "\"\"\"",
+    "'text'\n",
+    "r'",
+    "b'",
+    "f'{x}'",
+    "\\x41",
+    "\\N{BULLET}",
+    "\\u00e9",
+    "# note\n",
+    "# coding: latin-1\n",
+    "# coding: shift_jis\n",
+    "f = _g",
+    "f = property(_g)",
+    "f: int",
+    "def f(self, a, /, b: int = 1, *c, **d) -> str: pass\n",
+];
+
+/// The fuzzed files, written under a folder of this process.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Scratch {
+        let root =
+            std::env::temp_dir().join(format!("cgr-fuzz-python-extract-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("a scratch folder");
+        Scratch(root)
+    }
+}
+
+/// An interpreter that reads every encoding as UTF-8 and knows one name.
+struct Stub;
+
+impl Names for Stub {
+    fn character(&self, name: &str) -> Option<char> {
+        (name == "BULLET").then_some('\u{2022}')
+    }
+}
+
+impl Interpreter for Stub {
+    fn decoded(&self, _path: &str, source: &[u8]) -> Option<Vec<u8>> {
+        Some(String::from_utf8_lossy(source).into_owned().into_bytes())
+    }
+}
+
+fn source(input: &mut Input<'_>) -> Vec<u8> {
+    if input.bool() {
+        return input.bytes(MAX_SOURCE_BYTES).to_vec();
+    }
+    let mut out = Vec::new();
+    for _ in 0..input.below(MAX_FRAGMENTS) {
+        if input.is_empty() || out.len() >= MAX_SOURCE_BYTES {
+            break;
+        }
+        out.extend_from_slice(input.pick(FRAGMENTS).as_bytes());
+    }
+    out
+}
+
+fn set(items: &[&str]) -> NodeTypes {
+    items.iter().map(|item| item.as_bytes().to_vec()).collect()
+}
+
+fn list(items: &[&str]) -> Vec<Vec<u8>> {
+    items.iter().map(|item| item.as_bytes().to_vec()).collect()
+}
+
+/// The tree walks' rules as `native_trees.rules()` hands them over.
+fn rules() -> Rules {
+    Rules {
+        anchor_version: "ah1:".into(),
+        comment: b"comment".to_vec(),
+        punct: set(&["(", ")", "{", "}", "[", "]", ",", ";", ":", ".", "->", "=>"]),
+        id_token: b"\x01ID".to_vec(),
+        lit_token: b"\x02LIT".to_vec(),
+        id_substring: b"identifier".to_vec(),
+        id_extras: set(&[
+            "name",
+            "word",
+            "variable_name",
+            "simple_identifier",
+            "label",
+        ]),
+        lit_substrings: list(&["literal", "string", "number"]),
+        lit_extras: set(&["true", "false", "null", "escape_sequence"]),
+        block_substrings: list(&["block", "body"]),
+        block_extras: set(&["statement_list"]),
+        min_branch_nodes: 5,
+        wrapped_def_substring: b"function".to_vec(),
+        expression_body_types: set(&[]),
+        self_body_types: set(&[]),
+        hash_open: b"(".to_vec(),
+        hash_close: b")".to_vec(),
+        body_field: b"body".to_vec(),
+        dart_signature_types: set(&[]),
+        dart_signature_wrappers: set(&[]),
+        dart_function_body: b"function_body".to_vec(),
+    }
+}
+
+/// Each file read and summarised by `engine`.
+fn run(root: &Path, claims: &[Claim], rules: &Rules, engine: &Engine) -> Vec<Option<PythonFile>> {
+    let walk = WalkRules {
+        trees: rules,
+        interface: None,
+    };
+    let project = Project {
+        name: "proj",
+        layout: &Layout::default(),
+        files: &Files::new(root),
+    };
+    engine.python_read(&project, claims, &walk, &Stub)
+}
+
+/// Whether a file's rows open with its Module and name each definition once.
+fn well_named(file: &PythonFile) -> bool {
+    let mut names = HashSet::new();
+    file.rows.first().is_some_and(|row| row.label == "Module")
+        && file.rows.iter().all(|row| names.insert(&row.qualified_name))
+}
+
+fuzz_target!(|data: &[u8]| {
+    let mut input = Input::new(data);
+    let scratch = Scratch::new();
+    let source = source(&mut input);
+    let claims: Vec<Claim> = FILES
+        .iter()
+        .map(|path| {
+            fs::write(scratch.0.join(path), &source).expect("the fuzzed file");
+            Claim {
+                path: (*path).to_owned(),
+                module_qn: "proj.a".to_owned(),
+            }
+        })
+        .collect();
+    let rules = rules();
+    let serial = Engine::new(1).expect("a pool");
+    let pooled = Engine::always_pooled(4).expect("a pool");
+    let one = run(&scratch.0, &claims, &rules, &serial);
+    let four = run(&scratch.0, &claims, &rules, &pooled);
+    require!(one == four, "one thread and four disagree");
+    require!(
+        one.iter().flatten().count() == claims.len(),
+        "a readable file was not read"
+    );
+    require!(
+        one.iter().flatten().all(well_named),
+        "a file without its Module, or two definitions under one name"
+    );
+});

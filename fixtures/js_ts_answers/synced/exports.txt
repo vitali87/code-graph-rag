@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.cjs.m.f	{"label":"Function"}
 definition	demo.esm.d.shown	{"label":"Function"}
 definition	demo.src.app.main.run	{"label":"Function"}

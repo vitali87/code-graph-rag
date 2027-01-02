@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Case	{"label":"Class"}
 definition	demo.a.Case.constructor	{"label":"Method"}
 definition	demo.a.Case.m	{"label":"Method"}

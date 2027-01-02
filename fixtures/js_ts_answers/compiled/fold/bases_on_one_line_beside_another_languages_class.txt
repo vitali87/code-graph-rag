@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.util.x	{"label":"Class"}
 definition	demo.util.x.Base	{"label":"Class"}
 definition	demo.util.x.Base@1	{"label":"Function"}
@@ -7,6 +6,7 @@ definition	demo.util.x.Child	{"label":"Class"}
 inherits	demo.util.x.Child	["Base"]
 module	demo.util	{"language":"python","path":"util.py"}
 module	demo.util.x	{"language":"javascript","path":"util/x.js"}
+py_runtime	demo.util	{"paths":[[["x",null]]]}
 simple_name	Base	["demo.util.x.Base","demo.util.x.Base@1","demo.util.x.Base@1_11"]
 simple_name	Base@1	["demo.util.x.Base@1"]
 simple_name	Base@1_11	["demo.util.x.Base@1_11"]

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.geo.shape.Shape	{"label":"Interface"}
 definition	demo.geo.shape.Shape.Area	{"label":"Method"}
 definition	demo.geo.square.Square	{"label":"Class"}

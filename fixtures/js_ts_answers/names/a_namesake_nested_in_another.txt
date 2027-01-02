@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Kit	{"label":"Class"}
 definition	demo.a.Kit.both	{"label":"Method"}
 definition	demo.a.Kit.both.anonymous_1_35	{"label":"Function"}

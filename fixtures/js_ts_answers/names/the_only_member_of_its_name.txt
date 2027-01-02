@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Held	{"label":"Interface"}
 definition	demo.a.Held.lone	{"label":"Method"}
 definition	demo.a.Held.twin	{"label":"Method"}

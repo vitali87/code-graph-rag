@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.app.A	{"label":"Class"}
 definition	demo.app.B	{"label":"Class"}
 definition	demo.app.C	{"label":"Class"}
@@ -24,6 +23,9 @@ module	demo.pkg.index	{"language":"javascript","path":"pkg/index.js"}
 module	demo.util	{"language":"javascript","path":"util.js"}
 module	demo.util.helper	{"language":"python","path":"util/helper.py"}
 module	demo.util.helper.index	{"language":"javascript","path":"util/helper/index.js"}
+py_runtime	demo.lib	{"paths":[[["Greeter",null]]]}
+py_runtime	demo.pkg	{"paths":[[["Greeter",null]]]}
+py_runtime	demo.util.helper	{"paths":[[["y",null]]]}
 simple_name	A	["demo.app.A"]
 simple_name	B	["demo.app.B"]
 simple_name	C	["demo.app.C"]

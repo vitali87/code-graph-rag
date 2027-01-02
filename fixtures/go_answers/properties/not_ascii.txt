@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.u.u.Ñandú	{"label":"Function"}
 definition	demo.u.u.Δ	{"label":"Class"}
 definition	demo.u.u.Δ.Μ	{"label":"Method"}

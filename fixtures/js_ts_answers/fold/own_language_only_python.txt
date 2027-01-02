@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.app.Loud	{"label":"Class"}
 definition	demo.app.Soft	{"label":"Class"}
 definition	demo.more.M	{"label":"Class"}
@@ -14,6 +13,7 @@ js_export	demo.app	{"binding":"demo.util.x.Greeter","kind":"reexport","name":"Ag
 module	demo.app	{"language":"typescript","path":"app.ts"}
 module	demo.more	{"language":"typescript","path":"more.ts"}
 module	demo.util.x	{"language":"python","path":"util/x.py"}
+py_runtime	demo.util.x	{"paths":[[["Greeter",null]]]}
 simple_name	Greeter	["demo.util.x.Greeter"]
 simple_name	Loud	["demo.app.Loud"]
 simple_name	M	["demo.more.M"]

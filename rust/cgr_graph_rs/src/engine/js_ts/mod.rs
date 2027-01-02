@@ -62,8 +62,7 @@
 //! too, and the scan of what each function hands on that decides which files
 //! a sync reads again (`flow_scan`).
 //!
-//! The reading is Go's (`go::read_head`, `go::wide_source`), called rather
-//! than moved: step 3 moves the shared parts out of Go's engine.
+//! The reading is every language's (`engine::read`).
 
 pub mod ancestry;
 pub mod bases;
@@ -105,9 +104,9 @@ use tree_sitter::{Language, Parser, Tree};
 
 use super::checkout_read::{open_checkout_file, read_checkout_head};
 use super::go::props::NodeRow;
-use super::go::{joined, wide_source};
 use super::ignore::PatternError;
 use super::merge::{FileSummary, NamingInputs, ProjectIndex};
+use super::read::{joined, wide_source};
 use super::{md5_bytes, Engine};
 use crate::trees::interface::{InterfaceRules, LanguageRules};
 use crate::trees::scopes::ScopeRules;

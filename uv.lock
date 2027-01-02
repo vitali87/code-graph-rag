@@ -235,7 +235,7 @@ wheels = [
 
 [[package]]
 name = "cgr-graph-rs"
-version = "0.1.100"
+version = "0.1.104"
 source = { directory = "rust/cgr_graph_rs" }
 
 [[package]]
@@ -564,8 +564,8 @@ requires-dist = [
     { name = "tree-sitter-perl", marker = "extra == 'ast-grep'", specifier = "==2.1.4" },
     { name = "tree-sitter-perl", marker = "extra == 'test'", specifier = "==2.1.4" },
     { name = "tree-sitter-php", marker = "extra == 'treesitter-full'", specifier = ">=0.24.1" },
-    { name = "tree-sitter-python", specifier = ">=0.25.0" },
-    { name = "tree-sitter-python", marker = "extra == 'treesitter-full'", specifier = ">=0.23.6" },
+    { name = "tree-sitter-python", specifier = "==0.25.0" },
+    { name = "tree-sitter-python", marker = "extra == 'treesitter-full'", specifier = "==0.25.0" },
     { name = "tree-sitter-rust", marker = "extra == 'treesitter-full'", specifier = ">=0.24.0" },
     { name = "tree-sitter-scala", marker = "extra == 'treesitter-full'", specifier = ">=0.24.0" },
     { name = "tree-sitter-sql", marker = "extra == 'treesitter-full'", specifier = ">=0.3.11" },

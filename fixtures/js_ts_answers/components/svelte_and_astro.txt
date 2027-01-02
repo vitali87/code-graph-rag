@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.Link.Link	{"label":"Function"}
 definition	demo.List.svelte.Row	{"label":"Class"}
 definition	demo.List.svelte.load	{"label":"Function"}

@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.util.x	{"label":"Class"}
 definition	demo.util.x.f	{"label":"Function"}
 definition	demo.util.x.f@5	{"label":"Method"}
@@ -6,6 +5,7 @@ go_method	demo.util.x.f@5	{"file":"util.go","package":".:util","params":[],"resu
 go_package	demo.util	{"clause":"util"}
 module	demo.util	{"language":"go","path":"util.go"}
 module	demo.util.x	{"language":"python","path":"util/x.py"}
+py_runtime	demo.util.x	{"paths":[[["f",null]]]}
 simple_name	f	["demo.util.x.f","demo.util.x.f@5"]
 simple_name	f@5	["demo.util.x.f@5"]
 simple_name	x	["demo.util.x"]

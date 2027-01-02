@@ -1,4 +1,3 @@
-# cgr handoff index.txt 3
 definition	demo.a.Own	{"label":"Class"}
 definition	demo.a.Own.on	{"label":"Method"}
 definition	demo.a.Own.on.Kept	{"label":"Class"}
