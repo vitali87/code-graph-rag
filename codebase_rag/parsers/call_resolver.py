@@ -13168,9 +13168,9 @@ class CallResolver:
         that Jedi says a call reaches, empty where it leaves the project, by
         the row and the column of the name it calls, from 0, and that name."""
         ti = self.type_inference
-        reached = {
-            key: "" for key in ti.python_external_sites - ti.python_call_sites.keys()
-        }
+        reached = dict.fromkeys(
+            ti.python_external_sites - ti.python_call_sites.keys(), ""
+        )
         for key, fact in ti.python_call_sites.items():
             if (declared := self._python_declared(fact)) is not None:
                 reached[key] = declared[1]
