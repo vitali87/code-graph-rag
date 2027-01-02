@@ -9,9 +9,9 @@ use super::answers::Answered;
 use super::containers::{iterated, BUILTINS};
 use super::infer::Infer;
 use super::literals::literal_type;
+use super::pairs::{paired, without_comments, TARGETS};
 use super::returns::{list_of, SELF_PREFIX};
 use super::syntax_node::Syn;
-use super::unpacking::{without_comments, TARGETS, VALUES};
 use super::Types;
 use crate::engine::ignore::python_str::strip;
 use crate::engine::py::syntax as py;
@@ -19,45 +19,73 @@ use crate::engine::py::Interpreter;
 
 const DOT: char = '.';
 const COMMA: char = ',';
+/// What stands before an attribute that takes the rest of an unpacking.
+const STAR: [char; 2] = ['*', ' '];
 const OPEN: char = '[';
 const TYPING: &str = "typing.";
 const UNION: &str = "Union[";
 const NONE: &str = "None";
 const OPTIONAL: &str = "Optional";
 
+/// `_written_attribute`: the attribute of the receiver that a target writes,
+/// also when it takes the rest of an unpacking (`*self.rest`).
+pub fn written_attribute(target: Syn<'_>, prefix: &str) -> Option<String> {
+    let starred = target.is(py::LIST_SPLAT_PATTERN).then(|| target.first());
+    let target = starred.flatten().unwrap_or(target);
+    let text = target.is(py::ATTRIBUTE).then(|| target.text())?;
+    let name = text.trim_start_matches(STAR);
+    name.starts_with(prefix).then(|| name.to_owned())
+}
+
+/// What an assignment gives an attribute.
+#[derive(Clone, Copy)]
+pub enum Given<'f> {
+    Value(Syn<'f>),
+    /// A value that no one place of an unpacking stands for.
+    Unknown,
+    /// `self.x: T` declares it, and gives it nothing.
+    Nothing,
+}
+
+impl<'f> Given<'f> {
+    pub fn value(self) -> Option<Syn<'f>> {
+        match self {
+            Given::Value(value) => Some(value),
+            Given::Unknown | Given::Nothing => None,
+        }
+    }
+}
+
 /// `_self_assignment_pairs`: each attribute an assignment writes that starts
-/// with `prefix`, and its value: the one on its left, or those of an unpacking
-/// that writes down as many values as it has targets, by their places. None of
-/// one with a splat.
-pub fn attribute_writes<'f>(assignment: Syn<'f>, prefix: &str) -> Vec<(String, Option<Syn<'f>>)> {
+/// with `prefix`, and what it is given: the one on its left, or those of an
+/// unpacking by their places. One that is written twice has the last value.
+pub fn attribute_writes<'f>(assignment: Syn<'f>, prefix: &str) -> Vec<(String, Given<'f>)> {
     let Some(left) = assignment.field(py::FIELD_LEFT) else {
         return Vec::new();
     };
     let right = assignment.field(py::FIELD_RIGHT);
-    let named = |target: Syn<'f>| {
-        let name = target.is(py::ATTRIBUTE).then(|| target.text().into_owned());
-        name.filter(|name| name.starts_with(prefix))
-    };
     if left.is(py::ATTRIBUTE) {
-        return named(left).map(|name| (name, right)).into_iter().collect();
+        let given = right.map_or(Given::Nothing, Given::Value);
+        let name = written_attribute(left, prefix);
+        return name.map(|name| (name, given)).into_iter().collect();
     }
-    let Some(right) = right.filter(|right| left.one_of(&TARGETS) && right.one_of(&VALUES)) else {
+    let Some(right) = right.filter(|_| left.one_of(&TARGETS)) else {
         return Vec::new();
     };
-    let (targets, values) = (without_comments(left), without_comments(right));
-    let is_splat = |node: &Syn<'f>| node.one_of(&[py::LIST_SPLAT, py::LIST_SPLAT_PATTERN]);
-    let unpacks = |node: &Syn<'f>| node.one_of(&[py::LIST_SPLAT, py::DICTIONARY_SPLAT]);
-    let holds_splat = |value: &Syn<'f>| unpacks(value) || value.named().iter().any(unpacks);
-    if targets.len() != values.len()
-        || targets.iter().any(is_splat)
-        || values.iter().any(holds_splat)
-    {
-        return Vec::new();
+    let targets = without_comments(left);
+    let values = paired(&targets, right);
+    let mut writes: Vec<(String, Given<'f>)> = Vec::new();
+    for (target, value) in targets.into_iter().zip(values) {
+        let Some(name) = written_attribute(target, prefix) else {
+            continue;
+        };
+        let given = value.map_or(Given::Unknown, Given::Value);
+        match writes.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, last)) => *last = given,
+            None => writes.push((name, given)),
+        }
     }
-    let pairs = targets.into_iter().zip(values);
-    pairs
-        .filter_map(|(target, value)| Some((named(target)?, Some(value))))
-        .collect()
+    writes
 }
 
 /// `_attributes_bound_to_non_literals`: the `self.` attributes some assignment
@@ -66,8 +94,13 @@ pub fn bound_to_non_literals(assignments: &[Syn<'_>]) -> HashSet<String> {
     let writes = assignments
         .iter()
         .flat_map(|assignment| attribute_writes(*assignment, SELF_PREFIX));
+    let is_other = |given: &Given<'_>| match given {
+        Given::Value(value) => literal_type(*value).is_none(),
+        Given::Unknown => true,
+        Given::Nothing => false,
+    };
     writes
-        .filter(|(_, value)| value.is_some_and(|value| literal_type(value).is_none()))
+        .filter(|(_, given)| is_other(given))
         .map(|(name, _)| name)
         .collect()
 }
@@ -153,26 +186,21 @@ impl<'f> Infer<'f> {
             rebound: &rebound,
         };
         for assignment in assignments {
-            self.type_self_assignment(*assignment, None, types, module_qn, &writes)?;
+            self.type_self_assignment(*assignment, types, module_qn, &writes)?;
         }
         Ok(())
     }
 
-    /// `_process_self_assignment`: type the attributes one assignment writes,
-    /// or the one it gives `value`.
+    /// `_process_self_assignment`: type the attributes one assignment writes.
     pub fn type_self_assignment(
         &self,
         assignment: Syn<'f>,
-        value: Option<Syn<'f>>,
         types: &mut Types,
         module_qn: &str,
         writes: &Writes<'_>,
     ) -> Answered<()> {
         let annotation = assignment.field(py::FIELD_TYPE);
         for (name, written) in attribute_writes(assignment, writes.prefix) {
-            if value.is_some() && written != value {
-                continue;
-            }
             if let Some(annotation) = annotation {
                 match self.annotated_attribute(annotation, module_qn) {
                     Some(found) => types.insert(name, found),
@@ -180,7 +208,7 @@ impl<'f> Infer<'f> {
                 };
                 continue;
             }
-            let Some(written) = written else {
+            let Some(written) = written.value() else {
                 continue;
             };
             let found = self.value_type(written, module_qn, Some(assignment))?;
