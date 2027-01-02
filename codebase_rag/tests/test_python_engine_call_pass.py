@@ -27,6 +27,7 @@ from codebase_rag.parsers.call_processor import CallProcessor
 from codebase_rag.parsers.frontends.protocol import ResolvedCallSite
 from codebase_rag.parsers.string_call import CONFIG_FILENAME as STRING_CALL_CONFIG
 from codebase_rag.python_engine import CallWriter
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.tests.js_ts_calls_harness import written_repo
 from codebase_rag.tests.python_calls_harness import PROJECT
 from codebase_rag.tests.python_files_harness import WrittenFiles
@@ -126,7 +127,9 @@ class TestWhichPassTakesAFile:
     def test_the_engine_takes_every_python_file_and_no_other(
         self, tmp_path: Path, walked: Walked
     ) -> None:
-        python, rust = _both(tmp_path, _FILES)
+        # The comparison's runs would be counted too.
+        with not_compared():
+            python, rust = _both(tmp_path, _FILES)
 
         files = {rel for rel in _FILES if rel.endswith(cs.EXT_PY)}
         assert walked.on_python(rust, PYTHON) == set()
@@ -385,7 +388,7 @@ def test_a_file_that_the_engine_cannot_read_is_read_by_the_next_run(
         write(writer, module_qn, None if module_qn == f"{PROJECT}.app" else calls)
 
     repo = written_repo(tmp_path / "repo", _FILES)
-    with monkeypatch.context() as patch:
+    with monkeypatch.context() as patch, not_compared():
         patch.setattr(CallWriter, "write", unread)
         rust = Synced(repo, tmp_path / "rust", spec=_SELECTION)
         assert ("app", "lib.Job.run") not in _calls(rust)
