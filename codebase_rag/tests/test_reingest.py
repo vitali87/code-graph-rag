@@ -29,6 +29,7 @@ from codebase_rag.graph_updater import (
 )
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.conftest import create_and_run_updater
+from codebase_rag.tests.engine_modes import not_compared
 from codebase_rag.types_defs import ReingestReport
 from evals.cgr_graph import _StatefulIngestor
 
@@ -555,13 +556,21 @@ def test_hash_cache_publish_safety_backdating_and_symlink_replacement(
             raise _Killed
         real_utime(path, times, **kwargs)
 
-    with monkeypatch.context() as mp, contextlib.suppress(_Killed):
+    # The two engines' later syncs read different files, as below.
+    with monkeypatch.context() as mp, contextlib.suppress(_Killed), not_compared():
         _replace_utime(mp, killed_at_restamp)
         u4.reingest(["pkg/util.py"])
     assert c4.stat().st_mtime == observed
     later = _updater(st4, r4)
     later.run(force=False)
-    assert later._reparsed_file_keys == {"pkg/unrelated.py"}
+    # The Rust engine read the unreported edit beside the files it re-parsed, so
+    # it reads those again too, now that the graph holds the edit.
+    beside = (
+        {"pkg/util.py", "pkg/app.py"}
+        if cs.SupportedLanguage.PYTHON in later.rust_languages
+        else set()
+    )
+    assert later._reparsed_file_keys == {"pkg/unrelated.py", *beside}
     assert _snapshot(st4) == _clean_index(r4)
 
     # 5. Replaces symlink at cache path instead of writing through it.
