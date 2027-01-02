@@ -359,7 +359,7 @@ class TestTheFactsAreTheSameEverywhere:
 # file's entries stand between theirs, as a sync re-parses some of each.
 _MIXED = {
     "a/a.java": (
-        "package a;\nimport b.G;\n\nclass A {\n  int n = 0;\n"
+        "package a;\nimport c.H;\n\nclass A {\n  int n = 0;\n"
         "  A f(A x, int y) { return x; }\n}\n"
     ),
     "b/b.go": (
