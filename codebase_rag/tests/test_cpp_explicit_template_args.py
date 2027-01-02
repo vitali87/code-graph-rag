@@ -372,3 +372,78 @@ def test_a_parameter_after_a_pack_takes_no_written_argument(tmp_path: Path) -> N
         "after_templates": {"Made.templates"},
         "before_pack": {"Made.first", "Other.draw"},
     }
+
+
+_CHOICES = """#include <memory>
+template <bool B> int flag() { return B; }
+struct Switch {
+    template <bool B> int on() { return B; }
+    template <bool B> static int of() { return B; }
+    int low = 1;
+};
+int a_condition() { return flag<true && true>(); }
+int member_condition(Switch& s) { return s.on<true || false>(); }
+int static_condition() { return Switch::of<true || false>(); }
+bool comparison(Switch& s, int a, int b, int high) { return s.low < a || b > (high); }
+
+template <class T> int pick(T) { return 1; }
+template <class T> int pick(T, T) { return 2; }
+template <> int pick<int>(int, int) { return 3; }
+int one_argument() { return pick<int>(1); }
+int two_arguments() { return pick<int>(1, 2); }
+
+struct Other { int draw() { return 1; } };
+struct Factory {
+    struct T { int draw() { return 2; } };
+    template <class T> std::shared_ptr<T> share() { return nullptr; }
+    std::shared_ptr<T> plain() { return nullptr; }
+};
+int hidden_class(Factory& f) { return f.share<Other>()->draw(); }
+int own_class(Factory& f) { return f.plain()->draw(); }
+
+namespace a {
+template <class T> struct Box { template <class U> static int many(U) { return 1; } };
+template <> struct Box<int> { template <class U> static int many(U) { return 2; } };
+}
+namespace inner {
+namespace a {
+template <class T> struct Box { template <class U> static int many(U) { return 3; } };
+}
+int inside() { return a::Box<int>::many<int>(1); }
+}
+int outside() { return a::Box<int>::many<int>(1); }
+"""
+
+_CHOSEN = {
+    "a_condition": {"flag"},
+    "member_condition": {"Switch.on"},
+    "static_condition": {"Switch.of"},
+    "comparison": set(),
+    # The specialization is one of the overload with two parameters.
+    "one_argument": {"pick"},
+    "two_arguments": {"pick<int>"},
+    # The template's own `T` hides the class, held by a pointer as well.
+    "hidden_class": {"Factory.share", "Other.draw"},
+    "own_class": {"Factory.plain", "Factory.T.draw"},
+    # `inner::a` has a `Box` of its own, without a specialization.
+    "inner.inside": {"inner.a.Box.many"},
+    "outside": {"a.Box<int>.many"},
+}
+
+
+@pytest.fixture(scope="module")
+def choices(tmp_path_factory: pytest.TempPathFactory) -> Links:
+    root = tmp_path_factory.mktemp("choices") / "args"
+    root.mkdir()
+    (root / "main.cpp").write_text(_CHOICES, encoding="utf-8")
+    return _links(
+        create_and_run_updater(root, MagicMock(), skip_if_missing="cpp"),
+        cs.RelationshipType.CALLS,
+    )
+
+
+@pytest.mark.parametrize(("caller", "targets"), _CHOSEN.items())
+def test_a_template_call_reaches_the_function_cpp_runs(
+    choices: Links, caller: str, targets: set[str]
+) -> None:
+    assert choices.get(caller, {}) == dict.fromkeys(targets, cs.EdgeResolution.EXACT)

@@ -826,6 +826,15 @@ def cast_type(func: Node) -> str | None:
     return type_argument(template, 0) if name.strip() in cs.CPP_CASTS else None
 
 
+_CALLEE_PARTS = frozenset(
+    {
+        cs.CppNodeType.QUALIFIED_IDENTIFIER,
+        cs.TS_CPP_FIELD_EXPRESSION,
+        cs.CppNodeType.DEPENDENT_NAME,
+    }
+)
+
+
 def called_template(callee: Node | None) -> Node | None:
     """The `make<int>` a callee ends in, as `Json::make<int>` does."""
     while callee is not None:
@@ -844,10 +853,25 @@ def called_template(callee: Node | None) -> Node | None:
     return None
 
 
+def _call_of(template: Node) -> Node | None:
+    """The call whose callee ends in `template`, the other way round from
+    `called_template`."""
+    current = template.parent
+    while current is not None and current.type in _CALLEE_PARTS:
+        current = current.parent
+    is_call = current is not None and current.type == cs.TS_CPP_CALL_EXPRESSION
+    return current if is_call else None
+
+
 def _is_comparison(template: Node) -> bool:
-    # `low < a || b > (high)` parses as a call of `low<a || b>`.
+    # `low < a || b > (high)` parses as a call of `low<a || b>` with the one
+    # argument it is compared with. `flag<a || b>()` is no comparison.
+    call = _call_of(template)
+    given = call and call.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
     arguments = template.child_by_field_name(cs.TS_FIELD_ARGUMENTS)
-    return arguments is not None and any(
+    if arguments is None or (given is not None and given.named_child_count != 1):
+        return False
+    return any(
         safe_decode_text(argument.child_by_field_name(cs.FIELD_OPERATOR))
         in cs.CPP_LOGICAL_OPERATORS
         for argument in arguments.named_children

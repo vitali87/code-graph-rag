@@ -457,6 +457,19 @@ def resolution_label(verdict: CallVerdict) -> str:
     )
 
 
+def _held_span(type_name: str) -> tuple[int, int]:
+    """Where the class a type holds stands in it: `T` in `std.shared_ptr<T>`,
+    and all of `T`."""
+    start = type_name.rfind(cs.CHAR_ANGLE_OPEN) + 1
+    end = type_name.find(cs.CHAR_ANGLE_CLOSE) if start else len(type_name)
+    return start, end
+
+
+def _held_type(type_name: str) -> str:
+    start, end = _held_span(type_name)
+    return type_name[start:end]
+
+
 class CallResolver:
     __slots__ = (
         "_py_rel_to_module",
@@ -2318,8 +2331,7 @@ class CallResolver:
         return self._cpp_scoped_types[key]
 
     def _scoped_cpp_type(self, type_name: str, scope_qn: str) -> str | None:
-        start = type_name.rfind(cs.CHAR_ANGLE_OPEN) + 1
-        end = type_name.find(cs.CHAR_ANGLE_CLOSE) if start else len(type_name)
+        start, end = _held_span(type_name)
         payload = type_name[start:end]
         if payload.startswith(cs.CPP_STD_NAMESPACE + cs.SEPARATOR_DOT):
             return type_name
@@ -2370,7 +2382,7 @@ class CallResolver:
         returned = self.type_inference.method_return_types
         results = {
             written
-            if (written := returned.get(qn)) is None or written in own
+            if (written := returned.get(qn)) is None or _held_type(written) in own
             else self.cpp_type_in_scope(written, qn.rpartition(cs.SEPARATOR_DOT)[0])
             for qn in [qn for qn in qns if takes(qn)] or qns
         }
@@ -2422,8 +2434,7 @@ class CallResolver:
         """`result` as a call that writes the template arguments gets it:
         `std::shared_ptr<T>` of `make<Widget>()` holds a `Widget`. None for a
         type the call does not say."""
-        start = result.rfind(cs.CHAR_ANGLE_OPEN) + 1
-        end = result.find(cs.CHAR_ANGLE_CLOSE) if start else len(result)
+        start, end = _held_span(result)
         held = result[start:end]
         if self.function_registry.get(held) == cs.NodeLabel.CLASS:
             return result

@@ -7755,26 +7755,27 @@ class CallProcessor:
         written = strip_angle_type_arguments(
             cpp_utils.callee_name(func) or "", strip_whitespace=True
         )
-        scope = cpp_utils.extract_namespace_path(func)
-        target = None
-        if written and (specialized := cpp_utils.specialized_scope(func)):
-            absolute, _, name = written.rpartition(cs.SEPARATOR_DOUBLE_COLON)
-            target = self._cpp_stored_from(
-                f"{specialized}{cs.SEPARATOR_DOT}{name}",
-                [] if absolute.startswith(cs.SEPARATOR_DOUBLE_COLON) else scope,
-                ctx.module_qn,
-            )
-        target = target or self._cpp_scoped_target(
-            written, scope, ctx.module_qn, ctx.caller_qn
+        if not written:
+            return None
+        specialized = cpp_utils.specialized_scope(func)
+        name = written.rpartition(cs.SEPARATOR_DOUBLE_COLON)[2]
+        target = self._cpp_scoped_target(
+            written,
+            cpp_utils.extract_namespace_path(func),
+            ctx.module_qn,
+            ctx.caller_qn,
+            specialized and f"{specialized}{cs.SEPARATOR_DOT}{name}",
         )
         if target is None:
             return None
         self._resolver.last_verdict = cs.EdgeResolution.EXACT
         return self._resolver.function_registry[target], target
 
-    def _cpp_specialized(self, call_node: Node, callee_qn: str) -> str:
+    def _cpp_specialized(
+        self, ctx: _CallScanContext, call_node: Node, callee_qn: str
+    ) -> str:
         """`Conf.get<int>` for a call `get<int>` of `Conf.get`, where the
-        project specializes it."""
+        project specializes the overload called."""
         template = cpp_utils.called_template(
             call_node.child_by_field_name(cs.TS_FIELD_FUNCTION)
         )
@@ -7782,7 +7783,10 @@ class CallProcessor:
             return callee_qn
         scope = callee_qn.rpartition(cs.SEPARATOR_DOT)[0]
         qn = f"{scope}{cs.SEPARATOR_DOT}{cpp_utils.type_name_text(template)}"
-        return qn if qn in self._resolver.function_registry else callee_qn
+        taken = qn in self._resolver.function_registry and self._any_overload_accepts(
+            ctx, call_node, qn
+        )
+        return qn if taken else callee_qn
 
     def _is_cpp_name_guess(self, callee_info: tuple[str, str]) -> bool:
         # Bound by its name alone: a free function, or a method no receiver
@@ -8887,7 +8891,7 @@ class CallProcessor:
     ) -> None:
         callee_type, callee_qn = self._own_family_callee(callee_info)
         if ctx.is_cpp:
-            callee_qn = self._cpp_specialized(call_node, callee_qn)
+            callee_qn = self._cpp_specialized(ctx, call_node, callee_qn)
         defined_qn = self._defined_qn(callee_qn)
 
         if ctx.language == cs.SupportedLanguage.CSHARP:
@@ -9079,7 +9083,7 @@ class CallProcessor:
         # the only edge.
         if ctx.language in cs.C_FAMILY_LANGUAGES:
             callee_qn = self._cpp_specialized(
-                call_node, self._cpp_constructed_class(ctx, call_name, callee_qn)
+                ctx, call_node, self._cpp_constructed_class(ctx, call_name, callee_qn)
             )
         redirected = self._redirect_construction(
             ctx,
@@ -10780,10 +10784,16 @@ class CallProcessor:
         return self._c_function_value_targets(name, module_qn)
 
     def _cpp_scoped_target(
-        self, written: str, scope: list[str], module_qn: str, caller_qn: str | None
+        self,
+        written: str,
+        scope: list[str],
+        module_qn: str,
+        caller_qn: str | None,
+        specialized: str | None = None,
     ) -> str | None:
         """The function a spelling names from the namespaces around it;
-        `caller_qn` is the function a qualified one is written in."""
+        `caller_qn` is the function a qualified one is written in, and
+        `specialized` its name in a specialization of the class written."""
         absolute = written.startswith(cs.SEPARATOR_DOUBLE_COLON)
         if absolute:
             scope = []
@@ -10794,16 +10804,14 @@ class CallProcessor:
             local = f"{caller_qn}{cs.SEPARATOR_DOT}{suffix}"
             if self._resolver.function_registry.get(local) == NodeType.METHOD:
                 return local
-        return self._cpp_stored_from(suffix, scope, module_qn)
-
-    def _cpp_stored_from(
-        self, suffix: str, scope: list[str], module_qn: str
-    ) -> str | None:
-        # What `suffix` names, looked for from the innermost namespace out.
+        suffixes = (specialized, suffix) if specialized else (suffix,)
+        # From the innermost namespace out: an inner class hides an outer one,
+        # its specializations included (CodeRabbit on PR #4475).
         for depth in range(len(scope), -1, -1):
-            path = cs.SEPARATOR_DOT.join((*scope[:depth], suffix))
-            if target := self._resolver.cpp_stored_target(path, module_qn):
-                return target
+            for name in suffixes:
+                path = cs.SEPARATOR_DOT.join((*scope[:depth], name))
+                if target := self._resolver.cpp_stored_target(path, module_qn):
+                    return target
         return None
 
     def _cpp_stored_variants(self, qn: str, module_qn: str) -> tuple[list[str], str]:
