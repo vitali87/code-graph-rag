@@ -215,6 +215,15 @@ impl<'t> Definitions<'t> {
             .map(|(place, _)| place)
     }
 
+    /// What contains `definition`, which is no method.
+    fn containment(&self, definition: &Definition<'t>) -> Containment {
+        self.around(definition)
+            .find(|(_, outer)| !outer.is_class)
+            .map_or(Containment::Module, |(_, outer)| {
+                Containment::Within(self.natural_name(outer))
+            })
+    }
+
     /// What `definition` asks to be registered as, below its module's name:
     /// the names of the functions and classes around it
     /// (`scoped_name_parts`), then its own.
@@ -263,14 +272,27 @@ pub struct Reading<'r> {
     pub names: &'r dyn Names,
 }
 
+/// What contains a definition, as pass 2 finds it while it registers one
+/// (`_determine_function_parent`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Containment {
+    /// Its module: no function is around it. A class's own class is not
+    /// asked after.
+    Module,
+    /// The function right around it, by the name that one asks for below the
+    /// module's.
+    Within(String),
+    /// Its class, by that one's place among the file's registrations.
+    Member(usize),
+}
+
 /// A function, class or method as pass 2 asks the registry to register it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registration {
     pub label: Label,
-    /// A method's class, by its place among the file's registrations; the
-    /// others are named below the module.
-    pub class: Option<usize>,
-    /// The name it asks for, below the class's or the module's.
+    pub containment: Containment,
+    /// The name it asks for, below its class's for a method, else its
+    /// module's.
     pub below: String,
     /// The name it is also found by.
     pub name: String,
@@ -327,7 +349,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
             .map_or_else(|| function.anonymous(), str::to_owned);
         registrations.push(Registration {
             label: Label::Function,
-            class: None,
+            containment: definitions.containment(function),
             below: definitions.natural_name(function),
             start: function.start(),
             properties: props::callable(subject_of(function, &name), &reader),
@@ -345,7 +367,7 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
         let registered = registrations.len();
         registrations.push(Registration {
             label: Label::Class,
-            class: None,
+            containment: definitions.containment(class),
             below: definitions.natural_name(class),
             name: name.to_owned(),
             start: class.start(),
@@ -362,9 +384,13 @@ pub fn extract(root: Node<'_>, source: &[u8], reading: &Reading<'_>) -> Extracte
             let Some(name) = &method.name else {
                 continue;
             };
+            // `_skip_method`, where the run leaves local classes' methods out.
+            if rules.no_local_methods && method.in_body {
+                continue;
+            }
             registrations.push(Registration {
                 label: Label::Method,
-                class: Some(registered),
+                containment: Containment::Member(registered),
                 below: name.clone(),
                 name: name.clone(),
                 start: method.start(),

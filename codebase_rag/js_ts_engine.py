@@ -93,8 +93,6 @@ from .engine_frame import (
     JsTsLinkedHandle,
     JsTsReadHandle,
     ModuleClaim,
-    RawGoDefinitionLink,
-    RawGoDefinitionRow,
     RawJsTsCallEdges,
     RawJsTsCaller,
     RawJsTsDefinitionRows,
@@ -106,7 +104,6 @@ from .engine_frame import (
     RawJsTsOther,
     RawJsTsPending,
     RawJsTsSlots,
-    RawNodeId,
 )
 from .go_engine import (
     Attempts,
@@ -127,8 +124,6 @@ from .types_defs import (
     DeferredImportEdge,
     EngineDefinition,
     EngineFlowScan,
-    GoDefinitionLink,
-    GoDefinitionRow,
     GoFileProps,
     JsTsAccessorCaller,
     JsTsAccessorUse,
@@ -162,7 +157,6 @@ from .types_defs import (
     JsTsRunEdges,
     JsTsSlotDefinition,
     JsTsSlotFile,
-    NodeIdentifier,
     NodeType,
     PropertyDict,
     SimpleNameLookup,
@@ -620,35 +614,15 @@ def _call_edges(raw: RawJsTsCallEdges) -> JsTsCallEdges:
     return JsTsCallEdges([JsTsCallEdge(*edge) for edge in edges], unresolved)
 
 
-def _row(raw: RawGoDefinitionRow) -> GoDefinitionRow:
-    label, qualified_name, properties = raw
-    return GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
-
-
-def _identifier(raw: RawNodeId) -> NodeIdentifier:
-    label, key, value = raw
-    return (cs.NodeLabel(label), key, value)
-
-
-def _link(raw: RawGoDefinitionLink) -> GoDefinitionLink:
-    start, rel_type, end, properties = raw
-    return GoDefinitionLink(
-        _identifier(start),
-        cs.RelationshipType(rel_type),
-        _identifier(end),
-        None if properties is None else dict(properties),
-    )
-
-
 def _definition_rows(
     raw: RawJsTsDefinitionRows, digests: Mapping[str, str]
 ) -> JsTsDefinitionRows:
     path, nodes, updates, links, pending = raw
     return JsTsDefinitionRows(
         path,
-        [_row(row) for row in nodes],
-        [_row(row) for row in updates],
-        [_link(link) for link in links],
+        [engine_frame.definition_row(row) for row in nodes],
+        [engine_frame.definition_row(row) for row in updates],
+        [engine_frame.definition_link(link) for link in links],
         digests[path],
         _pending(pending),
     )
@@ -801,7 +775,7 @@ def _definition_file(file: engine_frame.RawJsTsFile) -> JsTsDefinitionFile:
     return JsTsDefinitionFile(
         path,
         digest,
-        [_row(row) for row in rows],
+        [engine_frame.definition_row(row) for row in rows],
         JsTsExtras(direct_export, load_calls, default_export),
         [
             JsTsClassParents(

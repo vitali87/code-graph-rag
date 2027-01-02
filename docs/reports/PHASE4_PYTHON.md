@@ -1651,18 +1651,31 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      repository, the files of django and Superset damaged at random too, and
      4,800 generated ones had no difference.
 
-     Still Python's: where the source roots are, `index.txt`, and
-     `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false`, which the rows of step 4b must
-     follow.
-   - 4b, the definition rows written at stage 6 from the engine's
-     properties, Python's held and dropped (`PythonRowsGate`), as #3994
-     does for JS/TS. *Tests:* the stored graph unchanged on every Python
-     test under the preview; ingestor calls compared as a multiset.
+     Still Python's: where the source roots are, which step 5 moves. The
+     engine writes no `index.txt` of its own for Python: the tests above hold
+     each of its sections to Python's one by one.
+   - 4b (#4459), what contains each Module and definition (`py::rows`):
+     CONTAINS_MODULE, DEFINES and DEFINES_METHOD. Stage 6 finds the function
+     around a definition by the name that function asked for, which another
+     `def` or another language may hold, so the engine builds them once every
+     file has registered. With `CAPTURE_FUNCTION_LOCAL_DEFINITIONS=false` the
+     methods of a function's classes are left out. *Tests:*
+     `test_python_engine_rows.py` counts each such call of a run and holds the
+     rows to them, on a fresh index and on a sync. No difference was found in
+     185,000 edges of django, pandas, Superset, the standard library and this
+     repository, the files of django and Superset damaged at random too, nor
+     in 153,000 generated ones.
+
+     Nothing is written from the rows yet. #3994 wrote JS/TS's at this step
+     and held pass 2's back in a gate until then, and the gate went two steps
+     later, when pass 2 parsed no JS/TS any more. Python's rows are compared
+     here and in 4c, and written from 4d on, so they need none.
    - 4c, the type facts, IMPORTS entries, parameters, fields, enum members
-     and constants, put in Python's lists where pass 2 queued its own, as
-     #4003 does. *Tests:* the same, with
+     and constants, as pass 2 queues and writes them. *Tests:* the lists and
+     the calls of a run, with
      `CGR_CAPTURE=+parameters,+fields,+enum_variants,+constants` too.
-   - 4d, neither pass 2 nor stage 3 reads a Python file. The engine reads
+   - 4d, neither pass 2 nor stage 3 reads a Python file, and the run writes
+     the engine's rows and facts. The engine reads
      before change detection's dependents and hands it the fingerprints.
      The slot registration and the digest check come in, as #3975 does for
      Go. *Tests:* with the `io` group off, no Python file is parsed by

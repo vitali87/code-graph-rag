@@ -27,17 +27,18 @@
 use std::collections::{HashMap, HashSet};
 
 use super::bases::{Deferred, InFile, Parent, Stage};
-use super::extract::{Extracted, Registration};
+use super::extract::{Containment, Extracted, Registration};
 use super::methods::{self, library_names, Descriptors};
 use super::props::OVERRIDES_EXTERNAL;
 use super::reexports::Tables;
+use super::rows::{located, Parent as Container};
 use super::runtime::{RuntimeExports, Value};
 use super::stdlib::Library;
 use super::{Claim, Interpreter, PythonFile, WalkRules, PYTHON_LANGUAGE};
 use crate::engine::base_search::Others;
 use crate::engine::go::interfaces::Ordered;
 use crate::engine::go::props::{NodeRow, Value as Property, MODULE};
-use crate::engine::merge::{FileSummary, Held, NamingInputs, ProjectIndex, Registry};
+use crate::engine::merge::{FileSummary, Held, Label, NamingInputs, ProjectIndex, Registry};
 use crate::engine::own_language::{Family, Names, OwnLanguage};
 use crate::engine::py::resolve::Project;
 use crate::engine::read::{joined, open_as_file};
@@ -82,6 +83,9 @@ impl Unnamed {
                 .collect(),
         );
         let mut rows = vec![NodeRow::new(MODULE, module_qn, extracted.module)];
+        let mut parents = Vec::with_capacity(extracted.registrations.len());
+        // Where each function and method starts (`function_locations`).
+        let mut places = HashMap::new();
         let in_file = InFile::new(module_qn, &file.bindings.mapping, is_module);
         let mut bases = Vec::new();
         // The names the library's classes that a class extends have, by the
@@ -90,22 +94,35 @@ impl Unnamed {
         for (place, registration) in extracted.registrations.into_iter().enumerate() {
             let Registration {
                 label,
-                class,
+                containment,
                 below,
                 name,
                 start,
                 mut properties,
                 bases: written,
             } = registration;
-            // The Module's row stands before the first registration's.
-            let owner = class.map_or(module_qn, |class| &rows[class + 1].qualified_name);
-            let natural = under(owner, &below);
-            let names = class.and_then(|class| overridden.get(&class));
-            if names.is_some_and(|names| names.contains(name.as_str())) {
-                properties.push((OVERRIDES_EXTERNAL, Property::Bool(true)));
-            }
-            let qualified_name = registry.register(natural, name, label, start, None);
+            let parent = match containment {
+                Containment::Module => Container::Module,
+                Containment::Within(outer) => Container::Function(under(module_qn, &outer)),
+                // The Module's row stands before the first registration's.
+                Containment::Member(class) => {
+                    let names = overridden.get(&class);
+                    if names.is_some_and(|names| names.contains(name.as_str())) {
+                        properties.push((OVERRIDES_EXTERNAL, Property::Bool(true)));
+                    }
+                    Container::Class(rows[class + 1].qualified_name.clone())
+                }
+            };
+            let owner = match &parent {
+                Container::Class(class) => class,
+                _ => module_qn,
+            };
+            let qualified_name = registry.register(under(owner, &below), name, label, start, None);
             rows.push(NodeRow::new(label.name(), &qualified_name, properties));
+            parents.push(parent);
+            if label != Label::Class {
+                places.insert(start, rows.len() - 1);
+            }
             if written.is_empty() {
                 continue;
             }
@@ -117,6 +134,10 @@ impl Unnamed {
             bases.extend(named);
         }
         registry.reserve(HashMap::new());
+        for (parent, row) in parents.iter_mut().zip(&rows[1..]) {
+            located(parent, row, &rows, &places);
+        }
+        file.parents = parents;
         file.rows = rows;
         (file, bases)
     }
@@ -195,28 +216,39 @@ pub struct Base {
 
 /// What the fold makes of a run's Python files: the project's index, whose
 /// modules are those of every claim and whose registry holds Python's
-/// definitions; each file it read, in walk order, what it imports pointed at
-/// the modules Python loads; what their names are followed by; the bases of
-/// their classes, in the order the classes register; and the files it could
-/// not read, by their path from the root.
+/// definitions; the label of each name another language holds among them; each
+/// file it read, in walk order, what it imports pointed at the modules Python
+/// loads; what their names are followed by; the bases of their classes, in the
+/// order the classes register; and the files it could not read, by their path
+/// from the root.
 pub struct PythonIndex {
     pub index: ProjectIndex,
+    pub foreign: HashMap<String, String>,
     pub files: Vec<PythonFile>,
     pub tables: Tables,
     pub bases: Vec<Base>,
     pub unreadable: Vec<String>,
 }
 
+/// A name another language's definition holds, the label the run's registry
+/// has it with, and whether a class can extend it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Foreign {
+    pub held: Held,
+    pub label: String,
+    pub is_type: bool,
+}
+
 impl Engine {
     /// The Python files among `claims`, `(place in the walk, path from the
     /// root, language)` of every file of the run that names a module, read on
-    /// the pool and folded around the names `held`, each with whether it is a
-    /// type. An error where Python raises on a pattern pathspec refuses.
+    /// the pool and folded around the names `held`. An error where Python
+    /// raises on a pattern pathspec refuses.
     pub fn python_index(
         &self,
         claims: &[(usize, String, String)],
         naming: &NamingInputs<'_>,
-        held: Vec<(Held, bool)>,
+        held: Vec<Foreign>,
         project: &Project<'_>,
         rules: &WalkRules<'_>,
         interpreter: &dyn Interpreter,
@@ -288,11 +320,18 @@ impl Engine {
                 break index;
             }
         };
+        let mut foreign = HashMap::new();
         let mut foreign_types = HashSet::new();
-        for (held, is_type) in held {
+        for Foreign {
+            held,
+            label,
+            is_type,
+        } in held
+        {
             if is_type {
                 foreign_types.insert(held.qualified_name.clone());
             }
+            foreign.insert(held.qualified_name.clone(), label);
             index.registry.hold(held);
         }
         let is_module = |path: &str| naming.language_of(path) == Some(PYTHON_LANGUAGE);
@@ -333,6 +372,7 @@ impl Engine {
         methods::mark(&mut files, properties);
         Ok(PythonIndex {
             index,
+            foreign,
             files,
             tables,
             bases,

@@ -60,6 +60,7 @@ pub mod overloads;
 pub mod props;
 pub mod reexports;
 pub mod resolve;
+pub mod rows;
 pub mod runtime;
 pub mod scopes;
 pub mod stdlib;
@@ -124,11 +125,14 @@ pub struct Claim {
 /// The tree walks' rules the extraction reads: the fingerprints' and anchor
 /// hash's, and, for the Module's interface fingerprint, the interface walk's
 /// and its scope rules'. Without the last two the Module carries none. Then
-/// the standard library's classes, by which a method overrides one of theirs.
+/// the standard library's classes, by which a method overrides one of theirs,
+/// and whether the run leaves out the methods of the classes a function
+/// declares (`CAPTURE_FUNCTION_LOCAL_DEFINITIONS` off).
 pub struct WalkRules<'r> {
     pub trees: &'r Rules,
     pub interface: Option<(&'r InterfaceRules, &'r ScopeRules)>,
     pub library: Library<'r>,
+    pub no_local_methods: bool,
 }
 
 /// What the engine reads of one Python file: its path from the root, its
@@ -137,7 +141,8 @@ pub struct WalkRules<'r> {
 /// `__all__` lists (`dunder_all`; None where it sets none or does not spell it
 /// out), its import statements (`imports`), what they bind (`bindings`) and
 /// what its names hold once it has run (`runtime`; None for a module whose
-/// statements nest too deep).
+/// statements nest too deep); and what contains each definition (`rows`), in
+/// the order of the rows after the Module's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PythonFile {
     pub path: String,
@@ -148,6 +153,7 @@ pub struct PythonFile {
     pub imports: Vec<imports::ImportStatement>,
     pub bindings: bindings::ImportTables,
     pub runtime: Option<runtime::RuntimeExports>,
+    pub parents: Vec<rows::Parent>,
 }
 
 /// What the grammar reads of a file's bytes (`grammar_bytes`): a notebook's
@@ -219,6 +225,7 @@ impl Engine {
                     module_qn: claim.module_qn.clone(),
                     digest,
                     rows: Vec::new(),
+                    parents: Vec::new(),
                     exported: dunder_all::listed(root, &source),
                     runtime: runtime::exports(root, &source, &bound, &mut guards),
                     bindings,

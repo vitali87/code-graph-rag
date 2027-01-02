@@ -3,13 +3,13 @@
 //! `codebase_rag/tests/test_python_engine_methods.py` holds both marks to
 //! Python's on generated projects.
 
-use super::super::fold::tests::{folded, python, File};
+use super::super::fold::tests::{folded, foreign, python, File};
+use super::super::fold::Foreign;
 use super::super::props::OVERRIDES_EXTERNAL;
 use super::*;
-use crate::engine::merge::Held;
 
 /// The methods of `files` that `key` marks.
-fn marked(key: &str, test: &str, files: &[File<'_>], held: Vec<(Held, bool)>) -> Vec<String> {
+fn marked(key: &str, test: &str, files: &[File<'_>], held: Vec<Foreign>) -> Vec<String> {
     let fold = folded(test, files, held);
     let rows = fold.files.iter().flat_map(|file| &file.rows);
     let is_marked = |row: &&NodeRow| row.properties.contains(&(key_of(key), Value::Bool(true)));
@@ -117,20 +117,13 @@ fn a_decorator_makes_a_property_by_its_name_or_its_class() {
 
 #[test]
 fn another_language_s_class_is_no_decorator() {
-    let held = Held {
-        qualified_name: "p.a.reify".to_owned(),
-        natural: "p.a.reify".to_owned(),
-        line: 1,
-        column: 0,
-        origin: None,
-    };
     let text = "class A:\n @reify\n def m(self): pass\n";
 
     let found = marked(
         IS_PROPERTY,
         "foreign",
         &[python("a.py", text)],
-        vec![(held, true)],
+        vec![foreign("p.a.reify", "Class")],
     );
 
     assert_eq!(found, ["p.a.A.m"]);

@@ -45,11 +45,17 @@ pub(super) fn parse(source: &str) -> Tree {
 }
 
 fn read(source: &str) -> Vec<NodeRow> {
+    read_with(source, false)
+}
+
+/// `read`, where the run may leave local classes' methods out.
+fn read_with(source: &str, no_local_methods: bool) -> Vec<NodeRow> {
     let trees = rules();
     let walk = WalkRules {
         trees: &trees,
         interface: None,
         library: Library::default(),
+        no_local_methods,
     };
     let reading = Reading {
         path: "pkg/m.py",
@@ -66,6 +72,7 @@ fn read(source: &str) -> Vec<NodeRow> {
         imports: Vec::new(),
         bindings: bindings::ImportTables::default(),
         runtime: None,
+        parents: Vec::new(),
     };
     Unnamed { file, extracted }
         .named(&mut Registry::default(), &Library::default(), true)
@@ -75,7 +82,11 @@ fn read(source: &str) -> Vec<NodeRow> {
 
 /// Each definition's label and its name in the module, in order.
 fn names(source: &str) -> Vec<(&'static str, String)> {
-    let mut rows = read(source).into_iter();
+    names_of(read(source))
+}
+
+fn names_of(rows: Vec<NodeRow>) -> Vec<(&'static str, String)> {
+    let mut rows = rows.into_iter();
     let module = rows.next().unwrap();
     assert_eq!(
         (module.label, module.qualified_name.as_str()),
@@ -105,6 +116,34 @@ fn property(source: &str, name: &str, key: &str) -> Option<Value> {
         .into_iter()
         .find(|(known, _)| *known == key);
     value.map(|(_, value)| value)
+}
+
+#[test]
+fn the_methods_of_a_function_s_classes_can_be_left_out() {
+    let source = "class A:\n\
+                  \x20def kept(self):\n\
+                  \x20 class B:\n\
+                  \x20  def out(self):\n\
+                  \x20   def inner(): pass\n\
+                  \x20class C:\n\
+                  \x20 def kept(self): pass\n\
+                  lazy = lambda: 1\n";
+
+    let found = names_of(read_with(source, true));
+
+    let expected = [
+        ("Function", "A.kept.B.out.inner"),
+        ("Class", "A"),
+        ("Method", "A.kept"),
+        ("Class", "A.kept.B"),
+        ("Class", "A.C"),
+        ("Method", "A.C.kept"),
+    ];
+    assert_eq!(
+        found,
+        expected.map(|(label, name)| (label, name.to_owned()))
+    );
+    assert_eq!(names(source).len(), expected.len() + 1);
 }
 
 #[test]
@@ -276,6 +315,7 @@ fn the_read_keeps_the_order_and_leaves_out_what_it_cannot_read() {
         trees: &trees,
         interface: None,
         library: Library::default(),
+        no_local_methods: false,
     };
 
     let (files, layout) = (Files::new(&scratch.0), Layout::default());

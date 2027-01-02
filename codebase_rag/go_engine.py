@@ -87,14 +87,11 @@ from .engine_frame import (
     ModuleClaim,
     RawGoCaller,
     RawGoConstraint,
-    RawGoDefinitionLink,
-    RawGoDefinitionRow,
     RawGoImport,
     RawGoMemberType,
     RawGoSlotDefinition,
     RawGoSpan,
     RawGoTypeFact,
-    RawNodeId,
 )
 from .function_registry import FunctionRegistryTrie
 from .language_spec import get_language_for_extension
@@ -118,7 +115,6 @@ from .types_defs import (
     GoCallRow,
     GoDefinitionFile,
     GoDefinitionLink,
-    GoDefinitionRow,
     GoDefinitionRows,
     GoFileCalls,
     GoFileProps,
@@ -128,7 +124,6 @@ from .types_defs import (
     GoMethodSpec,
     GoSignature,
     HeldName,
-    NodeIdentifier,
     NodeType,
     PendingTypeFact,
     PropertyDict,
@@ -495,20 +490,9 @@ def go_definition_props(
     if not hasattr(held, "go_definition_props"):
         raise RuntimeError(ex.GO_ENGINE_MISSING)
     return [
-        GoDefinitionFile(
-            path,
-            [
-                GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
-                for label, qualified_name, properties in rows
-            ],
-        )
+        GoDefinitionFile(path, [engine_frame.definition_row(row) for row in rows])
         for path, rows in held.go_definition_props(list(paths))
     ]
-
-
-def _identifier(raw: RawNodeId) -> NodeIdentifier:
-    label, key, value = raw
-    return (cs.NodeLabel(label), key, value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -531,21 +515,6 @@ class _AsRead[Held, Row](Sequence[Row]):
         if isinstance(index, slice):
             return [self[at] for at in range(*index.indices(len(self)))]
         return self.made(self.raw[index])
-
-
-def _definition_row(raw: RawGoDefinitionRow) -> GoDefinitionRow:
-    label, qualified_name, properties = raw
-    return GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
-
-
-def _definition_link(raw: RawGoDefinitionLink) -> GoDefinitionLink:
-    start, rel_type, end, properties = raw
-    return GoDefinitionLink(
-        _identifier(start),
-        cs.RelationshipType(rel_type),
-        _identifier(end),
-        None if properties is None else dict(properties),
-    )
 
 
 def go_definition_rows(
@@ -573,8 +542,8 @@ def go_definition_rows(
     return [
         GoDefinitionRows(
             path,
-            _AsRead(nodes, _definition_row),
-            _AsRead(links, _definition_link),
+            _AsRead(nodes, engine_frame.definition_row),
+            _AsRead(links, engine_frame.definition_link),
             digest,
         )
         for (path, nodes, links), digest in zip(found, digests, strict=True)

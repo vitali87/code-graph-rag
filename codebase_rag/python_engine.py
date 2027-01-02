@@ -16,16 +16,19 @@ does first, and answers where a name leads through the modules that re-export
 it (`PythonIndexParts.linked`, `follow_reexports`). It names each class's bases
 as pass 2 and stage 6 do (`PythonIndexParts.bases`), and by those and the
 standard library's table (`parsers/py_stdlib.py`) marks the methods that are
-properties or override one of the library's. So far nothing is written from it: a run whose selection puts Python on Rust, which only a preview can
-(`index_engine.PREVIEW`), folds its Python files on the engine at stage 6 and
-keeps the index (`GraphUpdater.python_engine_index`). Pass 2 still registers
-and writes every Python definition. Where the project keeps its packages comes
-from the run (`PythonProject`).
+properties or override one of the library's. Step 4b adds the relationship rows
+that contain each Module and definition (`PythonDefinitionFile.relationships`).
+So far nothing is written from any of it: a run whose selection puts Python on
+Rust, which only a preview can (`index_engine.PREVIEW`), folds its Python files
+on the engine at stage 6 and keeps the index
+(`GraphUpdater.python_engine_index`). Pass 2 still registers and writes every
+Python definition. Where the project keeps its packages comes from the run
+(`PythonProject`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Container, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from functools import partial
 from pathlib import Path, PurePath
 from typing import NamedTuple
@@ -47,7 +50,6 @@ from .parsers.python_runtime_exports import (
 )
 from .types_defs import (
     EngineDefinition,
-    GoDefinitionRow,
     NodeType,
     PropertyDict,
     PythonBase,
@@ -142,15 +144,12 @@ def _base(raw: engine_frame.RawPythonBase) -> PythonBase:
 
 
 def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
-    path, module_qn, digest, rows, exported, imports, bindings, runtime = raw
+    path, module_qn, digest, rows, exported, imports, bindings, runtime, links = raw
     return PythonDefinitionFile(
         path=path,
         module_qn=module_qn,
         digest=digest,
-        rows=[
-            GoDefinitionRow(cs.NodeLabel(label), qualified_name, dict(properties))
-            for label, qualified_name, properties in rows
-        ],
+        rows=[engine_frame.definition_row(row) for row in rows],
         exported=None if exported is None else frozenset(exported),
         imports=[
             PythonImport(
@@ -165,6 +164,7 @@ def _definition_file(raw: engine_frame.RawPythonFile) -> PythonDefinitionFile:
         ],
         bindings=_import_tables(bindings),
         runtime=None if runtime is None else _runtime_exports(runtime),
+        relationships=[engine_frame.definition_link(link) for link in links],
     )
 
 
@@ -205,9 +205,9 @@ def held_names(
     modules: Mapping[str, Path],
 ) -> list[RawPythonHeldName]:
     """The names other languages' definitions hold under a module's of the
-    Python files `read`, each with whether it is a type, which the fold must
-    name theirs around as pass 2 does: a run registers every language in one
-    registry. `modules` are the run's, each with its file."""
+    Python files `read`, each with its label and whether it is a type, which
+    the fold must name theirs around as pass 2 does: a run registers every
+    language in one registry. `modules` are the run's, each with its file."""
     under = {
         qn
         for module_qn, path in modules.items()
@@ -216,8 +216,10 @@ def held_names(
         if registry.language_of(qn) != cs.SupportedLanguage.PYTHON
     }
     kinds = base_target_kinds(cs.SupportedLanguage.PYTHON)
+    labels = {qn: registry[qn] for qn in sorted(under)}
     return [
-        (*registry.held_name(qn), registry.get(qn) in kinds) for qn in sorted(under)
+        (*registry.held_name(qn), label.value, label in kinds)
+        for qn, label in labels.items()
     ]
 
 
@@ -228,12 +230,18 @@ def python_index(
     exclude: frozenset[str] | None,
     unignore: frozenset[str] | None,
     held: Sequence[RawPythonHeldName],
+    elements: Iterable[tuple[str, str | None]] = (),
+    local_methods: bool = True,
 ) -> PythonIndexParts:
     """The engine's fold of a run's Python files: each file of `claims`, every
     file the run parses in walk order, that is Python's read as `python_read`
     reads it, under the module name the claims give it, and the definitions of
     them all registered as pass 2 registers them, around the names `held`
-    (`held_names`). What they import is pointed at the modules Python loads,
+    (`held_names`), with the rows that contain them: a Module's container is
+    found in `elements`, the run's structure map `(folder from the root,
+    package qn or None)`. Without `local_methods` the methods of a class a
+    function declares are left out, as pass 2 leaves them out with
+    `CAPTURE_FUNCTION_LOCAL_DEFINITIONS` off. What the files import is pointed at the modules Python loads,
     and `PythonIndexParts.linked` says where a name leads from there. Raises
     `RuntimeError` when the extension holds no fold of Python, and `ValueError`
     where Python raises on a pattern."""
@@ -254,6 +262,9 @@ def python_index(
         partial(_decoded, repo_path),
         _raw_layout(project.layout),
         py_stdlib.TABLE.read_text(encoding=cs.ENCODING_UTF8),
+        list(elements),
+        case_table=engine_frame.path_case_table(),
+        no_local_methods=not local_methods,
     )
     return PythonIndexParts(
         modules=dict(modules),

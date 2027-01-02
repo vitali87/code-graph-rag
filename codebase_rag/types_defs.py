@@ -1284,6 +1284,9 @@ class PythonDefinitionFile(NamedTuple):
     # What its names hold once it has run; None where its statements nest
     # deeper than CPython reads.
     runtime: PythonRuntimeExports | None
+    # What contains each of `rows`, in their order; none from a file read
+    # outside a run's fold, as another file may hold a parent's name.
+    relationships: Sequence[GoDefinitionLink]
 
 
 class PythonBase(NamedTuple):
