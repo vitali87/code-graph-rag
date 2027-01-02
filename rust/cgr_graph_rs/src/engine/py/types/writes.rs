@@ -6,14 +6,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::answers::Answered;
-use super::attributes::{attribute_writes, bound_to_non_literals, Writes};
+use super::attributes::{
+    attribute_writes, bound_to_non_literals, written_attribute, Given, Writes,
+};
 use super::infer::Infer;
 use super::lookups::head_of;
+use super::pairs::{without_comments, TARGETS};
 use super::receivers::{receiver, receiver_is_the_class};
 use super::returns::{CLS, SELF_PREFIX};
 use super::scopes::NESTED_SCOPES;
 use super::syntax_node::Syn;
-use super::unpacking::{without_comments, TARGETS};
 use super::walks::of_kind;
 use super::Types;
 use crate::engine::py::syntax as py;
@@ -62,9 +64,9 @@ enum Origin {
 
 /// `_writes_a_self_attribute`.
 fn writes_an_attribute(target: Syn<'_>) -> bool {
-    let is_attribute = |target: &Syn<'_>| target.is(py::ATTRIBUTE);
-    is_attribute(&target)
-        || target.one_of(&TARGETS) && without_comments(target).iter().any(is_attribute)
+    let is_written = |target: Syn<'_>| written_attribute(target, "").is_some();
+    target.is(py::ATTRIBUTE)
+        || target.one_of(&TARGETS) && without_comments(target).into_iter().any(is_written)
 }
 
 /// `_direct_method_of_class`: the method of `class`'s own body an assignment
@@ -338,24 +340,28 @@ impl<'f> Infer<'f> {
         method: &Method<'f, '_>,
     ) -> Answered<Vec<(String, String)>> {
         let mut found = Vec::new();
-        for (name, value) in attribute_writes(assignment, method.writes.prefix) {
+        let mut local = method.live_parameters(assignment);
+        let (module_qn, writes) = (method.module_qn, &method.writes);
+        self.type_self_assignment(assignment, &mut local, module_qn, writes)?;
+        for (name, given) in attribute_writes(assignment, method.writes.prefix) {
+            let value = given.value();
             let member = format!("{SELF_PREFIX}{}", &name[method.writes.prefix.len()..]);
             if value.is_some() && method.calls_a_local(assignment, value) {
                 found.push((member, UNKNOWN.to_owned()));
                 continue;
             }
-            let mut local = method.live_parameters(assignment);
-            let (module_qn, writes) = (method.module_qn, &method.writes);
-            self.type_self_assignment(assignment, value, &mut local, module_qn, writes)?;
             if let Some(read) = local.get(&name) {
                 let read = self.member_type(read, assignment, &local, value, method);
                 found.push((member, read));
                 continue;
             }
             // `self.x = None` says nothing of what the attribute will hold.
-            let is_placeholder = assignment.field(py::FIELD_TYPE).is_none()
-                && value.is_none_or(|value| value.is(py::NONE));
-            if !is_placeholder {
+            let holds_nothing = match given {
+                Given::Value(value) => value.is(py::NONE),
+                Given::Unknown => false,
+                Given::Nothing => true,
+            };
+            if !holds_nothing || assignment.field(py::FIELD_TYPE).is_some() {
                 found.push((member, UNKNOWN.to_owned()));
             }
         }
