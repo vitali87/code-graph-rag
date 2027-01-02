@@ -1131,6 +1131,29 @@ type EngineFlowScan = tuple[
     list[tuple[str, int, None, str | None]],
     list[str],
 ]
+# A Python file as the closure reads it on the engine
+# (`python_engine.python_flow_scans`), whose arguments may carry a name in
+# place of a position: each function with the names whose call it returns
+# last; then the classes, what the constructors keep as (class, parameters,
+# [(parameter, attribute)]), the factories, the arguments, the variables it
+# assigns and the members its calls call.
+type PythonFlowFunction = tuple[
+    str,
+    list[str],
+    list[int],
+    list[tuple[str, int | None, str | None, int]],
+    list[str],
+    list[str],
+]
+type PythonFlowScan = tuple[
+    list[PythonFlowFunction],
+    list[str],
+    list[tuple[str, list[str], list[tuple[str, str]]]],
+    list[str],
+    list[tuple[str, int | None, str | None, str | None]],
+    list[str],
+    list[str],
+]
 # What `resolve_function_call` answers for a Go call, with its verdict.
 type GoCallee = tuple[tuple[NodeType, str] | None, EdgeResolution]
 

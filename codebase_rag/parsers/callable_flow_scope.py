@@ -35,7 +35,7 @@ from tree_sitter import Node
 
 from .. import constants as cs
 from ..language_spec import LANGUAGE_SPECS
-from ..types_defs import EngineFlowScan, JsonValue, ResultRow
+from ..types_defs import EngineFlowScan, JsonValue, PythonFlowScan, ResultRow
 from .cpp import utils as cpp_utils
 from .go_bindings import binds_locally, extract_receiver_type_name, is_receiver_method
 from .handlers import get_handler
@@ -355,13 +355,15 @@ class FileFlowFunctions:
         classes: Iterable[str],
         language: cs.SupportedLanguage,
         calls: FileCalls,
+        ctor_specs: dict[str, _CtorSpec] | None = None,
     ) -> FileFlowFunctions:
-        """A file whose functions, classes and calls were read already, as
-        the engine reads a file (`engine_file_flow`): it holds no tree."""
+        """A file whose functions, classes, constructors and calls were read
+        already, as the engine reads a file (`engine_file_flow`,
+        `python_file_flow`): it holds no tree."""
         flow = cls.__new__(cls)
         flow.functions = tuple(functions)
         flow.classes = frozenset(classes)
-        flow.ctor_specs = {}
+        flow.ctor_specs = ctor_specs or {}
         flow._root = None
         flow._language = language
         flow._aliases = {}
@@ -503,6 +505,39 @@ def engine_file_flow(
             tuple(map(_Handed._make, handed)),
             frozenset(assigned),
         ),
+    )
+
+
+def python_file_flow(scan: PythonFlowScan) -> FileFlowFunctions:
+    """A Python file as the engine read it (`python_engine.python_flow_scans`),
+    as `engine_file_flow` takes another language's: its arguments may be
+    keywords, and its scan reads the calls whose result is returned, the
+    members called and what the constructors keep."""
+    functions, classes, constructors, factories, handed, assigned, attr_calls = scan
+    return FileFlowFunctions.read(
+        [
+            _Function(
+                name,
+                tuple(parameters),
+                frozenset(invoked),
+                tuple(map(_Forward._make, forwards)),
+                frozenset(returned),
+                frozenset(called),
+            )
+            for name, parameters, invoked, forwards, returned, called in functions
+        ],
+        classes,
+        cs.SupportedLanguage.PYTHON,
+        FileCalls(
+            frozenset(factories),
+            tuple(map(_Handed._make, handed)),
+            frozenset(assigned),
+            frozenset(attr_calls),
+        ),
+        {
+            name: (tuple(parameters), tuple(attributes))
+            for name, parameters, attributes in constructors
+        },
     )
 
 

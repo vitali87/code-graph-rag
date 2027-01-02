@@ -138,6 +138,7 @@ from .parsers.callable_flow_scope import (
     extract_file_calls,
     flow_caller_paths,
     handed_names,
+    python_file_flow,
 )
 from .parsers.constant_nodes import (
     DeclaredConstant,
@@ -14495,15 +14496,19 @@ class GraphUpdater:
         entries: Iterable[tuple[Path, str, bytes]],
         known: dict[str, tuple[bytes, FileFlowFunctions | None]],
     ) -> None:
-        """Scan the Go and JS/TS files of `entries` that `known` does not
-        hold for their bytes, together on the engine's pool;
-        `_scan_flow_file` then finds them there. Every other file is scanned
-        through py-tree-sitter as it is reached."""
+        """Scan the Go, JS/TS and, where the engine reads the run's, Python
+        files of `entries` that `known` does not hold for their bytes,
+        together on the engine's pool; `_scan_flow_file` then finds them
+        there. Every other file is scanned through py-tree-sitter as it is
+        reached."""
+        on_the_engine = cs.RUST_ONLY_LANGUAGES
+        if self._python_read_by_engine:
+            on_the_engine |= {cs.SupportedLanguage.PYTHON}
         wanted = {
             key: (language, data)
             for path, key, data in entries
             if (language := self._tree_sitter_language(path)) is not None
-            and language in cs.RUST_ONLY_LANGUAGES
+            and language in on_the_engine
             and self._scans_flow(language)
             and ((cached := known.get(key)) is None or cached[0] != data)
         }
@@ -14515,7 +14520,12 @@ class GraphUpdater:
         js_ts = [
             (key, language, data)
             for key, (language, data) in wanted.items()
-            if language != cs.SupportedLanguage.GO
+            if language in cs.JS_TS_LANGUAGES
+        ]
+        python = [
+            (key, data)
+            for key, (language, data) in wanted.items()
+            if language == cs.SupportedLanguage.PYTHON
         ]
         scanned: list[tuple[str, EngineFlowScan | None]] = []
         if go:
@@ -14528,6 +14538,13 @@ class GraphUpdater:
             if scan is not None:
                 language, data = wanted[key]
                 known[key] = (data, engine_file_flow(scan, language))
+        if python:
+            scans = python_engine.python_flow_scans(self.repo_path, python)
+            known |= {
+                key: (data, python_file_flow(scan))
+                for (key, data), scan in zip(python, scans, strict=True)
+                if scan is not None
+            }
 
     def _scan_queued_flow(
         self,

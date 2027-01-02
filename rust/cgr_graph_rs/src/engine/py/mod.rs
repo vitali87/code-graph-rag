@@ -57,6 +57,7 @@ pub mod dunder_all;
 pub mod exports;
 pub mod extract;
 pub mod facts;
+pub mod flow_scan;
 pub mod fold;
 pub mod guards;
 pub mod imports;

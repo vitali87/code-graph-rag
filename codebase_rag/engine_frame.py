@@ -67,6 +67,7 @@ from .types_defs import (
     NodeIdentifier,
     PropertyDict,
     PropertyValue,
+    PythonFlowScan,
     TreeRules,
 )
 from .utils.path_utils import (
@@ -985,6 +986,15 @@ class Engine(Protocol):
     def js_ts_flow_scans(
         self, sources: Sequence[tuple[str, str, bytes]]
     ) -> list[EngineFlowScan | None]: ...
+
+    # As much of each Python file, given as its path and its bytes, with what
+    # `python_read` takes to read one (python_engine.py).
+    def python_flow_scans(
+        self,
+        sources: Sequence[tuple[str, bytes]],
+        rules: TreeRules,
+        decode: Callable[[str, bytes], bytes],
+    ) -> list[PythonFlowScan | None]: ...
 
     # Go's definitions (phase 3, step 4; go_engine.py): the project index of
     # a run's files with Go's part filled, read on the pool and folded in

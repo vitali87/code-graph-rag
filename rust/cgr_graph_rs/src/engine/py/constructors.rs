@@ -16,7 +16,7 @@ use crate::engine::go::extract::{children, named_children, text};
 
 const DOT: char = '.';
 /// What a store in the constructor is not read through.
-const NESTED: [&str; 3] = [
+pub(super) const NESTED: [&str; 3] = [
     py::FUNCTION_DEFINITION,
     py::CLASS_DEFINITION,
     py::DECORATED_DEFINITION,
@@ -33,7 +33,7 @@ pub struct Constructor {
 }
 
 impl Constructor {
-    fn of(body: Node<'_>, source: &[u8]) -> Constructor {
+    pub(super) fn of(body: Node<'_>, source: &[u8]) -> Constructor {
         let Some(init) = initializer(body, source) else {
             return Constructor {
                 parameters: annotated(body, source),
@@ -96,6 +96,11 @@ pub fn constructors(root: Node<'_>, source: &[u8]) -> Vec<(String, Constructor)>
     found
 }
 
+/// `has_init_method`.
+pub(super) fn has_initializer(body: Node<'_>, source: &[u8]) -> bool {
+    initializer(body, source).is_some()
+}
+
 /// `_find_init_method`.
 fn initializer<'t>(body: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
     let methods = children(body).into_iter().map(|child| {
@@ -111,7 +116,7 @@ fn initializer<'t>(body: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
 }
 
 /// `python_parameter_names`.
-fn parameters(function: Node<'_>, source: &[u8]) -> Vec<String> {
+pub(super) fn parameters(function: Node<'_>, source: &[u8]) -> Vec<String> {
     let list = function.child_by_field_name(py::FIELD_PARAMETERS);
     let list = list.map(named_children).unwrap_or_default().into_iter();
     let names = list.filter_map(|parameter| parameter_name(parameter, source));
