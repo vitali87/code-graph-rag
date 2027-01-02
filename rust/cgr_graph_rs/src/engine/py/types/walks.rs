@@ -350,19 +350,18 @@ fn write(types: &mut Types, name: &str, decided: Option<&str>) {
     };
 }
 
-/// `_names_bound_by_others`: the names of `literals` that a binding in
-/// `scope` other than those of `binders` binds too.
+/// `_names_bound_by_others`: the names of `names` that a binding in `scope`
+/// other than the `literals`, each a binding node and a name, binds too.
 pub fn names_bound_by_others(
     scope: Syn<'_>,
-    binders: &HashSet<usize>,
-    literals: &HashSet<String>,
+    literals: &HashSet<(usize, String)>,
+    names: &HashSet<&str>,
 ) -> HashSet<String> {
-    let others = bindings_in(scope)
-        .into_iter()
-        .filter(|(binder, _)| !binders.contains(&binder.id()));
-    others
-        .map(|(_, name)| name.text().into_owned())
-        .filter(|name| literals.contains(name))
+    let bound = bindings_in(scope).into_iter();
+    let bound = bound.map(|(binder, name)| (binder.id(), name.text().into_owned()));
+    bound
+        .filter(|binding| names.contains(binding.1.as_str()) && !literals.contains(binding))
+        .map(|(_, name)| name)
         .collect()
 }
 
@@ -416,7 +415,7 @@ fn nearest_before<'f>(caller: Syn<'f>, name: &str, before: usize) -> Option<(Syn
 
 /// `_annotates`: whether a binding carries the annotation it binds
 /// (`p: T = v`).
-fn annotates(binder: Syn<'_>) -> bool {
+pub fn annotates(binder: Syn<'_>) -> bool {
     binder.is(py::ASSIGNMENT) && binder.field(py::FIELD_TYPE).is_some()
 }
 

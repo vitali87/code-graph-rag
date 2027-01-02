@@ -81,6 +81,14 @@ _CLONE_NAMED = {
     "app/main.py": _main("proj.work"),
 }
 
+# A folder below a source root answers for its name whatever it holds.
+_BESIDE_DATA = {"src/tool.py": _run(1), "app/main.py": "import data\n"}
+_BESIDE_LIB_DATA = {
+    "pyproject.toml": '[tool.setuptools.package-dir]\n"" = "lib"\n',
+    "lib/tool.py": _run(1),
+    "app/main.py": "import data\n",
+}
+
 _CHANGES = {
     "package-below-src-appears": _ConfigChange(
         {"app/main.py": _main(_WORK)}, "src/newpkg/work.py", None, _run(1)
@@ -209,6 +217,18 @@ _CHANGES = {
     ),
     "root-loses-what-the-clone-named-package-has": _ConfigChange(
         _CLONE_NAMED, "work.py", _run(2), None
+    ),
+    "folder-without-python-below-src-appears": _ConfigChange(
+        _BESIDE_DATA, "src/data/info.json", None, "{}"
+    ),
+    "folder-without-python-below-src-goes": _ConfigChange(
+        _BESIDE_DATA, "src/data/info.json", "{}", None
+    ),
+    "folder-without-python-below-package-dir-appears": _ConfigChange(
+        _BESIDE_LIB_DATA, "lib/data/info.json", None, "{}"
+    ),
+    "folder-without-python-below-package-dir-goes": _ConfigChange(
+        _BESIDE_LIB_DATA, "lib/data/info.json", "{}", None
     ),
 }
 
