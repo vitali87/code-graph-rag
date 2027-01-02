@@ -26,6 +26,7 @@ import random
 from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
+from codebase_rag.constants import EXT_JAVA
 from codebase_rag.parser_loader import load_parsers
 from codebase_rag.tests.js_ts_accessors_corners import CORNERS as ACCESSORS
 from codebase_rag.tests.js_ts_accessors_corners import NO_ACCESSOR
@@ -117,6 +118,19 @@ type _Sources = Callable[[random.Random, int], list[tuple[str, str]]]
 
 CORPUS = "corpus"
 
+# The files of another language in three repositories, which were recorded
+# beside Python's. The tests the repositories come from have Java's there.
+_WORK = {"c/work.py": "def show():\n    return 1\n\n\ndef work():\n    return show()\n"}
+_BETWEEN = {
+    "a/a.py": (
+        "from b.b import B\n\n\ndef f(x: B, y: int) -> B:\n    return x\n\n\n"
+        "class A:\n    n: int = 0\n"
+    ),
+    "b/b.py": "from b.c import helper\n\n\ndef g(v: int) -> int:\n    return v\n",
+    "c/c.py": "def helper(a: str) -> str:\n    return a\n",
+}
+_BETWEEN_EDIT = {"c/c.py": "def helper(a: str, b: int) -> str:\n    return a\n"}
+
 _SEED = 5301
 _GENERATED = 30
 _DAMAGED = 15
@@ -138,6 +152,12 @@ _CORPORA = {
     "names": _Corpus(NAMES_LIBRARY, generated_name_sources),
     "types": _Corpus(TYPES_LIBRARY, generated_typed_sources),
 }
+
+
+def _with_python(files: Files, python: Files) -> Files:
+    """`files` with Python's `python` in place of Java's."""
+    others = {path: text for path, text in files.items() if not path.endswith(EXT_JAVA)}
+    return {**others, **python}
 
 
 def _generated(corpus: _Corpus) -> dict[str, str | bytes]:
@@ -179,18 +199,16 @@ REPOSITORIES: dict[str, Files] = {
     **{f"imports/{name}": files for name, files in RESOLUTION_CORNERS.items()},
     **{f"written/{name}": files for name, files in CALLS_WRITTEN.items()},
     "written/a_config_for_each_call": _CONFIGURED,
-    "written/calls_across_files": CALLED_ACROSS,
+    "written/calls_across_files": _with_python(CALLED_ACROSS, _WORK),
     "written/members_of_each_kind": _MEMBERS,
     "written/no_accessor": NO_ACCESSOR,
-    "written/other_languages_between": _MIXED,
+    "written/other_languages_between": _with_python(_MIXED, _BETWEEN),
     "written/strings_that_name_a_call": DISPATCHED,
     "synced/definitions": {**_EDITED, **_EDIT, **_REINGESTED},
     "synced/exports": {**EXPORTS_SYNCED, **EXPORTS_EDIT},
-    "synced/other_languages_between": {
-        **_MIXED,
-        **_MIXED_EDIT,
-        **_MIXED_REINGESTED,
-    },
+    "synced/other_languages_between": _with_python(
+        {**_MIXED, **_MIXED_EDIT, **_MIXED_REINGESTED}, {**_BETWEEN, **_BETWEEN_EDIT}
+    ),
     **{
         f"synced/hand_back_{at}": {**HAND_BACK_SYNCED, edited: text}
         for at, (edited, text) in enumerate(HAND_BACK_EDITS.items())
