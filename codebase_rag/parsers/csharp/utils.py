@@ -1190,13 +1190,19 @@ def build_field_type_map(class_node: Node) -> dict[str, str]:
     if body is None:
         return {}
     fields: dict[str, str] = {}
+    # `IKey IBuilder.Key` is read through `IBuilder` alone, so it never gives
+    # its type to the class's own `Key`. Where the class writes no other, the
+    # interface's type still tells more than none: the one it stands for may
+    # come from a generic base, whose type parameter says nothing here.
+    explicit: dict[str, str] = {}
     for member in body.children:
         if member.type == cs.TS_CSHARP_PROPERTY_DECLARATION:
             if (prop := _property_field(member)) is not None:
-                fields[prop[0]] = prop[1]
+                own = explicit_interface_name(member) is None
+                (fields if own else explicit)[prop[0]] = prop[1]
         elif member.type == cs.TS_CSHARP_FIELD_DECLARATION:
             fields.update(_declared_fields(member))
-    return fields
+    return explicit | fields
 
 
 def implicit_conversion(method_node: Node) -> tuple[str, str] | None:
