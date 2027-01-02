@@ -375,19 +375,20 @@ class TestRules:
             "pkg/__init__.py",
         ]
 
-    def test_a_later_claim_takes_its_last_suffix_over_what_holds_that_name(
+    def test_a_later_claim_takes_its_last_suffix_until_the_name_is_free(
         self, tmp_path: Path, compared: Compared, checked: _Recorded
     ) -> None:
         # `foo.d.ts` loses `proj.foo` to `foo.d.mts` and takes `.ts`, its
-        # last suffix. `d/x.h` loses `proj.d.x` to `d/x.c` and takes
-        # `proj.d.x.h` from `d.x.h.c`, which the map then no longer holds.
+        # last suffix. `d/x.h` loses `proj.d.x` to `d/x.c`, and `d.x.h.c`
+        # holds `proj.d.x.h` already.
         repo = _tree(
             tmp_path / "repo", ["foo.d.mts", "foo.d.ts", "d.x.h.c", "d/x.c", "d/x.h"]
         )
 
         assert _names(compared, checked, repo) == {
+            "d.x.h.c": "proj.d.x.h",
             "d/x.c": "proj.d.x",
-            "d/x.h": "proj.d.x.h",
+            "d/x.h": "proj.d.x.h.h",
             "foo.d.mts": "proj.foo",
             "foo.d.ts": "proj.foo.ts",
         }

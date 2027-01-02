@@ -417,6 +417,15 @@ impl<'t> Walk<'t> {
         self.entered > MOST_ENTERED
     }
 
+    /// Whether as many walks wait as may, which gives the lookup up.
+    fn is_too_deep(&mut self) -> bool {
+        let is_deep = self.waiting >= DEEPEST;
+        if is_deep {
+            self.entered = MOST_ENTERED + 1;
+        }
+        is_deep
+    }
+
     fn runtime(&self, module_qn: &str) -> Option<&'t Runtime> {
         let bindings = self.tables.modules.get(module_qn)?;
         bindings
@@ -428,9 +437,7 @@ impl<'t> Walk<'t> {
 
     /// Where `current` leads, and whether the path cut the walk short.
     fn follow(&mut self, mut current: String) -> (String, bool) {
-        if self.waiting >= DEEPEST {
-            self.entered = MOST_ENTERED + 1;
-        }
+        self.is_too_deep();
         let mut entered = Vec::new();
         let mut cut = false;
         while !self.gave_up() {
@@ -605,7 +612,15 @@ impl<'t> Walk<'t> {
         let Some(late) = runtime.late.get(at) else {
             return (Found::Shadowed, false);
         };
+        // What it saw may be a late read in turn, as in a module that writes
+        // `x = x` after one star import and the next: each waits for the one
+        // before it.
+        if self.is_too_deep() {
+            return (Found::Shadowed, true);
+        }
+        self.waiting += 1;
         let (base, cut) = self.held(runtime, &late.among, &late.name);
+        self.waiting -= 1;
         let Some(base) = base.name() else {
             return (Found::Shadowed, cut);
         };

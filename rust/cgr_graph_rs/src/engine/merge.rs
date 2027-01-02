@@ -536,18 +536,20 @@ impl Engine {
             namer.candidate(&paths[i], &listings[folder_of[i]])
         });
         for (summary, candidate) in summaries.into_iter().zip(candidates) {
-            let candidate = candidate?;
-            let qn = match index.modules.get(&candidate) {
-                Some(claimed) if claimed.path != summary.path => {
-                    let name = FilePath::new(&summary.path).name;
-                    let last = match suffix(name, inputs.dot_suffix).trim_start_matches(DOT) {
-                        "" => SCRIPT_SEGMENT,
-                        own => own,
-                    };
-                    format!("{candidate}{DOT}{last}")
+            let mut qn = candidate?;
+            // A name told apart by the file's extension may be taken as well
+            // (`disambiguate_module_qn`).
+            while let Some(claimed) = index.modules.get(&qn) {
+                if claimed.path == summary.path {
+                    break;
                 }
-                _ => candidate,
-            };
+                let name = FilePath::new(&summary.path).name;
+                let last = match suffix(name, inputs.dot_suffix).trim_start_matches(DOT) {
+                    "" => SCRIPT_SEGMENT,
+                    own => own,
+                };
+                qn = format!("{qn}{DOT}{last}");
+            }
             index.modules.insert(
                 qn.clone(),
                 Module {
