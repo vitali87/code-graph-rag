@@ -1142,6 +1142,25 @@ def _trace_carry_file(state_dir: Path, project_name: str) -> Path:
     return state_dir / cs.TRACE_CARRY_PROJECT_TEMPLATE.format(digest=digest)
 
 
+def _importable_folders(
+    folders: Iterable[str], layout: PythonLayout
+) -> Iterator[tuple[str, bool]]:
+    """Those of `folders`, by their paths from the root, whose own names an
+    import can lead to, each with whether `layout` has it: the root's, and the
+    ones beside a source root or in a `src` folder."""
+    roots = {folder for found in layout.roots.values() for _name, folder in found}
+    homes = {folder.rpartition(cs.SEPARATOR_DOT)[0] for folder in roots}
+    for folder in folders:
+        parent, nested, _ = folder.rpartition(cs.SEPARATOR_SLASH)
+        if not nested:
+            yield folder, folder in layout.tops
+        elif (
+            parent.rpartition(cs.SEPARATOR_SLASH)[2] == cs.LANG_SRC_DIR
+            or parent.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT) in homes
+        ):
+            yield folder, folder.replace(cs.SEPARATOR_SLASH, cs.SEPARATOR_DOT) in roots
+
+
 def _python_layout_file(state_dir: Path, project_name: str) -> Path:
     """The file holding the layout `project_name`'s Python imports were
     resolved by (`python_layout.py`)."""
@@ -4442,24 +4461,39 @@ class GraphUpdater:
         self._js_ts_rows_files.append((filepath, language))
         for name in file.cut_names:
             warn_of_truncated_name(name, filepath)
-        dp = self.factory.definition_processor
-        imports = self.factory.import_processor
+        self._place_js_ts_slot(
+            self.factory, self.function_registry, filepath, file, language
+        )
+        return True
+
+    @staticmethod
+    def _place_js_ts_slot(
+        factory: ProcessorFactory,
+        registry: FunctionRegistryTrie,
+        filepath: Path,
+        file: JsTsSlotFile,
+        language: cs.SupportedLanguage,
+    ) -> None:
+        """Register what the engine read of a JS/TS file in `registry` and
+        `factory`'s processors, its module under the name they give it: the
+        run's own, or those of a probe (`_probe_held_names`)."""
+        dp = factory.definition_processor
+        imports = factory.import_processor
         module_qn = dp.file_module_qn(filepath)
         dp.module_qn_to_file_path[module_qn] = filepath
         imports.start_module(module_qn)
-        with self.function_registry.in_language(language):
+        with registry.in_language(language):
             js_ts_hand_back.register_slot(
                 module_qn,
                 file,
                 js_ts_hand_back.JsTsSlotTables(
-                    registry=self.function_registry,
-                    simple_names=self.simple_name_lookup,
+                    registry=registry,
+                    simple_names=factory.simple_name_lookup,
                     locations=dp.function_locations,
                     class_owners=dp.class_owner_module,
                     bindings=imports.ts_bindings,
                 ),
             )
-        return True
 
     def _hand_back_js_ts_index(self) -> None:
         """Fold every JS/TS file of the run's walk as the engine read it ahead of pass 2
@@ -9544,20 +9578,21 @@ class GraphUpdater:
 
     def _may_move_python_layout(self, came_or_went: Iterable[str]) -> bool:
         """Whether files that came or went can move a Python import: Python
-        files, or a file with which a folder at the root came or went, since
-        `import docs` means that folder whatever it holds."""
+        files, or a file with which a folder that answers for its own name
+        came or went, since `import docs` means it whatever it holds."""
         folders: set[str] = set()
         for key in came_or_went:
             if key.endswith(cs.PY_EXTENSIONS):
                 return True
-            folder, nested, _ = key.partition(cs.SEPARATOR_SLASH)
-            if nested:
+            folder = key.rpartition(cs.SEPARATOR_SLASH)[0]
+            while folder and folder not in folders:
                 folders.add(folder)
+                folder = folder.rpartition(cs.SEPARATOR_SLASH)[0]
         if not folders or (last := self._last_python_layout()) is None:
             return False
         return any(
-            (folder in last.tops) != (self.repo_path / folder).is_dir()
-            for folder in folders
+            held != (self.repo_path / folder).is_dir()
+            for folder, held in _importable_folders(folders, last)
         )
 
     def _last_python_layout(self) -> PythonLayout | None:
@@ -10728,13 +10763,46 @@ class GraphUpdater:
         # sees them, so each probed module is named as it will be.
         factory.module_qn_to_file_path.update(self.factory.module_qn_to_file_path)
         structure = self.factory.structure_processor.structural_elements
+        slots = self._probe_js_ts_slots(sources)
         for filepath, data in sources:
             route = self._route(filepath)
-            if route.tier == cs.FileTier.TREE_SITTER and route.language is not None:
+            if route.tier != cs.FileTier.TREE_SITTER or route.language is None:
+                continue
+            if route.language not in cs.JS_TS_LANGUAGES:
                 factory.definition_processor.process_file(
                     filepath, route.language, self.queries, structure, source_bytes=data
                 )
+            elif (file := slots.get(filepath)) is not None:
+                self._place_js_ts_slot(
+                    factory, registry, filepath, file, route.language
+                )
         return registry.held_taken()
+
+    def _probe_js_ts_slots(
+        self, sources: Sequence[tuple[Path, bytes]]
+    ) -> dict[Path, JsTsSlotFile]:
+        """What the engine registers of each JS/TS file of `sources`.
+
+        Python's passes name none of what only the engine reads, such as a
+        prototype's members, so a probe by them misses the names those take.
+        """
+        read = {
+            cached_relative_path(path, self.repo_path).as_posix(): (path, data)
+            for path, data in sources
+            if self._route(path).language in cs.JS_TS_LANGUAGES
+        }
+        if not read:
+            return {}
+        _held, slots = js_ts_engine.js_ts_read_ahead(
+            self.repo_path,
+            self.project_name,
+            self._engine_claims([(path, key) for key, (path, _data) in read.items()]),
+            self.exclude_paths,
+            self.unignore_paths,
+            {key: data for key, (_path, data) in read.items()},
+            self._js_ts_member_groups(),
+        )
+        return {read[key][0]: file for key, file in slots.items()}
 
     def _member_files(
         self, keys: list[str], eligible_by_key: dict[str, Path]
