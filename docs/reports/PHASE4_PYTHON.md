@@ -2065,7 +2065,7 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
       in eighths.
 11. **The internals tests, rewritten**, in two pull requests:
     - **11a. The tests of shared code**, which only happened to use Python
-      files. Done in #PELEVEN. 65 tests ran on Python's engine by their mark;
+      files. Done in #4480. 65 tests ran on Python's engine by their mark;
       seven do now.
       - 41 passed on the engine as they were. They had the mark because they
         count what one run does, to which the comparison of `--engine-mode
