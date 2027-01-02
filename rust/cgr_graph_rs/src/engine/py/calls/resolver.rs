@@ -1,6 +1,6 @@
 //! The rules a call's name is resolved by, in their order.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -81,6 +81,9 @@ pub struct Resolver<'f> {
     known: RefCell<HashMap<Key, (Option<Hit<'f>>, Verdict)>>,
     /// How sure the last answer is (`last_verdict`).
     verdict: RefCell<Verdict>,
+    /// Whether the module calls an instance of a class without `__call__`,
+    /// which the class's file may add.
+    pub awaits_call: Cell<bool>,
     /// The types the module's classes write their attributes with.
     fields: OnceCell<FieldTypes>,
 }
@@ -94,6 +97,7 @@ impl<'f> Resolver<'f> {
             callers: HashMap::new(),
             known: RefCell::default(),
             verdict: RefCell::new(Verdict::Exact),
+            awaits_call: Cell::default(),
             fields: OnceCell::new(),
         }
     }

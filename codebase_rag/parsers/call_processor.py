@@ -40,6 +40,7 @@ from ..types_defs import (
     LanguageQueries,
     NodeType,
     PropertyDict,
+    PythonFileCalls,
     ScalaBinding,
     SpanBinding,
 )
@@ -2134,6 +2135,7 @@ class CallProcessor:
         "_flow_bucket",
         "_field_call_names",
         "_ctor_classes_by_file",
+        "_engine_made_with",
         "_constructor_fields",
         "failed_call_files",
         "_call_file",
@@ -2267,6 +2269,9 @@ class CallProcessor:
         # defines, for the next sync's flow closure.
         self._field_call_names: dict[Path, set[str]] = {}
         self._ctor_classes_by_file: dict[Path, set[str]] = {}
+        # What `raw_field_sites_for` says of a file the Rust engine walked,
+        # which leaves nothing in `_callable_flow`.
+        self._engine_made_with: dict[Path, list[tuple[str, int | str]]] = {}
         self._constructor_fields: set[str] = set()
         # Files whose call pass failed this run, whole or in one caller, for
         # the sync summary (issue #3173); `_call_file` is the file being walked.
@@ -2900,6 +2905,7 @@ class CallProcessor:
         # records kept a removed call site's callback edge alive forever.
         self._flow_bucket = self._callable_flow[file_path] = _FileCallableFlow()
         self._field_call_names[file_path] = set()
+        self._engine_made_with.pop(file_path, None)
         self._call_file = file_path
         self._php_types = {}
 
@@ -14082,6 +14088,7 @@ class CallProcessor:
         flow = self._callable_flow.pop(file_path, None)
         self._field_call_names.pop(file_path, None)
         self._ctor_classes_by_file.pop(file_path, None)
+        self._engine_made_with.pop(file_path, None)
         for qn in flow.param_callers if flow is not None else ():
             self._flow_param_names.pop(qn, None)
 
@@ -14091,9 +14098,30 @@ class CallProcessor:
         self._callable_flow.clear()
         self._field_call_names.clear()
         self._ctor_classes_by_file.clear()
+        self._engine_made_with.clear()
+
+    def python_call_facts(self) -> dict[str, dict[tuple[int, int, str], str]]:
+        """What Jedi says of each Python file's calls
+        (`CallResolver.python_call_facts`)."""
+        return self._resolver.python_call_facts()
+
+    def take_engine_calls(self, file_path: Path, calls: PythonFileCalls) -> None:
+        """Hold what the Rust engine read of a Python file whose calls it
+        walked, as this pass's own walk leaves it for the next sync's flow
+        closure, and nothing of an earlier walk."""
+        self.forget_callable_flow(file_path)
+        self._field_call_names[file_path] = calls.missed
+        self._ctor_classes_by_file[file_path] = set(calls.constructors)
+        self._engine_made_with[file_path] = calls.made_with
+        for class_qn, (params, attrs) in calls.constructors.items():
+            self._resolver.record_ctor_params(class_qn, params)
+            for param, attr in attrs:
+                self._resolver.record_ctor_param_attr(class_qn, param, attr)
 
     def raw_field_sites_for(self, file_path: Path) -> list[tuple[str, int | str]]:
         """Raw `(class_qn, key)` construction sites recorded in `file_path`."""
+        if (made_with := self._engine_made_with.get(file_path)) is not None:
+            return made_with
         flow = self._callable_flow.get(file_path)
         registry = self._resolver.function_registry
         return [

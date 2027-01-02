@@ -86,7 +86,7 @@ impl<'a> View<'a> {
         let claims = linked.claims.iter();
         View {
             linked,
-            store: Store::new(&linked.root, &linked.sources, interpreter),
+            store: Store::new(linked, interpreter),
             library,
             interpreter,
             kept: Kept::default(),

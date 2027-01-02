@@ -162,6 +162,8 @@ impl<'f> Body<'f, '_> {
             self.note_call_of_result(node);
             return arguments;
         };
+        let mut writing = Writing::new(self, node);
+        writing.named_in_a_string(node, &name);
         let Reached {
             callees,
             missed,
@@ -174,10 +176,10 @@ impl<'f> Body<'f, '_> {
             self.note_factory_call(node, factory, 1);
         }
         if callees.is_empty() {
-            return arguments;
+            writing.extend(arguments);
+            return writing.edges();
         }
         // Python writes the arguments' edges again for each callee.
-        let mut writing = Writing::new(self, node);
         for callee in &callees {
             writing.extend(arguments.clone());
             writing.call(node, &name, callee);
@@ -301,6 +303,24 @@ impl<'b, 'f, 'r> Writing<'b, 'f, 'r> {
             self.definitions(name, (label, qualified_name), verdict);
         } else if let Some(made_by) = self.instance(node, name, &qualified_name, verdict) {
             self.definitions(name, made_by, verdict);
+        }
+    }
+
+    /// `_emit_string_call_edges`: what a dispatcher that the project declares
+    /// is told to run by a string (`string_calls`).
+    fn named_in_a_string(&mut self, node: Syn<'f>, name: &str) {
+        let strings = self.body.resolver.callees.strings;
+        if strings.is_empty() {
+            return;
+        }
+        for target in strings.targets(node.node, name, node.file.source) {
+            let label = if target.is_method {
+                Label::Method
+            } else {
+                Label::Function
+            };
+            let target = (label.name().to_owned(), target.qualified_name.clone());
+            self.write(CALLS, target);
         }
     }
 

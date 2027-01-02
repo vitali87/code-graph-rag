@@ -141,6 +141,8 @@ pub struct Uses {
     sight: Rc<Sight>,
     /// Each by the name it is asked for, and whether a parameter takes it.
     injections: Vec<(String, Arc<Fixture>, bool)>,
+    /// The names that no fixture has.
+    pub missed: Vec<String>,
     is_test: bool,
 }
 
@@ -344,6 +346,7 @@ impl<'f> Infer<'f> {
         });
         Uses {
             injections: injections.collect(),
+            missed: Vec::new(),
             sight,
             is_test: false,
         }
@@ -375,21 +378,24 @@ impl<'f> Infer<'f> {
             direct: marks.direct,
         };
         let wanted = wanted.difference(&sight.direct);
-        let injections = wanted.filter_map(|name| {
-            let found = self.fixture_named(name, &sight, None)?;
-            Some((name.clone(), found, parameters.contains(name)))
-        });
+        let (mut injections, mut missed) = (Vec::new(), Vec::new());
+        for name in wanted {
+            match self.fixture_named(name, &sight, None) {
+                Some(found) => injections.push((name.clone(), found, parameters.contains(name))),
+                None => missed.push(name.clone()),
+            }
+        }
         Uses {
-            injections: injections.collect(),
+            injections,
+            missed,
             sight: Rc::new(sight),
             is_test: true,
         }
     }
 
-    /// `requested`: the fixtures that pytest runs for `caller`, each by its
-    /// qualified name with the name it is asked for.
-    pub fn requested_fixtures(&self, caller: Syn<'f>, module_qn: &str) -> Vec<(String, String)> {
-        let uses = self.fixtures_of(caller, module_qn);
+    /// `requested`: the fixtures that pytest runs for a function of these
+    /// `uses`, each by its qualified name with the name it is asked for.
+    pub fn requested_fixtures(&self, uses: &Uses) -> Vec<(String, String)> {
         let mut found: Vec<(String, String)> = Vec::new();
         for (name, fixture, _) in &uses.injections {
             let known = found
@@ -401,7 +407,7 @@ impl<'f> Infer<'f> {
             }
         }
         if uses.is_test {
-            for (name, fixture) in self.nearer_dependencies(&uses) {
+            for (name, fixture) in self.nearer_dependencies(uses) {
                 if !found
                     .iter()
                     .any(|(held, _)| *held == fixture.qualified_name)

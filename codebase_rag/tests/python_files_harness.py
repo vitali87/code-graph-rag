@@ -15,8 +15,10 @@ from tree_sitter import Node
 from codebase_rag import constants as cs
 from codebase_rag import python_engine
 from codebase_rag.engine_frame import PythonFlowsHandle, PythonLinkedHandle
+from codebase_rag.go_engine import StringCallNames
 from codebase_rag.parsers.call_processor import CallProcessor
-from codebase_rag.python_engine import PythonEdge
+from codebase_rag.parsers.import_processor import ImportProcessor
+from codebase_rag.python_engine import PythonCalledName, PythonEdge
 from codebase_rag.tests.js_ts_calls_harness import written_repo
 from codebase_rag.tests.python_calls_harness import PROJECT, IndexedCalls, MarkedLines
 from codebase_rag.tests.python_edges_harness import (
@@ -28,7 +30,12 @@ from codebase_rag.tests.python_edges_harness import (
     size_of,
     spelled,
 )
-from codebase_rag.types_defs import GoCallRow, LanguageQueries, PropertyDict
+from codebase_rag.types_defs import (
+    GoCallRow,
+    LanguageQueries,
+    PropertyDict,
+    PythonFileCalls,
+)
 from evals.cgr_graph import _StatefulIngestor
 
 # What one file writes, by the label and the qualified name of the caller.
@@ -47,12 +54,29 @@ def by_caller(rows: Iterable[GoCallRow]) -> ByCaller:
     return found
 
 
+class Kept(NamedTuple):
+    """What the run keeps of a file whose calls were walked, beside its
+    edges (`PythonFileCalls`)."""
+
+    awaited: set[str]
+    missed: set[str]
+    constructors: dict[str, tuple[tuple[str, ...], tuple[tuple[str, str], ...]]]
+    made_with: set[tuple[str, int | str]]
+
+    def entries(self) -> tuple[set[str], set[str], set[str], set[str]]:
+        """Each part with its entries spelled out."""
+        constructors = {str(one) for one in self.constructors.items()}
+        made_with = {str(one) for one in self.made_with}
+        return self.awaited, self.missed, constructors, made_with
+
+
 class EngineFiles(NamedTuple):
-    """What the engine writes: for each module, None for one it cannot read,
-    and for the functions that one file hands to another; and what it keeps of
-    those for the next run."""
+    """What the engine writes and keeps: for each module, None for one it
+    cannot read, and for the functions that one file hands to another; and what
+    it keeps of those for the next run."""
 
     files: dict[str, ByCaller | None]
+    kept: dict[str, Kept]
     followed: ByCaller
     flows: PythonFlowsHandle
 
@@ -60,38 +84,71 @@ class EngineFiles(NamedTuple):
 def engine_files(
     linked: PythonLinkedHandle,
     foreign_bases: dict[str, list[str]],
-    asked: dict[str, dict[tuple[int, int], str]],
+    asked: dict[str, dict[PythonCalledName, str]],
     before: PythonFlowsHandle | None = None,
+    strings: StringCallNames | None = None,
 ) -> EngineFiles:
     files: dict[str, ByCaller | None] = {}
+    kept: dict[str, Kept] = {}
 
-    def written(module_qn: str, rows: list[GoCallRow] | None) -> None:
-        files[module_qn] = None if rows is None else by_caller(rows)
+    def written(module_qn: str, calls: PythonFileCalls | None) -> None:
+        files[module_qn] = None
+        if calls is not None:
+            files[module_qn] = by_caller(calls.rows)
+            kept[module_qn] = Kept(
+                calls.awaited, calls.missed, calls.constructors, set(calls.made_with)
+            )
 
     rows, flows = python_engine.python_file_edges(
-        linked, foreign_bases, asked, written, before
+        linked, foreign_bases, asked, written, strings, before
     )
-    return EngineFiles(files, by_caller(rows), flows)
+    return EngineFiles(files, kept, by_caller(rows), flows)
 
 
 class WrittenFiles(IndexedCalls):
     """An indexed repository, with the edges the call pass wrote for each
-    Python file, and for the functions the files hand to one another."""
+    Python file, and for the functions the files hand to one another, and what
+    it kept of each file."""
 
     def __init__(self, repo: Path, scratch: Path) -> None:
         self.files: dict[str, ByCaller] = {}
+        self.awaited: dict[str, set[str]] = {}
         self.followed: ByCaller = {}
         self._now: ByCaller | None = None
+        self._walked: str | None = None
         super().__init__(repo, scratch, self._record)
         modules = {path: module_qn for module_qn, path in self.paths.items()}
         self.written = {
             modules[repo / path]: edges for path, edges in self.files.items()
         }
+        self.kept = {
+            modules[repo / path]: self._kept(repo / path, awaited)
+            for path, awaited in self.awaited.items()
+        }
+
+    def _kept(self, path: Path, awaited: set[str]) -> Kept:
+        processor = self.processor
+        constructors = {
+            class_qn: processor.ctor_class_details(class_qn)[:2]
+            for class_qn in processor.ctor_classes_for(path)
+        }
+        return Kept(
+            awaited,
+            processor.field_call_names_for(path),
+            constructors,
+            set(processor.raw_field_sites_for(path)),
+        )
 
     def _record(self, patch: pytest.MonkeyPatch) -> None:
         run = CallProcessor.process_calls_in_file
         follow = CallProcessor.finalize_callable_param_flow
         write = _StatefulIngestor.ensure_relationship_batch
+        note = ImportProcessor.note_unresolved
+
+        def noted(imports: ImportProcessor, module_qn: str, name: str) -> None:
+            if self._walked is not None and name:
+                self.awaited[self._walked].add(name)
+            note(imports, module_qn, name)
 
         def ran(
             processor: CallProcessor,
@@ -104,6 +161,8 @@ class WrittenFiles(IndexedCalls):
             if language == cs.SupportedLanguage.PYTHON:
                 path = file_path.relative_to(self.repo).as_posix()
                 self._now = self.files.setdefault(path, {})
+                self._walked = path
+                self.awaited[path] = set()
             run(
                 processor,
                 file_path,
@@ -112,7 +171,7 @@ class WrittenFiles(IndexedCalls):
                 queries,
                 func_class_captures_cache,
             )
-            self._now = None
+            self._now = self._walked = None
 
         def wrote(
             ingestor: _StatefulIngestor,
@@ -136,16 +195,16 @@ class WrittenFiles(IndexedCalls):
         patch.setattr(CallProcessor, "process_calls_in_file", ran)
         patch.setattr(CallProcessor, "finalize_callable_param_flow", followed)
         patch.setattr(_StatefulIngestor, "ensure_relationship_batch", wrote)
+        patch.setattr(ImportProcessor, "note_unresolved", noted)
 
     def engine(self) -> EngineFiles:
-        asked: dict[str, dict[tuple[int, int], str]]
+        asked: dict[str, dict[PythonCalledName, str]]
         asked = {module_qn: {} for module_qn in self.written}
         return engine_files(self.linked, self.foreign_bases, asked)
 
-    def compared(self) -> Iterator[tuple[str, ByCaller, ByCaller]]:
+    def compared(self, found: EngineFiles) -> Iterator[tuple[str, ByCaller, ByCaller]]:
         """Each module, with what Python and the engine write, and last
         `FOLLOWED`."""
-        found = self.engine()
         for module_qn, python in self.written.items():
             engine = found.files[module_qn]
             assert engine is not None, module_qn
@@ -154,9 +213,20 @@ class WrittenFiles(IndexedCalls):
 
 
 def assert_same_files(read: WrittenFiles) -> Size:
+    found = read.engine()
+    apart = [
+        f"{name} of {module_qn}:\n  only Python {sorted(python - engine, key=str)}"
+        f"\n  only the engine {sorted(engine - python, key=str)}"
+        for module_qn, kept in read.kept.items()
+        for name, python, engine in zip(
+            Kept._fields, kept.entries(), found.kept[module_qn].entries(), strict=True
+        )
+        if python != engine
+    ]
+    assert not apart, f"{len(apart)} kept apart:\n" + "\n".join(apart[:SHOWN])
     written: list[PythonEdge] = []
     differences: list[str] = []
-    for module_qn, python, engine in read.compared():
+    for module_qn, python, engine in read.compared(found):
         for caller in {**python, **engine}:
             expected, found = python.get(caller, []), engine.get(caller, [])
             written += expected
@@ -181,7 +251,8 @@ def file_edges_by_label(read: WrittenFiles) -> dict[str, str]:
     labels = MarkedLines(source).labels
     found: dict[str, list[str]] = {label: [] for label in labels.values()}
     module_qn = f"{PROJECT}.a"
-    of_file = next(engine for asked, _, engine in read.compared() if asked == module_qn)
+    of_file = read.engine().files[module_qn]
+    assert of_file is not None
     written = ((name, edge) for (_, name), edges in of_file.items() for edge in edges)
     for name, edge in written:
         caller = name.removeprefix(module_qn).lstrip(cs.SEPARATOR_DOT)

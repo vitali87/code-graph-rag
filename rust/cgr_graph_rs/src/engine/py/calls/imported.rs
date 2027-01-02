@@ -12,7 +12,7 @@ use crate::engine::py::types::returns::SELF;
 use crate::engine::py::visible::Meaning;
 
 /// What a call of an instance runs (`cs.PY_DUNDER_CALL`).
-const CALL_METHOD: &str = "__call__";
+pub const CALL_METHOD: &str = "__call__";
 /// The names whose members JavaScript gives: a variable typed as one is taken
 /// for it, whatever language it is written in (`cs.JS_BUILTIN_TYPES`).
 const JS_BUILTINS: [&str; 12] = [
@@ -194,7 +194,13 @@ impl<'f> Resolver<'f> {
         let found = self.held_callable(name, owner, &mut Vec::new())?;
         match found {
             Called::Definition(hit) => Some(hit),
-            Called::Instance(class) => self.classes().member(&class, CALL_METHOD),
+            Called::Instance(class) => {
+                let found = self.classes().member(&class, CALL_METHOD);
+                if found.is_none() {
+                    self.awaits_call.set(true);
+                }
+                found
+            }
         }
     }
 

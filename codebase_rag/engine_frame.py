@@ -675,8 +675,16 @@ type RawPythonReach = tuple[
 # `Engine.python_edges`: an edge's type, the label and the qualified name of what
 # it leads to, and its properties.
 type RawPythonEdge = tuple[str, str, str, PropertyDict]
-# `Engine.python_file_edges`: the rows that take every file, and what the next
-# run's take.
+# `Engine.python_file_edges`: what one file's calls leave, as `PythonFileCalls`
+# holds it, its constructors as `(class, parameters, attributes)`; then the rows
+# that take every file, and what the next run's take.
+type RawPythonFileCalls = tuple[
+    list[GoCallRow],
+    set[str],
+    set[str],
+    list[tuple[str, list[str], list[tuple[str, str]]]],
+    list[tuple[str, int | str]],
+]
 type RawPythonRunEdges = tuple[list[GoCallRow], PythonFlowsHandle]
 # One JS/TS caller as the I/O group's walks read it, as
 # `Engine.js_ts_file_edges` hands it back: `JsTsCaller`'s fields, its callees
@@ -1223,14 +1231,20 @@ class Engine(Protocol):
     # What whole Python files write, handed to `written` by their modules, in
     # the order asked, while the next are read, None for one that cannot be;
     # and then the rows that take all of them. Each module is asked with what a
-    # type checker says of its calls, by start and end byte; `before` is what
-    # the last call left of the files `asked` leaves out.
+    # type checker says of its calls, by the row and column of the name called,
+    # and that name. `strings` is what `go_calls` takes; `before` what the last
+    # call left of the files `asked` leaves out.
     def python_file_edges(
         self,
         linked: PythonLinkedHandle,
         foreign_bases: Mapping[str, list[str]],
-        asked: Sequence[tuple[str, Sequence[tuple[int, int, str]]]],
-        written: Callable[[str, list[GoCallRow] | None], None],
+        asked: Sequence[tuple[str, Sequence[tuple[int, int, str, str]]]],
+        written: Callable[[str, RawPythonFileCalls | None], None],
+        strings: tuple[
+            Sequence[tuple[str, int]],
+            Sequence[tuple[str, Sequence[tuple[str, bool]]]],
+        ]
+        | None,
         before: PythonFlowsHandle | None,
     ) -> RawPythonRunEdges: ...
 

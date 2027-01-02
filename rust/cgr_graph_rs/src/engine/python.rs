@@ -42,6 +42,7 @@ use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 
 use super::base_search;
+use super::callable_flow::Place as GivenAt;
 use super::discover;
 use super::go::builds::Expr;
 use super::go::facts::{self as go_facts, Groups, Pending, PendingFacts, PendingType, Span};
@@ -1730,53 +1731,61 @@ impl PyEngine {
     }
 
     /// What the call pass writes of whole Python files
-    /// (`engine::py::calls::file`): for each `(module, [(start byte, end byte,
-    /// what a type checker says)])` of `asked`, `written` is called with the
-    /// module and `[(caller's label, caller's name, type, end label, end name,
-    /// [(property, value)])]`, in the order of `asked` and of Python's writes,
+    /// (`engine::py::calls::file`): for each `(module, [(row and column of a
+    /// called name, that name, what a type checker says)])` of `asked`,
+    /// `written` is called with the module and `([(caller's label, caller's
+    /// name, type, end label, end name, [(property, value)])], [name that a
+    /// file may define later], [member called that no class of its receiver
+    /// has], [(class, [parameter of its constructor], [(parameter, attribute
+    /// that keeps it)])], [(class made with a function, the place or the name
+    /// of that argument)])`, in the order of `asked` and of Python's writes,
     /// while the files after it are read; what it raises ends the walk and is
-    /// raised here. A module that cannot be read any more is given None.
-    /// Returned are the rows that take every file, to the functions one hands
-    /// to another (`engine::callable_flow`), and what the next call takes for
-    /// `before`, of the files that its `asked` leaves out.
-    #[pyo3(signature = (linked, foreign_bases, asked, written, before=None))]
+    /// raised here. A module that cannot be read any more, or not as the index
+    /// was made of it, is given None. Returned are the rows that take every
+    /// file, to the functions one hands to another (`engine::callable_flow`),
+    /// and what the next call takes for `before`, of the files that its
+    /// `asked` leaves out. `strings` is what `go_calls` takes.
+    #[pyo3(signature = (linked, foreign_bases, asked, written, strings=None, before=None))]
+    #[allow(clippy::too_many_arguments)]
     fn python_file_edges<'py>(
         &self,
         py: Python<'py>,
         linked: &PyPythonLinked,
         foreign_bases: python_engine::calls::ForeignBases,
-        asked: Vec<(String, Vec<(usize, usize, String)>)>,
+        asked: Vec<(String, Vec<PythonToldTuple>)>,
         written: Py<PyAny>,
+        strings: Option<RawStringCalls>,
         before: Option<&PyPythonFlows>,
     ) -> PyResult<PythonRunEdges<'py>> {
         let interpreter = Running::new(linked.decode.clone_ref(py));
         let asked: Vec<(String, python_engine::calls::FileAnswers)> = asked
             .into_iter()
             .map(|(module_qn, told)| {
-                let told = told.into_iter();
-                let told = told.map(|(start, end, name)| ((start, end), python_told(name)));
+                let told = told.into_iter().map(|(row, column, written, name)| {
+                    let told = python_told(name);
+                    ((row, column), (written, told))
+                });
                 (module_qn, told.collect())
             })
             .collect();
+        let around = python_engine::calls::Around {
+            foreign_bases,
+            strings: strings.map(string_calls_of).unwrap_or_default(),
+        };
         let nothing = python_engine::calls::Flows::default();
         let before = before.map_or(&nothing, |held| &held.flows);
         let found = py.detach(|| {
             let linked = &linked.linked;
             let library = Library::read(&linked.library);
             let view = python_engine::types::view::View::new(linked, &library, &interpreter);
-            self.engine.python_file_edges(
-                &view,
-                &foreign_bases,
-                &asked,
-                before,
-                |module_qn, callers| {
+            self.engine
+                .python_file_edges(&view, &around, &asked, before, |module_qn, calls| {
                     Python::attach(|py| {
-                        let rows = callers.map(|callers| python_rows(py, &callers));
-                        written.call1(py, (module_qn, rows.transpose()?))?;
+                        let calls = calls.map(|calls| python_file_calls(py, calls));
+                        written.call1(py, (module_qn, calls.transpose()?))?;
                         Ok::<(), PyErr>(())
                     })
-                },
-            )
+                })
         });
         interpreter.raised()?;
         let (followed, flows) = found?;
@@ -3788,6 +3797,55 @@ type PythonRow<'py> = (Fixed, String, Fixed, String, String, PropertyList<'py>);
 type PythonRunEdges<'py> = (Vec<CallRow<'py>>, PyPythonFlows);
 
 /// What the callers of a file write, in order.
+/// What a type checker says of a call: the row and the column of the name
+/// that it calls, that name, and the definition, empty for one outside of the
+/// project.
+type PythonToldTuple = (usize, usize, String, String);
+
+/// Where a call gives an argument.
+#[derive(IntoPyObject)]
+enum PythonPlace {
+    Position(usize),
+    Name(String),
+}
+
+/// What a class keeps of what it is made with (`constructors::Constructor`).
+type PythonConstructorTuple = (String, Vec<String>, Vec<(String, String)>);
+
+/// What one file's calls leave (`calls::FileCalls`).
+type PythonFileCallsTuple<'py> = (
+    Vec<PythonRow<'py>>,
+    BTreeSet<String>,
+    BTreeSet<String>,
+    Vec<PythonConstructorTuple>,
+    Vec<(String, PythonPlace)>,
+);
+
+fn python_file_calls(
+    py: Python<'_>,
+    calls: python_engine::calls::FileCalls,
+) -> PyResult<PythonFileCallsTuple<'_>> {
+    let constructors = calls.constructors.into_iter().map(|(class, held)| {
+        let mut kept: Vec<(String, String)> = held.attributes.into_iter().collect();
+        kept.sort();
+        (class, held.parameters, kept)
+    });
+    let made_with = calls.made_with.into_iter().map(|(class, place)| {
+        let place = match place {
+            GivenAt::Position(position) => PythonPlace::Position(position),
+            GivenAt::Name(name) => PythonPlace::Name(name),
+        };
+        (class, place)
+    });
+    Ok((
+        python_rows(py, &calls.callers)?,
+        calls.awaited,
+        calls.missed,
+        constructors.collect(),
+        made_with.collect(),
+    ))
+}
+
 fn python_rows<'py>(
     py: Python<'py>,
     callers: &[python_engine::calls::Written],

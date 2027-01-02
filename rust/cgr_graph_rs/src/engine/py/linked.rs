@@ -75,6 +75,9 @@ pub struct Linked {
     pub bases: Vec<Base>,
     /// The Python files that were read, in the walk's order.
     pub claims: Vec<Claim>,
+    /// The md5 of what was read of each, by its path: a file that holds other
+    /// bytes by the time its calls are read has its definitions elsewhere.
+    pub digests: HashMap<String, String>,
     /// The names a class's body binds to something else than a method, by the
     /// class (`set_non_method_members`).
     pub non_methods: HashMap<String, HashSet<String>>,
@@ -222,6 +225,8 @@ impl Linked {
             .iter()
             .map(|file| (file.module_qn.clone(), places(file)))
             .collect();
+        let digests = fold.files.iter();
+        let digests = digests.map(|file| (file.path.clone(), file.digest.clone()));
         let linked = Linked {
             places,
             callable_params: callable_params(&fold.files),
@@ -239,6 +244,7 @@ impl Linked {
             tables: fold.tables,
             bases: fold.bases,
             claims: fold.files.iter().map(claim).collect(),
+            digests: digests.collect(),
             non_methods,
             member_aliases,
             abstract_methods,

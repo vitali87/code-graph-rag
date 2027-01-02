@@ -32,22 +32,34 @@ on Python parse the files they walk themselves, the call pass first. A re-ingest
 is Python's. Where the project keeps its packages comes from the run
 (`PythonProject`).
 
-Step 7 moves the calls. Its first part types the variables of a caller
-(`python_local_types`), as `TypeInferenceEngine.build_local_variable_type_map`
-does, from the fold and the files it was made of. Its second says what a name
-means where a call stands (`python_imports`), as `CallResolver` reads the
-imports around it. Its third says what the name of each call leads to
-(`python_callees`), as `CallResolver.resolve_function_call` does. Its fourth
-says which definitions each call can reach (`python_reached`), as the call pass
-decides before it writes an edge. No run asks for any of them yet.
+Step 7 moves the calls. The engine types the variables of a caller
+(`python_local_types`), says what a name means where a call stands
+(`python_imports`), what the name of each call leads to (`python_callees`),
+which definitions each call can reach (`python_reached`), and what a caller
+writes (`python_edges`), each as Python's passes do, which the tests ask it one
+by one. On those rests the walk of whole files (`python_file_edges`), which a
+run on the preview takes in place of Python's call pass, with the functions
+that one file hands to another
+(`GraphUpdater._run_python_calls_on_the_engine`). With the `io` capture group
+on, Python's pass walks the files still, as it writes that group's edges on its
+way.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Container,
+    Iterable,
+    Mapping,
+    MutableMapping,
+    Sequence,
+)
 from functools import partial
 from pathlib import Path, PurePath
 from typing import NamedTuple
+
+from loguru import logger
 
 from . import constants as cs
 from . import engine_frame
@@ -62,7 +74,7 @@ from .engine_frame import (
     RawPythonRunEdges,
 )
 from .function_registry import FunctionRegistryTrie
-from .go_engine import pending_facts
+from .go_engine import StringCallNames, pending_facts, write_call_rows
 from .parsers import py_stdlib
 from .parsers.class_ingest.base_targets import base_target_kinds
 from .parsers.native_trees import rules as tree_rules
@@ -73,6 +85,7 @@ from .parsers.python_runtime_exports import (
     PythonRuntimeExports,
     RuntimeBindingValue,
 )
+from .services import IngestorProtocol
 from .types_defs import (
     DeferredImportEdge,
     EngineDefinition,
@@ -83,6 +96,7 @@ from .types_defs import (
     PythonBase,
     PythonClaim,
     PythonDefinitionFile,
+    PythonFileCalls,
     PythonFileRows,
     PythonImport,
     PythonImportEdge,
@@ -302,14 +316,16 @@ def held_names(
 
 def fold_available() -> bool:
     """Whether the extension reads a run's Python files ahead of pass 2
-    (`python_read_ahead`) and folds them (`python_index`), and holds the
-    frame's naming it names their modules by."""
+    (`python_read_ahead`), folds them (`python_index`) and walks their calls
+    (`python_file_edges`), and holds the frame's naming it names their modules
+    by."""
     made = engine_frame.engine()
     return (
         made is not None
         and engine_frame.naming_rules() is not None
         and hasattr(made, cs.EG_RUST_PYTHON_READ_AHEAD)
         and hasattr(made, cs.EG_RUST_PYTHON_INDEX)
+        and hasattr(made, cs.EG_RUST_PYTHON_FILE_EDGES)
     )
 
 
@@ -617,6 +633,10 @@ def python_reached(
     }
 
 
+# The row and the column of the name that a call calls, from 0, and that name.
+type PythonCalledName = tuple[int, int, str]
+
+
 class PythonEdge(NamedTuple):
     """A relationship a caller writes: its type, the label and the qualified
     name of what it leads to, and its properties."""
@@ -654,31 +674,92 @@ def python_edges(
 def python_file_edges(
     linked: PythonLinkedHandle,
     foreign_bases: Mapping[str, list[str]],
-    asked: Mapping[str, Mapping[tuple[int, int], str]],
-    written: Callable[[str, list[GoCallRow] | None], None],
+    asked: Mapping[str, Mapping[PythonCalledName, str]],
+    written: Callable[[str, PythonFileCalls | None], None],
+    strings: StringCallNames | None = None,
     before: PythonFlowsHandle | None = None,
 ) -> RawPythonRunEdges:
     """What the call pass writes for the file of each module in `asked`
     (`CallProcessor.process_calls_in_file`): `written` is given the module and
-    its rows, those of its functions in the order they stand, of what the
-    module runs or refers to when it is loaded, of its classes' methods, and of
-    the module's own calls; None for a module that cannot be read any more.
-    Returned are the rows that take every file, from a function that calls its
+    what its calls leave, the rows of its functions first in the order they
+    stand, then those of what the module runs or refers to when it is loaded,
+    of its classes' methods, and of the module's own calls; None for a module
+    that cannot be read any more, or not as the index was made of it. Returned
+    are the rows that take every file, from a function that calls its
     parameter to what any file's calls hand it
     (`CallProcessor.finalize_callable_param_flow`), and what the next call
     takes for `before`, of the files that its `asked` leaves out.
 
-    `asked`: what a type checker says of a module's calls by where they start
-    and end, as `PythonPlacedCall.told`; `foreign_bases` as for
-    `python_callees`. Raises `RuntimeError` when the extension writes none."""
+    `asked`: what a type checker says of a module's calls, as
+    `PythonPlacedCall.told`; `foreign_bases` as for `python_callees`;
+    `strings` are the dispatchers `.cgr.toml` declares
+    (`go_engine.string_call_names`). Raises `RuntimeError` when the extension
+    writes none."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_PYTHON_FILE_EDGES):
         raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
     calls = [
-        (module_qn, [(start, end, name) for (start, end), name in told.items()])
+        (module_qn, [(*place, name) for place, name in told.items()])
         for module_qn, told in asked.items()
     ]
-    return made.python_file_edges(linked, dict(foreign_bases), calls, written, before)
+    return made.python_file_edges(
+        linked,
+        dict(foreign_bases),
+        calls,
+        lambda module_qn, raw: written(
+            module_qn, None if raw is None else _file_calls(raw)
+        ),
+        strings,
+        before,
+    )
+
+
+def _file_calls(raw: engine_frame.RawPythonFileCalls) -> PythonFileCalls:
+    rows, awaited, missed, constructors, made_with = raw
+    return PythonFileCalls(
+        rows=rows,
+        awaited=awaited,
+        missed=missed,
+        constructors={
+            class_qn: (tuple(parameters), tuple(attributes))
+            for class_qn, parameters, attributes in constructors
+        },
+        made_with=made_with,
+    )
+
+
+class CallWriter:
+    """Writes the engine's walk of Python's calls into a run, as JS/TS's is
+    (`js_ts_engine.CallWriter`): each file's rows through `sink` as the engine
+    hands them over, then those that take every file, and the names that a
+    file added later may define beside those the run recorded for the module in
+    `unresolved`. `unread` names the modules the engine could not read, or not
+    as the index was made of them."""
+
+    def __init__(
+        self, unresolved: MutableMapping[str, set[str]], sink: IngestorProtocol
+    ) -> None:
+        self.unresolved = unresolved
+        self.unread: list[str] = []
+        self._sink = sink
+        self.files = 0
+        self._relationships = 0
+
+    def write(self, module_qn: str, calls: PythonFileCalls | None) -> None:
+        if calls is None:
+            self.unread.append(module_qn)
+            return
+        # Before its rows: a file is begun even where the graph refuses them.
+        self.files += 1
+        self._relationships += write_call_rows(calls.rows, self._sink)
+        if calls.awaited:
+            self.unresolved.setdefault(module_qn, set()).update(calls.awaited)
+
+    def finish(self, rows: Iterable[GoCallRow]) -> None:
+        self._relationships += write_call_rows(rows, self._sink)
+        logger.debug(
+            f"The Rust engine wrote Python's calls: {self.files} files, {self._relationships} relationships"
+        )
 
 
 def definition_rows(files: Iterable[PythonDefinitionFile]) -> list[PythonFileRows]:

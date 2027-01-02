@@ -69,10 +69,22 @@ pub struct Handed {
     pub attribute_calls: Vec<AttributeCall>,
 }
 
-/// Where a caller's part of it goes, and the caller's label.
+/// What the next run asks of a file that it does not read again.
+#[derive(Debug, Default)]
+pub struct Asked {
+    /// The members that its callers call and no class of their receiver
+    /// defines (`_field_call_names`).
+    pub missed: BTreeSet<String>,
+    /// The classes they make with a function, and where each gives it, a
+    /// function that is a guess among them (`raw_field_sites_for`).
+    pub made_with: Vec<(String, Place)>,
+}
+
+/// Where a caller's part of both goes, and the caller's label.
 pub struct Recorder<'r> {
     pub label: &'static str,
     pub found: &'r RefCell<Handed>,
+    pub asked: &'r RefCell<Asked>,
 }
 
 fn is_one_of(hit: &Hit<'_>, labels: &[Label]) -> bool {
@@ -183,17 +195,27 @@ impl<'f> Body<'f, '_> {
 
     /// `_collect_callable_flow`: what the call `node` hands to `callee`.
     pub fn note_arguments(&self, node: Syn<'f>, callee: &str) {
-        if self.recorder.is_none() || callee.starts_with(BUILTINS) {
+        let Some(recorder) = &self.recorder else {
+            return;
+        };
+        if callee.starts_with(BUILTINS) {
             return;
         }
         let callee = self.defined(callee);
+        let label = self.resolver.classes().label(&callee);
+        let is_made = label == Some(Label::Class.name());
         let (by_position, by_name) = arguments(node);
         let by_position = by_position.into_iter().enumerate();
         let by_position = by_position.map(|(at, value)| (Place::Position(at), value));
         let by_name = by_name.into_iter();
         let by_name = by_name.map(|(name, value)| (Place::Name(name), value));
         for (place, value) in by_position.chain(by_name) {
-            let args = self.handed(value).into_iter().map(|source| FlowArg {
+            let (sources, is_guess) = self.handed(value);
+            if is_made && (is_guess || !sources.is_empty()) {
+                let made_with = (callee.clone(), place.clone());
+                recorder.asked.borrow_mut().made_with.push(made_with);
+            }
+            let args = sources.into_iter().map(|source| FlowArg {
                 callee_qn: callee.clone(),
                 place: place.clone(),
                 source,
@@ -209,25 +231,27 @@ impl<'f> Body<'f, '_> {
     }
 
     /// The functions that the argument `value` is, or the caller's parameter
-    /// that it was given in.
-    fn handed(&self, value: Syn<'f>) -> Vec<FlowSource> {
+    /// that it was given in; and whether it may be a function that its name
+    /// does not surely mean.
+    fn handed(&self, value: Syn<'f>) -> (Vec<FlowSource>, bool) {
         if value.is(py::IDENTIFIER) {
             let name = value.text();
             if let Some(held) = self.held_surely(value, &name) {
-                return held;
+                return (held, false);
             }
             if self.parameters.contains(&*name) {
-                return self.held_by_parameter(value, &name);
+                return (self.held_by_parameter(value, &name), false);
             }
         }
         // What the callee calls is as sure as that: a name that is a guess
         // hands nothing over.
         let found = self.named_value(value, self.types);
-        let found = found.filter(|found| {
-            is_one_of(found, &CALLABLE) && self.resolver.verdict() == Verdict::Exact
-        });
-        let found = found.map(|found| FlowSource::Concrete(found.qualified_name));
-        found.into_iter().collect()
+        match found.filter(|found| is_one_of(found, &CALLABLE)) {
+            Some(found) if self.resolver.verdict() == Verdict::Exact => {
+                (vec![FlowSource::Concrete(found.qualified_name)], false)
+            }
+            found => (Vec::new(), found.is_some()),
+        }
     }
 
     /// `_flow_passed_callables`: the functions that the variable `value` holds
@@ -370,8 +394,13 @@ impl<'f> Body<'f, '_> {
         let Some((receiver, attribute)) = name.rsplit_once(DOT) else {
             return;
         };
+        let Some(recorder) = &self.recorder else {
+            return;
+        };
+        let called = attribute.to_owned();
+        recorder.asked.borrow_mut().missed.insert(called);
         let linked = self.resolver.view().linked;
-        if self.recorder.is_none() || !linked.kept_attributes.contains(attribute) {
+        if !linked.kept_attributes.contains(attribute) {
             return;
         }
         let caller = self.resolver.entered(self.name);

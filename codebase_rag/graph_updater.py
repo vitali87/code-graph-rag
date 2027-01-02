@@ -318,6 +318,7 @@ from .types_defs import (
     PropertyParams,
     PyModuleTables,
     PyProjectIndex,
+    PythonFileCalls,
     PythonIndexParts,
     PythonSlotFile,
     ReingestReport,
@@ -2873,6 +2874,8 @@ class GraphUpdater:
         # hands to another, for the updater's next run, which walks the files
         # it re-parses alone (Python's `_callable_flow`).
         self._js_ts_flows: engine_frame.JsTsFlowsHandle | None = None
+        # As much of Python's files, where the engine walks their calls.
+        self._python_flows: engine_frame.PythonFlowsHandle | None = None
         # The walk the fold is made from and names the run's modules by, set
         # before pass 2 (by the re-ingest, for a call that touches JS/TS) and
         # taken once the run's tables are filled from the fold.
@@ -16278,7 +16281,10 @@ class GraphUpdater:
         self._prepare_message_plan()
         go_on_the_engine = self._go_calls_on_the_engine()
         self._run_js_ts_calls_on_the_engine(files)
-        self._run_call_prepasses(files)
+        rust_only = cs.RUST_ONLY_LANGUAGES
+        if self._run_python_calls_on_the_engine(files):
+            rust_only |= {cs.SupportedLanguage.PYTHON}
+        self._run_call_prepasses(files, rust_only)
         # A field use may precede its class.
         self.factory.call_processor.finalize_callable_field_bindings()
         total_call_files = len(files)
@@ -16292,7 +16298,7 @@ class GraphUpdater:
             if go_on_the_engine is not None and language == cs.SupportedLanguage.GO:
                 go_on_the_engine.append(file_path)
                 continue
-            if language in cs.RUST_ONLY_LANGUAGES:
+            if language in rust_only:
                 captures_cache.pop(file_path, None)
                 self.ast_cache.release_nodes(file_path)
                 processed_call_files += 1
@@ -16370,10 +16376,11 @@ class GraphUpdater:
     def _run_call_prepasses(
         self,
         files: list[tuple[Path, cs.SupportedLanguage]],
+        on_the_engine: Collection[cs.SupportedLanguage],
     ) -> None:
         for file_path, language in files:
             # The engine makes what these gather for the files it walks.
-            if language in cs.RUST_ONLY_LANGUAGES:
+            if language in on_the_engine:
                 continue
             root_node = self._ast_for(file_path)
             if root_node is None:
@@ -16524,6 +16531,54 @@ class GraphUpdater:
                 for read in asked
                 if (edges := listed.get(read.module_qn)) is not None
             )
+
+    def _run_python_calls_on_the_engine(
+        self, files: Iterable[tuple[Path, cs.SupportedLanguage]]
+    ) -> bool:
+        """Stage 7 for the Python files of `files` on the Rust engine, as
+        JS/TS's (`_run_js_ts_calls_on_the_engine`), and whether it ran there:
+        where the engine read the run's Python files (`_python_engine_ready`),
+        and no edge of the I/O group is asked for, which Python's call pass
+        writes as it walks a caller."""
+        before, self._python_flows = self._python_flows, None
+        parts = self.python_engine_index if self._python_read_by_engine else None
+        if parts is None or self._io_group_on():
+            return False
+        walked = {
+            cached_relative_path(path, self.repo_path).as_posix(): path
+            for path, language in files
+            if language == cs.SupportedLanguage.PYTHON
+        }
+        processor = self.factory.call_processor
+        facts = processor.python_call_facts()
+        asked = {file.module_qn: file for file in parts.files if file.path in walked}
+        writer = python_engine.CallWriter(
+            self.factory.import_processor.unresolved_references, self._sink
+        )
+
+        def written(module_qn: str, calls: PythonFileCalls | None) -> None:
+            writer.write(module_qn, calls)
+            if calls is not None:
+                processor.take_engine_calls(walked[asked[module_qn].path], calls)
+
+        inherited = self.factory.definition_processor.class_inheritance
+        language_of = self.function_registry.language_of
+        rows, self._python_flows = python_engine.python_file_edges(
+            parts.linked,
+            {
+                class_qn: bases
+                for class_qn, bases in inherited.items()
+                if language_of(class_qn) != cs.SupportedLanguage.PYTHON
+            },
+            {module_qn: facts.get(file.path, {}) for module_qn, file in asked.items()},
+            written,
+            self._string_calls(),
+            # A run that re-parses every file starts empty.
+            None if self._is_full_build else before,
+        )
+        writer.finish(rows)
+        self._mark_unreadable_for_retry([asked[name].path for name in writer.unread])
+        return True
 
     def _run_go_calls_on_the_engine(self, paths: list[Path]) -> None:
         """Stage 7 for Go on the Rust engine, its rows written and its

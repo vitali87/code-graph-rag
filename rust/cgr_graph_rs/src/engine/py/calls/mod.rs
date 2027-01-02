@@ -68,6 +68,7 @@ use super::visible::Imports;
 use crate::engine::callable_flow;
 use crate::engine::go::calls::Row;
 use crate::engine::js_ts::calls::nodes::preorder;
+use crate::engine::string_calls::StringCalls;
 use crate::engine::Engine;
 pub use aliases::Factory;
 use body::Body;
@@ -76,7 +77,7 @@ use classes::Classes;
 pub use classes::ForeignBases;
 use dispatch::Conformers;
 pub use edges::{Edge, Properties};
-pub use file::{Answers as FileAnswers, Written};
+pub use file::{Answers as FileAnswers, FileCalls, Written};
 use names::Names;
 pub use reached::{Callee, Missed, Reached, Told};
 use resolver::{Held, Resolver, Site};
@@ -200,7 +201,17 @@ pub struct Callees<'a> {
     pub imports: &'a Imports<'a>,
     pub names: &'a Names<'a>,
     pub conformers: &'a Conformers<'a>,
+    /// The dispatchers that `.cgr.toml` declares.
+    pub strings: &'a StringCalls,
     held: Held,
+}
+
+/// What the run knows of its calls beside the files.
+#[derive(Default)]
+pub struct Around {
+    /// What the classes of other languages extend.
+    pub foreign_bases: ForeignBases,
+    pub strings: StringCalls,
 }
 
 impl Engine {
@@ -303,24 +314,24 @@ impl Engine {
     pub fn python_file_edges<E>(
         &self,
         view: &View<'_>,
-        foreign_bases: &ForeignBases,
+        around: &Around,
         asked: &[(String, FileAnswers)],
         before: &Flows,
-        mut written: impl FnMut(&str, Option<Vec<Written>>) -> Result<(), E>,
+        mut written: impl FnMut(&str, Option<FileCalls>) -> Result<(), E>,
     ) -> Result<(Vec<Row>, Flows), E> {
         let claims = view.linked.claims.iter();
         let paths = claims.map(|claim| (claim.module_qn.as_str(), claim.path.as_str()));
         let paths: HashMap<&str, &str> = paths.collect();
         let mut walked = Vec::with_capacity(asked.len());
-        with_callees(view, foreign_bases, |callees| {
+        with_callees(view, around, |callees| {
             self.each_ordered(
                 asked,
                 |(module_qn, told)| file::written(callees, module_qn, told),
                 |(module_qn, _), found| {
-                    let found = found.map(|(callers, handed)| {
+                    let found = found.map(|(calls, handed)| {
                         let path = paths.get(module_qn.as_str());
                         walked.extend(path.map(|path| ((*path).to_owned(), Arc::new(handed))));
-                        callers
+                        calls
                     });
                     written(module_qn, found)
                 },
@@ -340,7 +351,11 @@ impl Engine {
         asked: &[(String, Vec<Calls<C>>)],
         answer: impl Fn(&Callees<'_>, &str, &[Calls<C>]) -> Answers<A> + Sync,
     ) -> Vec<Answers<A>> {
-        with_callees(view, foreign_bases, |callees| {
+        let around = Around {
+            foreign_bases: foreign_bases.clone(),
+            strings: StringCalls::default(),
+        };
+        with_callees(view, &around, |callees| {
             self.map_ordered(asked, |(module_qn, callers)| {
                 answer(callees, module_qn, callers)
             })
@@ -349,19 +364,16 @@ impl Engine {
 }
 
 /// What `read` makes of the project that `view` is of.
-fn with_callees<R>(
-    view: &View<'_>,
-    foreign_bases: &ForeignBases,
-    read: impl FnOnce(&Callees<'_>) -> R,
-) -> R {
+fn with_callees<R>(view: &View<'_>, around: &Around, read: impl FnOnce(&Callees<'_>) -> R) -> R {
     let imports = Imports::new(view);
-    let classes = Classes::new(view, foreign_bases);
+    let classes = Classes::new(view, &around.foreign_bases);
     let names = Names::new(&classes);
     let conformers = Conformers::new(&names);
     read(&Callees {
         imports: &imports,
         names: &names,
         conformers: &conformers,
+        strings: &around.strings,
         held: Held::default(),
     })
 }

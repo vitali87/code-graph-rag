@@ -53,7 +53,8 @@ class IndexedCalls:
         index = updater.python_engine_index
         assert index is not None, "the run did not reach stage 6"
         self.linked: PythonLinkedHandle = index.linked
-        self.resolver = updater.factory.call_processor._resolver
+        self.processor = updater.factory.call_processor
+        self.resolver = self.processor._resolver
         self.paths = updater.factory.definition_processor.module_qn_to_file_path
         self.foreign_bases = {
             class_qn: bases
