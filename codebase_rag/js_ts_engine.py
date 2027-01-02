@@ -57,7 +57,7 @@ file hands to another's parameter. A run asks for the files it re-parsed, and
 writes what it answers (`CallWriter`,
 `GraphUpdater._run_js_ts_calls_on_the_engine`). With the `io` capture group on,
 it also lists each JS/TS caller with the callee of each call under it
-(`JsTsCaller`), which Python's I/O access and flow walks run on
+(`SpanCaller`), which Python's I/O access and flow walks run on
 (parsers/engine_io_view.py), over trees Python parses with the grammars the
 extension compiles (crate_grammars.py).
 """
@@ -92,7 +92,6 @@ from .engine_frame import (
     RawJsTsFolded,
     RawJsTsHeldName,
     RawJsTsImport,
-    RawJsTsIoCaller,
     RawJsTsOther,
     RawJsTsPending,
     RawJsTsSlots,
@@ -108,6 +107,7 @@ from .go_engine import (
 from .language_spec import get_indexed_language, parser_extension
 from .parsers.class_ingest.base_targets import base_target_kinds
 from .parsers.constant_nodes import PendingConstantType
+from .parsers.engine_io_view import span_caller
 from .parsers.import_processor import put_or_drop
 from .parsers.js_exports import JsExport, JsMemberExport, JsNamespaceExport
 from .parsers.native_trees import rules as tree_rules
@@ -119,7 +119,6 @@ from .types_defs import (
     GoDefinitionLink,
     GoDefinitionRow,
     GoFileProps,
-    JsTsCaller,
     JsTsClaim,
     JsTsClassParents,
     JsTsCompilerCalls,
@@ -387,7 +386,7 @@ def js_ts_file_edges(
     updater's last run left (`JsTsFollowed.flows`) of the files `modules`
     leaves out, one of which may hand on or return a function that one of
     `modules` calls. With `io`, each file lists its callers as the I/O group's
-    walks read them (`JsTsCaller`)."""
+    walks read them (`SpanCaller`)."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_JS_TS_FILE_EDGES):
         raise RuntimeError(ex.JS_TS_ENGINE_MISSING)
@@ -406,21 +405,8 @@ def js_ts_file_edges(
 
 def _file_edges(raw: RawJsTsFileEdges) -> JsTsFileEdges:
     rows, unresolved, callers, digest = raw
-    return JsTsFileEdges(rows, unresolved, [_caller(one) for one in callers], digest)
-
-
-def _caller(raw: RawJsTsIoCaller) -> JsTsCaller:
-    kind, start, end, qualified_name, label, callees = raw
-    return JsTsCaller(
-        kind=kind,
-        start_byte=start,
-        end_byte=end,
-        qualified_name=qualified_name,
-        label=label,
-        callees={
-            span: None if callee is None else (NodeType(callee[0]), callee[1])
-            for span, callee in callees
-        },
+    return JsTsFileEdges(
+        rows, unresolved, [span_caller(one) for one in callers], digest
     )
 
 

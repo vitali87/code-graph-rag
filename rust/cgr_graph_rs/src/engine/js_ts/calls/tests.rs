@@ -1567,7 +1567,7 @@ impl Project {
             let calls = caller.callees.iter().map(|((start, end), callee)| {
                 let reached = callee.as_ref().map_or_else(
                     || "nothing".to_owned(),
-                    |(label, name)| format!("{} {}", label.name(), short(name)),
+                    |(label, name)| format!("{label} {}", short(name)),
                 );
                 format!("{} = {reached}", &source[*start..*end])
             });

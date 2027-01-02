@@ -485,7 +485,7 @@ class CallResolver:
         "last_bound_member",
         "cpp_typed_member",
         "go_engine_callees",
-        "js_ts_engine_callees",
+        "span_engine_callees",
         "_resolution_labels",
         "_wildcard_cache",
         "_protocol_impl_cache",
@@ -651,9 +651,9 @@ class CallResolver:
         # engine walks Go's calls (engine_io_view.py), so nothing here can
         # answer one.
         self.go_engine_callees: Mapping[CallSiteKey, GoCallee] = {}
-        # Those of the JS/TS caller they are on, by a call's span; None while
-        # they are on none the engine listed.
-        self.js_ts_engine_callees: (
+        # Those of the JS/TS or the Python caller they are on, by a call's span;
+        # None while they are on none the engine listed.
+        self.span_engine_callees: (
             Mapping[tuple[int, int], tuple[NodeType, str] | None] | None
         ) = None
         self._resolution_labels: dict[_ResolutionKey, CallVerdict] = {}
@@ -1358,21 +1358,21 @@ class CallResolver:
         `$this->label()`) may reach a method its class inherits, as a C++
         call with none may. For a chain (`make()->label()`) it says the same
         of the chain's first call. `call_node`: the call itself, by which a
-        Go call, or one of a JS/TS caller the Rust engine listed, is answered
-        from the engine's callees (`go_engine_callees`,
-        `js_ts_engine_callees`). A Dart tear-off sets
+        Go call, or one of a JS/TS or a Python caller the Rust engine listed, is
+        answered from the engine's callees (`go_engine_callees`,
+        `span_engine_callees`). A Dart tear-off sets
         `require_bound_receiver` to stop before external or untyped guesses."""
         self.last_verdict = cs.EdgeResolution.EXACT
         self.last_bound_member = None
         self.cpp_typed_member = None
         if language == cs.SupportedLanguage.GO:
             return self._go_engine_callee(call_node, module_qn)
-        if self.js_ts_engine_callees is not None:
+        if self.span_engine_callees is not None:
             # As with Go, a call the engine does not list binds nothing.
             return (
                 None
                 if call_node is None
-                else self.js_ts_engine_callees.get(
+                else self.span_engine_callees.get(
                     (call_node.start_byte, call_node.end_byte)
                 )
             )

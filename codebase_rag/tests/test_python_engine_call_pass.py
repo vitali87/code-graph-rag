@@ -138,7 +138,7 @@ class TestWhichPassTakesAFile:
         assert walked.on_python(rust, cs.SupportedLanguage.LUA) == {"work.lua"}
         assert _calls(rust) >= {("lib.each", "lib.act"), ("app", "lib.Job.run")}
 
-    def test_pythons_takes_them_for_the_io_group(
+    def test_with_the_io_group_on_the_engine_takes_them_too(
         self, tmp_path: Path, walked: Walked, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(graph_updater, "default_capture", lambda: ALL_ENABLED)
@@ -147,10 +147,12 @@ class TestWhichPassTakesAFile:
             "read.py": "def load():\n    with open('a.txt') as f:\n        return f.read()\n",
         }
 
-        _, rust = _both(tmp_path, files)
+        with not_compared():
+            _, rust = _both(tmp_path, files)
 
-        assert walked.engine == []
-        assert "read.py" in walked.on_python(rust, PYTHON)
+        sources = {rel for rel in files if rel.endswith(cs.EXT_PY)}
+        assert walked.on_python(rust, PYTHON) == set()
+        assert walked.engine == [len(sources)]
         kinds = {line.split("\t")[1] for line in rust.graph}
         assert cs.RelationshipType.READS_FROM in kinds
 

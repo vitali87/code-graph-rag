@@ -677,26 +677,28 @@ type RawPythonReach = tuple[
 # it leads to, and its properties.
 type RawPythonEdge = tuple[str, str, str, PropertyDict]
 # `Engine.python_file_edges`: what one file's calls leave, as `PythonFileCalls`
-# holds it, its constructors as `(class, parameters, attributes)`; then the rows
-# that take every file, and what the next run's take.
+# holds it, its constructors as `(class, parameters, attributes)` and its
+# callers raw; then the rows that take every file, and what the next run's take.
 type RawPythonFileCalls = tuple[
     list[GoCallRow],
     set[str],
     set[str],
     list[tuple[str, list[str], list[tuple[str, str]]]],
     list[tuple[str, int | str]],
+    list[RawSpanCaller],
 ]
 type RawPythonRunEdges = tuple[list[GoCallRow], PythonFlowsHandle]
-# One JS/TS caller as the I/O group's walks read it, as
-# `Engine.js_ts_file_edges` hands it back: `JsTsCaller`'s fields, its callees
-# as `((start byte, end byte), (label, qn) or None)`.
-type RawJsTsIoCaller = tuple[
+# One JS/TS or Python caller as the I/O group's walks read it, as
+# `Engine.js_ts_file_edges` and `Engine.python_file_edges` hand it back:
+# `SpanCaller`'s fields, its callees as `((start byte, end byte), (label, qn)
+# or None)`.
+type RawSpanCaller = tuple[
     str, int, int, str, str, list[tuple[tuple[int, int], tuple[str, str] | None]]
 ]
 # `Engine.js_ts_file_edges`: what each file writes, `JsTsFileEdges`' fields,
 # its callers raw; and what it returns, the rows that take all of them.
 type RawJsTsFileEdges = tuple[
-    list[GoCallRow], list[str], list[RawJsTsIoCaller], str | None
+    list[GoCallRow], list[str], list[RawSpanCaller], str | None
 ]
 type RawJsTsRunEdges = tuple[list[GoCallRow], JsTsFlowsHandle]
 # A config's rules, as `types_defs.TsconfigRules` holds them.
@@ -1252,7 +1254,8 @@ class Engine(Protocol):
     # and then the rows that take all of them. Each module is asked with what a
     # type checker says of its calls, by the row and column of the name called,
     # and that name. `strings` is what `go_calls` takes; `before` what the last
-    # call left of the files `asked` leaves out.
+    # call left of the files `asked` leaves out. With `io`, each file lists its
+    # callers for the I/O group's walks.
     def python_file_edges(
         self,
         linked: PythonLinkedHandle,
@@ -1265,6 +1268,7 @@ class Engine(Protocol):
         ]
         | None,
         before: PythonFlowsHandle | None,
+        io: bool,
     ) -> RawPythonRunEdges: ...
 
     # What JS/TS files write of their calls and of what they refer to, handed

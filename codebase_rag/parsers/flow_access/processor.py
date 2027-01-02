@@ -3887,7 +3887,7 @@ class FlowProcessor:
             return [], Taint(reads, frozenset()) if reads else None
         if seed := self._source_binding(node, raw, ctx.import_map, ctx.read_sinks):
             return [], Taint(frozenset({seed}), frozenset())
-        callee = self._resolve(raw, ctx)
+        callee = self._resolve(raw, ctx, call_node=node)
         if callee is None:
             return self._py_unresolved_call_operands(node, raw, ctx), None
         self._return_edge_candidates.append((callee[0], callee[1], ctx.caller_spec))
@@ -4146,7 +4146,7 @@ class FlowProcessor:
             return
         if self._flow_into_py_handles(node, tainted, arg_taints, ctx):
             return
-        callee = self._resolve(raw, ctx)
+        callee = self._resolve(raw, ctx, call_node=node)
         if callee is None:
             return
         for taint, via in arg_taints:
@@ -4400,7 +4400,7 @@ class FlowProcessor:
     ) -> Taint | None:
         if seed := self._source_binding(child, raw, ctx.import_map, ctx.read_sinks):
             return Taint(frozenset({seed}), frozenset())
-        callee = self._resolve(raw, ctx)
+        callee = self._resolve(raw, ctx, call_node=child)
         if callee is None:
             return self._py_union_taint(
                 self._py_unresolved_call_operands(child, raw, ctx), tainted, ctx
@@ -4502,7 +4502,7 @@ class FlowProcessor:
             node, raw, ctx.import_map, ctx.read_sinks
         ):
             return []
-        if self._resolve(raw, ctx) is not None:
+        if self._resolve(raw, ctx, call_node=node) is not None:
             return []
         return self._py_unresolved_call_operands(node, raw, ctx)
 

@@ -40,6 +40,8 @@ from codebase_rag.checkout_state import state_dir
 from codebase_rag.graph_updater import GraphUpdater
 from codebase_rag.parser_loader import load_parsers
 
+from .preview import Preview, use_preview
+
 CORPUS_DIR = Path(__file__).parent / "flows_corpus"
 EXPECTED_FILE = CORPUS_DIR / "expected.json"
 
@@ -128,7 +130,9 @@ def main(
     ).parent
     / "results"
     / "flows.csv",
+    preview: Preview = "",
 ) -> None:
+    use_preview(preview)
     scores = score_corpus()
     table = Table(title="FLOWS_TO vs hand-labelled corpus (stage 1, #1190)")
     for col in ("language", "tp", "fp", "fn", "precision", "recall"):

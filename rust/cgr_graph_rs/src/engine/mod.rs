@@ -41,6 +41,7 @@ pub mod generics;
 pub mod go;
 mod held_trees;
 pub mod ignore;
+pub mod io_callers;
 pub mod js_ts;
 mod lstat;
 pub mod merge;

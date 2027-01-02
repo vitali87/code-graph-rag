@@ -326,6 +326,7 @@ from .types_defs import (
     ResultRow,
     ResultValue,
     SimpleNameLookup,
+    SpanCaller,
     StemSiblingModules,
 )
 from .utils import path_utils, qn_markers
@@ -16701,11 +16702,10 @@ class GraphUpdater:
         """Stage 7 for the Python files of `files` on the Rust engine, as
         JS/TS's (`_run_js_ts_calls_on_the_engine`), and whether it ran there:
         where the engine read the run's Python files
-        (`_python_read_by_engine`), and no edge of the I/O group is asked for,
-        which Python's call pass writes as it walks a caller. Nothing on a run
-        that touches no Python file."""
+        (`_python_read_by_engine`). Nothing on a run that touches no Python
+        file."""
         parts = self.python_engine_index if self._python_read_by_engine else None
-        if parts is None or self._io_group_on():
+        if parts is None:
             return False
         # A run that re-parses every file starts empty, and a pass that raises
         # leaves the next one nothing of what it read.
@@ -16722,11 +16722,16 @@ class GraphUpdater:
         writer = python_engine.CallWriter(
             self.factory.import_processor.unresolved_references, self._sink
         )
+        io = self._io_group_on()
+        # The callers the I/O group's walks read, which wait for the rows of
+        # every file, as JS/TS's do.
+        listed: dict[str, Sequence[SpanCaller]] = {}
 
         def written(module_qn: str, calls: PythonFileCalls | None) -> None:
             writer.write(module_qn, calls)
             if calls is not None:
                 processor.take_engine_calls(walked[asked[module_qn].path], calls)
+                listed[module_qn] = calls.callers
 
         inherited = self.factory.definition_processor.class_inheritance
         language_of = self.function_registry.language_of
@@ -16741,9 +16746,22 @@ class GraphUpdater:
             written,
             self._string_calls(),
             before,
+            io,
         )
         writer.finish(rows)
         self._mark_unreadable_for_retry([asked[name].path for name in writer.unread])
+        if io:
+            self._walk_io_on_the_engine(
+                EngineIoFile(
+                    key=asked[module_qn].path,
+                    path=walked[asked[module_qn].path],
+                    language=cs.SupportedLanguage.PYTHON,
+                    module_qn=module_qn,
+                    callers=callers,
+                    digest=asked[module_qn].digest,
+                )
+                for module_qn, callers in listed.items()
+            )
         return True
 
     def _run_go_calls_on_the_engine(self, paths: list[Path]) -> None:
@@ -16837,12 +16855,19 @@ class GraphUpdater:
         self, path: Path, language: cs.SupportedLanguage, file_bytes: bytes
     ) -> Node | None:
         """`file_bytes` parsed as `language`, transcoded as a file's first
-        parse is; None without its grammar."""
+        parse is, or a notebook's code laid out as it is; None without its
+        grammar, and for a notebook without Python code."""
         language_queries = self.queries.get(language)
         parser = language_queries.get(cs.KEY_PARSER) if language_queries else None
         if parser is None:
             return None
-        parsed = grammar_bytes(file_bytes, language, path)
+        if is_notebook_path(path):
+            notebook = read_notebook(file_bytes)
+            if isinstance(notebook, NotebookSkipped):
+                return None
+            parsed = notebook.source
+        else:
+            parsed = grammar_bytes(file_bytes, language, path)
         return parse_with_preproc_recovery(parser, parsed, language).root_node
 
     def _mark_unreadable_for_retry(self, keys: Sequence[str]) -> None:

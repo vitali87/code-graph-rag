@@ -33,7 +33,7 @@ from codebase_rag.parsers.call_resolver import CallResolver
 from codebase_rag.parsers.engine_io_view import EngineIoFile
 from codebase_rag.tests.js_ts_calls_harness import written_repo
 from codebase_rag.tests.test_go_engine_incremental import Synced, _assert_fresh
-from codebase_rag.types_defs import JsTsCaller, JsTsFileEdges, JsTsFollowed
+from codebase_rag.types_defs import JsTsFileEdges, JsTsFollowed, SpanCaller
 
 _IO_RELATIONSHIPS = tuple(
     f"\t{rel}\t" for rel in cs.CAPTURE_GROUP_RELS[cs.CaptureGroup.IO]
@@ -345,7 +345,7 @@ class Asked:
         passes = [files for into, files in self.answered if into is noted]
         return passes[-1] if passes else {}
 
-    def callers(self, run: Synced) -> dict[str, JsTsCaller]:
+    def callers(self, run: Synced) -> dict[str, SpanCaller]:
         return {
             caller.qualified_name: caller
             for edges in self.files(run).values()
@@ -524,7 +524,7 @@ class TestTheIoGroupsView:
             self: CallResolver, call_name: str, *args, **kwargs
         ) -> tuple[str, str] | None:
             found = real(self, call_name, *args, **kwargs)
-            if (listed := self.js_ts_engine_callees) is not None:
+            if (listed := self.span_engine_callees) is not None:
                 call = kwargs["call_node"]
                 # Listed even when it reaches nothing.
                 assert listed[(call.start_byte, call.end_byte)] == found
@@ -541,7 +541,7 @@ class TestTheIoGroupsView:
         assert ("save", (cs.NodeLabel.FUNCTION, "demo.help.save")) in own
         assert ("secret", (cs.NodeLabel.FUNCTION, "demo.help.token")) in own
         # Nothing is left for the next caller of another language.
-        assert resolver.js_ts_engine_callees is None
+        assert resolver.span_engine_callees is None
 
     def test_a_caller_the_engine_leaves_out_is_not_walked(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

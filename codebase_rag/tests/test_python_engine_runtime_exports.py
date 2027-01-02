@@ -33,6 +33,7 @@ from codebase_rag.tests.python_engine_corpus import (
 )
 from codebase_rag.tests.python_runtime_corpus import generated_runtime_sources
 from codebase_rag.types_defs import JsonValue, PythonClaim
+from codebase_rag.utils.source_encoding import grammar_bytes
 
 PYTHON = cs.SupportedLanguage.PYTHON
 _PROJECT = "demo"
@@ -66,7 +67,9 @@ def _pythons(
         repo_path=repo, project_name=_PROJECT, ingestor=MagicMock()
     )
     for path, module_qn in claims:
-        root = parsers[PYTHON].parse((repo / path).read_bytes()).root_node
+        file = repo / path
+        source = grammar_bytes(file.read_bytes(), PYTHON, file)
+        root = parsers[PYTHON].parse(source).root_node
         processor.parse_imports(root, module_qn, PYTHON, queries)
     return [processor.python_runtime_export_states.get(qn) for _, qn in claims]
 

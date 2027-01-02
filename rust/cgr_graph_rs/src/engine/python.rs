@@ -56,8 +56,8 @@ use super::go::props::{self as go_props, NodeRow, Value};
 use super::go::rows::{self as go_rows, Endpoint, Relationship, RowInputs};
 use super::go::{calls, changes, interfaces, syntax, GoRead, GO_LANGUAGE};
 use super::ignore::{self, PatternError};
+use super::io_callers;
 use super::js_ts::calls::flow::Flows;
-use super::js_ts::calls::io as js_ts_io;
 use super::js_ts::calls::view::{self as js_ts_view, CallPlace, ModuleTables, Place};
 use super::js_ts::calls::walk as js_ts_walk;
 use super::js_ts::flow_scan::Asked as FlowSource;
@@ -1739,14 +1739,15 @@ impl PyEngine {
     /// file may define later], [member called that no class of its receiver
     /// has], [(class, [parameter of its constructor], [(parameter, attribute
     /// that keeps it)])], [(class made with a function, the place or the name
-    /// of that argument)])`, in the order of `asked` and of Python's writes,
-    /// while the files after it are read; what it raises ends the walk and is
-    /// raised here. A module that cannot be read any more, or not as the index
+    /// of that argument)], callers)`, in the order of `asked` and of Python's
+    /// writes, while the files after it are read; what it raises ends the walk
+    /// and is raised here. `callers` is empty without `io`, and as
+    /// `js_ts_file_edges` has it with it. A module that cannot be read any more, or not as the index
     /// was made of it, is given None. Returned are the rows that take every
     /// file, to the functions one hands to another (`engine::callable_flow`),
     /// and what the next call takes for `before`, of the files that its
     /// `asked` leaves out. `strings` is what `go_calls` takes.
-    #[pyo3(signature = (linked, foreign_bases, asked, written, strings=None, before=None))]
+    #[pyo3(signature = (linked, foreign_bases, asked, written, strings=None, before=None, io=false))]
     #[allow(clippy::too_many_arguments)]
     fn python_file_edges<'py>(
         &self,
@@ -1757,6 +1758,7 @@ impl PyEngine {
         written: Py<PyAny>,
         strings: Option<RawStringCalls>,
         before: Option<&PyPythonFlows>,
+        io: bool,
     ) -> PyResult<PythonRunEdges<'py>> {
         let interpreter = Running::new(linked.decode.clone_ref(py));
         let asked: Vec<(String, python_engine::calls::FileAnswers)> = asked
@@ -1780,7 +1782,7 @@ impl PyEngine {
             let library = Library::read(&linked.library);
             let view = python_engine::types::view::View::new(linked, &library, &interpreter);
             self.engine
-                .python_file_edges(&view, &around, &asked, before, |module_qn, calls| {
+                .python_file_edges(&view, &around, &asked, before, io, |module_qn, calls| {
                     Python::attach(|py| {
                         let calls = calls.map(|calls| python_file_calls(py, calls));
                         written.call1(py, (module_qn, calls.transpose()?))?;
@@ -1808,7 +1810,7 @@ impl PyEngine {
     /// `before` is what the last call left of the files `modules` leaves
     /// out, and the last item returned what this one leaves. With `io`, each
     /// file's rows and names are followed by its callers as the I/O group's
-    /// walks read them (`engine::js_ts::calls::io`), `[(node kind, start
+    /// walks read them (`engine::io_callers`), `[(node kind, start
     /// byte, end byte, name, label, [((start byte, end byte) of a call,
     /// (label, name) or None)])]`; and always by the md5 of the bytes read,
     /// None for a file that could not be.
@@ -3409,7 +3411,7 @@ fn js_ts_file_edges_tuple(
     py: Python<'_>,
     file: js_ts_walk::FileEdges,
 ) -> PyResult<JsTsFileEdges<'_>> {
-    let callers = file.io.iter().map(|caller| js_ts_io_caller(py, caller));
+    let callers = file.io.iter().map(|caller| span_caller(py, caller));
     Ok((
         call_rows(py, &file.rows)?,
         file.unresolved,
@@ -3476,17 +3478,21 @@ fn io_caller_tuple<'py>(
         .into_pyobject(py)
 }
 
-/// A JS/TS caller as the I/O group's walks read it (`js_ts_file_edges`).
-fn js_ts_io_caller<'py>(
+/// A JS/TS or a Python caller as the I/O group's walks read it
+/// (`js_ts_file_edges`, `python_file_edges`).
+fn span_caller<'py>(
     py: Python<'py>,
-    caller: &js_ts_io::IoCaller,
+    caller: &io_callers::IoCaller,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let callees: Vec<_> = caller
         .callees
         .iter()
         .map(|(span, callee)| {
             let callee = callee.as_ref();
-            (*span, callee.map(|(label, qn)| (label.name(), qn.as_str())))
+            (
+                *span,
+                callee.map(|(label, qn)| (label.as_str(), qn.as_str())),
+            )
         })
         .collect();
     (
@@ -3864,12 +3870,15 @@ type PythonFileCallsTuple<'py> = (
     BTreeSet<String>,
     Vec<PythonConstructorTuple>,
     Vec<(String, PythonPlace)>,
+    Vec<Bound<'py, PyTuple>>,
 );
 
 fn python_file_calls(
     py: Python<'_>,
     calls: python_engine::calls::FileCalls,
 ) -> PyResult<PythonFileCallsTuple<'_>> {
+    let io = calls.io.iter().map(|caller| span_caller(py, caller));
+    let io = io.collect::<PyResult<_>>()?;
     let constructors = calls.constructors.into_iter().map(|(class, held)| {
         let mut kept: Vec<(String, String)> = held.attributes.into_iter().collect();
         kept.sort();
@@ -3888,6 +3897,7 @@ fn python_file_calls(
         calls.missed,
         constructors.collect(),
         made_with.collect(),
+        io,
     ))
 }
 

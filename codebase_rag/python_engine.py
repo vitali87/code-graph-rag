@@ -41,8 +41,9 @@ by one. On those rests the walk of whole files (`python_file_edges`), which a
 run on the preview takes in place of Python's call pass, with the functions
 that one file hands to another
 (`GraphUpdater._run_python_calls_on_the_engine`). With the `io` capture group
-on, Python's pass walks the files still, as it writes that group's edges on its
-way.
+on, a file lists its callers with what the calls under each lead to
+(`SpanCaller`), which Python's I/O access and flow walks run on
+(`parsers/engine_io_view.py`).
 """
 
 from __future__ import annotations
@@ -77,6 +78,7 @@ from .function_registry import FunctionRegistryTrie
 from .go_engine import StringCallNames, pending_facts, write_call_rows
 from .parsers import py_stdlib
 from .parsers.class_ingest.base_targets import base_target_kinds
+from .parsers.engine_io_view import span_caller
 from .parsers.native_trees import rules as tree_rules
 from .parsers.notebook import is_notebook_path
 from .parsers.python_layout import PythonLayout
@@ -708,6 +710,7 @@ def python_file_edges(
     written: Callable[[str, PythonFileCalls | None], None],
     strings: StringCallNames | None = None,
     before: PythonFlowsHandle | None = None,
+    io: bool = False,
 ) -> RawPythonRunEdges:
     """What the call pass writes for the file of each module in `asked`
     (`CallProcessor.process_calls_in_file`): `written` is given the module and
@@ -723,8 +726,9 @@ def python_file_edges(
     `asked`: what a type checker says of a module's calls, as
     `PythonPlacedCall.told`; `foreign_bases` as for `python_callees`;
     `strings` are the dispatchers `.cgr.toml` declares
-    (`go_engine.string_call_names`). Raises `RuntimeError` when the extension
-    writes none."""
+    (`go_engine.string_call_names`). With `io`, each file lists its callers as
+    the I/O group's walks read them (`SpanCaller`). Raises `RuntimeError` when
+    the extension writes none."""
     made = engine_frame.engine()
     if made is None or not hasattr(made, cs.EG_RUST_PYTHON_FILE_EDGES):
         raise RuntimeError(ex.PYTHON_ENGINE_MISSING)
@@ -741,11 +745,12 @@ def python_file_edges(
         ),
         strings,
         before,
+        io,
     )
 
 
 def _file_calls(raw: engine_frame.RawPythonFileCalls) -> PythonFileCalls:
-    rows, awaited, missed, constructors, made_with = raw
+    rows, awaited, missed, constructors, made_with, callers = raw
     return PythonFileCalls(
         rows=rows,
         awaited=awaited,
@@ -755,6 +760,7 @@ def _file_calls(raw: engine_frame.RawPythonFileCalls) -> PythonFileCalls:
             for class_qn, parameters, attributes in constructors
         },
         made_with=made_with,
+        callers=[span_caller(one) for one in callers],
     )
 
 
