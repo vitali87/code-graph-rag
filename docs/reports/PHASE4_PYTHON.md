@@ -1681,10 +1681,10 @@ Steps 0 to 2 run now, beside JS/TS's steps. Step 3 waits for JS/TS's step
      *Tests:* `test_python_engine_facts.py` indexes written and generated
      repositories with the four groups on and holds the engine's lists to the
      run's as the passes after stage 6 read them, entry for entry and in
-     order, and each member and edge to the one pass 2 writes. @FREAL@ entries
+     order, and each member and edge to the one pass 2 writes. 586,000 entries
      and members of django, pandas, Superset, the standard library and this
      repository, the files of django and Superset damaged at random too, and
-     @FGEN@ of generated files had no difference.
+     207,000 of generated files had no difference.
    - 4d, neither pass 2 nor stage 3 reads a Python file, and the run writes
      the engine's rows and facts. The engine reads
      before change detection's dependents and hands it the fingerprints.
