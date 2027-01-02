@@ -1635,7 +1635,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
                     let declaring = container_of_or_empty(qn);
                     self.view.defined_in_go(declaring)
                         && self.go_file_package(declaring) == *package_qn
-                        && !self.go_external_test(declaring)
+                        && self.go_dot_reaches(declaring, package_qn, module_qn)
                 });
                 let candidates = self.build_variant_candidates(candidates, module_qn);
                 self.registered(candidates.first()?)
@@ -1656,7 +1656,20 @@ impl<'v, 'a> Resolver<'v, 'a> {
         }
         self.go_dot_packages(module_qn)
             .into_iter()
-            .find_map(|package_qn| self.go_type_in_package(package_qn, name))
+            .find_map(|package_qn| {
+                self.go_type_in_package(package_qn, name).filter(|qn| {
+                    self.go_dot_reaches(container_of_or_empty(qn), package_qn, module_qn)
+                })
+            })
+    }
+
+    /// Whether a dot import of `package_qn` in `module_qn` brings in what the
+    /// package's file `declaring` holds. Of its test files only the package's
+    /// own external test sees anything, and not what other external tests of
+    /// the folder declare.
+    fn go_dot_reaches(&self, declaring: &str, package_qn: &str, module_qn: &str) -> bool {
+        !test_file(self.view, declaring)
+            || (self.go_file_package(module_qn) == package_qn && !self.go_external_test(declaring))
     }
 
     fn build_variant_candidates(&self, candidates: Vec<String>, module_qn: &str) -> Vec<String> {
@@ -1728,7 +1741,7 @@ impl<'v, 'a> Resolver<'v, 'a> {
             self.view
                 .label(qn)
                 .is_some_and(|label| TYPE_LABELS.contains(&label))
-                && !declaring.ends_with(TEST_SUFFIX)
+                && !test_file(self.view, declaring)
                 && imported.contains(container_of_or_empty(declaring))
         })
     }
@@ -1856,9 +1869,17 @@ impl<'v, 'a> Resolver<'v, 'a> {
             {
                 self.go_embedded_type(&class_qn, &field_type)?
             } else {
-                // The struct's file says what the type is, not the caller's.
+                // The struct's file says what the type is, not the caller's:
+                // one of the file's own package, or one it dot-imports.
                 let owner = self.module_of_entity(&class_qn);
-                self.ti_resolve_class_name(&field_type, owner.as_deref().unwrap_or(module_qn))
+                let owner = owner.as_deref().unwrap_or(module_qn);
+                let declared = if field_type.contains(DOT) {
+                    None
+                } else {
+                    self.go_type_in_scope(owner, &field_type)
+                };
+                declared
+                    .or_else(|| self.ti_resolve_class_name(&field_type, owner))
                     .unwrap_or(field_type)
             };
         }
@@ -2316,13 +2337,17 @@ fn exported(name: &str) -> bool {
     name.chars().next().is_some_and(char::is_uppercase)
 }
 
+/// Whether a module is a `_test.go` file.
+fn test_file(view: &View<'_>, module_qn: &str) -> bool {
+    match view.module_path(module_qn) {
+        Some(path) => file_stem(path).ends_with(TEST_SUFFIX),
+        None => last(module_qn).ends_with(TEST_SUFFIX),
+    }
+}
+
 /// Whether a module is a test file of an external test package.
 fn external_test(view: &View<'_>, module_qn: &str) -> bool {
-    let stem = match view.module_path(module_qn) {
-        Some(path) => file_stem(path).to_owned(),
-        None => last(module_qn).to_owned(),
-    };
-    stem.ends_with(TEST_SUFFIX)
+    test_file(view, module_qn)
         && view
             .package(module_qn)
             .is_some_and(|clause| clause.ends_with(TEST_SUFFIX))

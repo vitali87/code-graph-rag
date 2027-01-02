@@ -434,6 +434,95 @@ fn a_fields_type_is_read_where_the_field_is_declared() {
 }
 
 #[test]
+fn a_fields_type_is_found_in_any_file_of_its_package() {
+    let item = |result: &str| {
+        format!(
+            "\n\ntype Item struct{{}}\n\nfunc (Item) Get() {result} {{ return {result}{{}} }}\n\ntype {result} struct{{}}\n\nfunc ({result}) Run() {{}}\n"
+        )
+    };
+    let holder = "package b\n\ntype Holder struct {\n\tValue Item\n}\n";
+    let caller = "\nfunc use(h Holder) {\n\tr := h.Value.Get()\n\tr.Run()\n}\n";
+    let other = format!("package a{}", item("First"));
+    let beside_the_caller = format!("package b{}{caller}", item("Second"));
+    let on_its_own = format!("package b{}", item("Second"));
+    let alone = format!("package b\n{caller}");
+    for (case, files, declaring) in [
+        (
+            "field_type_beside_the_caller",
+            vec![("b/caller.go", beside_the_caller.as_str())],
+            "caller",
+        ),
+        (
+            "field_type_in_a_third_file",
+            vec![("b/caller.go", alone.as_str()), ("b/item.go", &on_its_own)],
+            "item",
+        ),
+    ] {
+        let mut files = files;
+        files.extend([("a/a.go", other.as_str()), ("b/holder.go", holder)]);
+        let found = calls(case, &files);
+        for edge in [
+            format!("proj.b.caller.use -CALLS-> proj.b.{declaring}.Item.Get [exact]"),
+            format!("proj.b.caller.use -CALLS-> proj.b.{declaring}.Second.Run [exact]"),
+        ] {
+            assert!(has(&found, &edge), "{edge}: {:?}", edges(&found));
+        }
+    }
+}
+
+#[test]
+fn a_dot_import_brings_nothing_of_a_test_file() {
+    let declares = |package: &str| {
+        format!(
+            "package {package}\n\ntype Box struct{{}}\n\nfunc (Box) Run() {{}}\n\nfunc Load() {{}}\n"
+        )
+    };
+    let found = calls(
+        "dot_import_test_file",
+        &[
+            ("b/b.go", "package b\n\nfunc Other() {}\n"),
+            ("b/b_test.go", &declares("b")),
+            ("c/c.go", &declares("c")),
+            (
+                "main.go",
+                "package main\n\nimport (\n\t. \"example.com/m/b\"\n\t. \"example.com/m/c\"\n)\n\nfunc use(x Box) {\n\tx.Run()\n\tLoad()\n\tOther()\n}\n",
+            ),
+        ],
+    );
+    for edge in [
+        "proj.main.use -CALLS-> proj.c.c.Box.Run [exact]",
+        "proj.main.use -CALLS-> proj.c.c.Load [exact]",
+        "proj.main.use -CALLS-> proj.b.b.Other [exact]",
+    ] {
+        assert!(has(&found, edge), "{edge}: {:?}", edges(&found));
+    }
+}
+
+#[test]
+fn an_external_test_reaches_what_its_packages_test_files_export() {
+    // `export_test.go` opens a package to its external tests.
+    let exports = "package store\n\ntype Box struct{}\n\nfunc (Box) Run() {}\n\nfunc Load() {}\n";
+    let found = calls(
+        "dot_import_export_test",
+        &[
+            ("a/a.go", &exports.replace("store", "a")),
+            ("store/store.go", "package store\n"),
+            ("store/export_test.go", exports),
+            (
+                "store/store_test.go",
+                "package store_test\n\nimport . \"example.com/m/store\"\n\nfunc check(x Box) {\n\tx.Run()\n\tLoad()\n}\n",
+            ),
+        ],
+    );
+    for edge in [
+        "proj.store.store_test.check -CALLS-> proj.store.export_test.Box.Run [exact]",
+        "proj.store.store_test.check -CALLS-> proj.store.export_test.Load [exact]",
+    ] {
+        assert!(has(&found, edge), "{edge}: {:?}", edges(&found));
+    }
+}
+
+#[test]
 fn an_imported_package_function_is_exact() {
     let found = calls(
         "imported",
